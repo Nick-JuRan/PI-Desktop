@@ -1,3 +1,5 @@
+// Fork-only imports (separate statement so upstream import edits never conflict).
+import { usePointerPanGesture } from "../fork/scroll-pan/use-pointer-pan";
 import {
   useCallback,
   useEffect,
@@ -48,6 +50,9 @@ export function useFollowScroll(): FollowScroll {
   const lastScrollGestureAtRef = useRef(-Infinity);
   const followFrameRef = useRef(0);
   const [showJump, setShowJump] = useState(false);
+  // Fork: middle-button autoscroll and long scrollbar drags keep scrolling
+  // without further input events (fork feature: sustained scroll pans).
+  const isPanScrollingNow = usePointerPanGesture(scrollRef, contentRef);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
     const el = scrollRef.current;
@@ -157,7 +162,7 @@ export function useFollowScroll(): FollowScroll {
     const wasPinned = pinnedRef.current;
     // Real input is compared exactly; without it, sub-pixel slack keeps a
     // fractional device pixel ratio from reading as the user scrolling up.
-    const gesturing = isRecentScrollGesture(
+    const gesturing = isPanScrollingNow() || isRecentScrollGesture(
       performance.now(),
       lastScrollGestureAtRef.current,
     );
@@ -182,7 +187,7 @@ export function useFollowScroll(): FollowScroll {
       pinnedRef.current = transition.pinned;
       setShowJump(transition.showJump);
     }
-  }, [cancelFollowScroll, scheduleFollowScroll]);
+  }, [cancelFollowScroll, isPanScrollingNow, scheduleFollowScroll]);
 
   useEffect(() => {
     const content = contentRef.current;

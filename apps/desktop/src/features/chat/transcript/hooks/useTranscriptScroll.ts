@@ -1,3 +1,5 @@
+// Fork-only imports (separate statement so upstream import edits never conflict).
+import { usePointerPanGesture } from "../../../../fork/scroll-pan/use-pointer-pan";
 import {
   useCallback,
   useDeferredValue,
@@ -88,6 +90,9 @@ export function useTranscriptScroll({
   const scrollRef = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  // Fork: middle-button autoscroll and long scrollbar drags keep scrolling
+  // without further input events (fork feature: sustained scroll pans).
+  const isPanScrollingNow = usePointerPanGesture(scrollRef, contentRef);
   const historyBoundaryRef = useRef<HTMLDivElement>(null);
   const [savedReadingPosition] = useState(() => getTranscriptReadingPosition(sessionId));
   const pinnedRef = useRef(savedReadingPosition?.pinned ?? true);
@@ -430,7 +435,7 @@ export function useTranscriptScroll({
     // minimap control arrived (D269). Only an offset this event did not produce
     // — a collapsed box, or a pinned scroller still about to be restored to the
     // bottom — is read as "not at the top".
-    const gesturing = isRecentScrollGesture(
+    const gesturing = isPanScrollingNow() || isRecentScrollGesture(
       performance.now(),
       lastScrollGestureAtRef.current,
     );
@@ -489,7 +494,7 @@ export function useTranscriptScroll({
     }
     trackHistoryPosition(windowSize);
     rememberReadingPosition();
-  }, [cancelFollowScroll, historyReadLatency, latestNavigation, reachTop, readingPositionPendingRef, readingWindow, recordScrollPosition, rememberReadingPosition, scheduleFollowScroll, trackHistoryPosition, windowSize]);
+  }, [cancelFollowScroll, historyReadLatency, isPanScrollingNow, latestNavigation, reachTop, readingPositionPendingRef, readingWindow, recordScrollPosition, rememberReadingPosition, scheduleFollowScroll, trackHistoryPosition, windowSize]);
 
   // Send / retry / regenerate always re-pins follow mode so the new prompt and
   // its stream stay in view, even if the user had scrolled up through history.

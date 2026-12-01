@@ -1,6 +1,6 @@
 # FORK.md — upstream files touched by the fork
 
-Registry required by `FORK-STANDARD.md` D3. Every **upstream** file that differs from `vastsa/PI-Desktop` main in this fork, grouped by the fork feature that owns the change. Fork-only files (islands: `packages/*/src/fork/`, `Extensions/` (fusion-search, classification-queryer, non-patent-search), `docs/spec/90-fork/`, `docs/zh-CN/spec/90-fork/`, `apps/desktop/test/subagent-tool-catalog.test.mjs`, `apps/desktop/test/voice-ipc-contract.test.mjs`, `apps/desktop/test/fork-subagent-document-cap.test.mjs`, `packages/shared/src/subagent-tools.ts`, `apps/desktop/src/components/settings/subagent-presets.ts`, `packages/agent-runtime/src/extensions/catalog-probe-ui*.ts`, `apps/desktop/electron/main/ipc/session-read-bounds.ts`, `apps/desktop/src/lib/conversation-read.ts`, `apps/desktop/src/lib/tool-result-display.ts`, `apps/desktop/test/conversation-read.test.mjs`, `apps/desktop/test/delegate-rows-on-demand.test.mjs`, `apps/desktop/test/session-read-bounds.test.mjs`, `apps/desktop/test/tool-result-display.test.mjs`, `FORK-STANDARD.md`, this file) are not listed because they cannot conflict.
+Registry required by `FORK-STANDARD.md` D3. Every **upstream** file that differs from `vastsa/PI-Desktop` main in this fork, grouped by the fork feature that owns the change. Fork-only files (islands: `packages/*/src/fork/`, `apps/desktop/src/fork/`, `Extensions/` (fusion-search, classification-queryer, non-patent-search), `docs/spec/90-fork/`, `docs/zh-CN/spec/90-fork/`, `apps/desktop/test/fork-scroll-pan.test.mjs`, `apps/desktop/test/subagent-tool-catalog.test.mjs`, `apps/desktop/test/voice-ipc-contract.test.mjs`, `apps/desktop/test/fork-subagent-document-cap.test.mjs`, `packages/shared/src/subagent-tools.ts`, `apps/desktop/src/components/settings/subagent-presets.ts`, `packages/agent-runtime/src/extensions/catalog-probe-ui*.ts`, `apps/desktop/electron/main/ipc/session-read-bounds.ts`, `apps/desktop/src/lib/conversation-read.ts`, `apps/desktop/src/lib/tool-result-display.ts`, `apps/desktop/test/conversation-read.test.mjs`, `apps/desktop/test/delegate-rows-on-demand.test.mjs`, `apps/desktop/test/session-read-bounds.test.mjs`, `apps/desktop/test/tool-result-display.test.mjs`, `FORK-STANDARD.md`, this file) are not listed because they cannot conflict.
 
 How to use it: (1) it shows the conflict surface at a glance — the fewer rows and the smaller the numbers, the cleaner every upstream sync; (2) during a sync, a conflicting file that is **not** listed here is resolved by taking upstream's version (`FORK-STANDARD.md` C2); (3) every PR that touches an upstream file updates this table. `hook` = a few added lines only (an import statement, a call, a spread, a note). `integration point` = the fork had to change upstream lines; each is a candidate to shrink into a hook or to send upstream as a `fix`.
 
@@ -120,6 +120,15 @@ Feature pages: `docs/spec/90-fork/`. Generated against `upstream/main` = `71d952
 | `docs/architecture/allowlist.json` | +3 −0 | hook | fix(architecture): document Mid-Autumn scene budget |
 | `scripts/e2e-image-chat.mjs` | +10 −3 | integration point | fix(e2e): adapt desktop scenarios to upstream UI changes |
 | `scripts/e2e-keep-awake.mjs` | +64 −21 | integration point | fix(e2e): align portable release and restart checks |
+
+## sustained scroll pans (middle-click autoscroll / scrollbar drags vs follow mode — candidate to send upstream)
+
+Fix for two symptoms: middle-button autoscroll up from the pinned bottom stutters (the follow scroll yanks the view back each frame), and during streaming the view locks to the bottom against scrollbar drags. Upstream's gesture window (`TRANSCRIPT_SCROLL_GESTURE_WINDOW_MS`, 200ms) cannot attribute scroll events of input that emits no further DOM events. Island: `apps/desktop/src/fork/scroll-pan/` (phase tracking + `usePointerPanGesture`), test `apps/desktop/test/fork-scroll-pan.test.mjs`.
+
+| upstream file | +/− vs upstream | kind | introduced by |
+| --- | --- | --- | --- |
+| `apps/desktop/src/hooks/use-follow-scroll.ts` | +7 −2 | integration point | fix(scroll): keep sustained pans counting as the user's gesture — fork import block, one tracker line beside the refs, `isPanScrollingNow() \|\|` in the gesturing expression, and the handler's dependency array |
+| `apps/desktop/src/features/chat/transcript/hooks/useTranscriptScroll.ts` | +7 −2 | integration point | fix(scroll): same two hooks as `use-follow-scroll.ts`; the pan also counts as a gesture for history reveal/prefetch, so panning up through history pages it in like a wheel scroll |
 
 ## voice (upstream feature; fork carries an IPC channel fix — candidate to send upstream)
 
