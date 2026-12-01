@@ -129,6 +129,7 @@ Fix for two symptoms: middle-button autoscroll up from the pinned bottom stutter
 | --- | --- | --- | --- |
 | `apps/desktop/src/hooks/use-follow-scroll.ts` | +7 −2 | integration point | fix(scroll): keep sustained pans counting as the user's gesture — fork import block, one tracker line beside the refs, `isPanScrollingNow() \|\|` in the gesturing expression, and the handler's dependency array |
 | `apps/desktop/src/features/chat/transcript/hooks/useTranscriptScroll.ts` | +7 −2 | integration point | fix(scroll): same two hooks as `use-follow-scroll.ts`; the pan also counts as a gesture for history reveal/prefetch, so panning up through history pages it in like a wheel scroll |
+| `apps/desktop/test/interaction-performance.test.mjs` | +3 −1 | hook | fix(scroll): the clamp-guard assertion follows the fork's gesturing expression (`isPanScrollingNow() \|\|` prefix); the clamp invariant itself is still asserted by the surrounding lines |
 
 ## voice (upstream feature; fork carries an IPC channel fix — candidate to send upstream)
 

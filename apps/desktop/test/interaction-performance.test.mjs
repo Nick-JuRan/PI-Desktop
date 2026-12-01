@@ -159,7 +159,9 @@ test("layout clamps after send cannot release transcript follow as a gesture", (
   );
   assert.match(transcript, /el\.addEventListener\("wheel", markScrollGesture/);
   assert.match(transcript, /className="thread-wrap"\s+ref=\{wrapRef\}/);
-  assert.match(transcript, /const gesturing = isRecentScrollGesture\(/);
+  // fork: an active sustained pan (middle-button autoscroll, scrollbar drag)
+  // counts as the user's gesture; clamps still cannot, per the asserts below.
+  assert.match(transcript, /const gesturing = isPanScrollingNow\(\) \|\| isRecentScrollGesture\(/);
   assert.match(
     transcript,
     /isRecentScrollGesture\(\s*performance\.now\(\),\s*lastScrollGestureAtRef\.current,\s*\)/,
