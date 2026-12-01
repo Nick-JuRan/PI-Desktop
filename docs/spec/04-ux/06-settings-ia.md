@@ -364,10 +364,18 @@ so no row repeats it.
 - **Display** card, in rendered order: the **Show thinking** toggle with its
   **Auto-fold finished thinking** sub-row, the **Transcript display** segmented
   control with its **Auto-fold finished groups** sub-row, **Context usage
-  display** (remaining or used), **Smooth streaming**, and **Inline
-  visualizations**. Context usage display controls whether the composer toolbar
-  context ring and its popover lead with the remaining or the used capacity
-  figure; the default is remaining.
+  display** (remaining or used), **Open the session context card by default**
+  (on; manual open/close does not change the preference), **Smooth streaming**, **Inline
+  visualizations**, and **Subagent style**. Context usage display controls whether
+  the composer toolbar context ring and its popover lead with the remaining or
+  the used capacity figure; the default is remaining.
+- **Subagent style** defaults to **Topology** (`transcript`, also used for an
+  absent or unknown `subagentStyle`). **Single rows** (`rows`) renders one compact
+  card per `Task` with the delegate's avatar, status, model and description. The
+  former `bar` preference resolves to **Single rows** without rewriting saved
+  settings. Neither style adds a bar above the composer. Both preserve lifecycle
+  rows and the delegate's Work panel record; clicking a single row opens that
+  record, and its Stop action is available while the delegate is stoppable.
 - **Input & links** card: the **Enter-to-send** control, the large text paste
   threshold, and the **Link open destination**. The threshold controls when a
   text-only paste becomes a temporary session-scratch file; it defaults to 600
@@ -429,11 +437,11 @@ so no row repeats it.
   **Transcript display**, and appears only for **Commands first** and **Fully
   folded**; **Flat** renders no activity groups, so the row is hidden there and
   has no effect. It persists the optional `autoCollapseSettledGroups` boolean,
-  absent and `true` both meaning fold: a group whose turn has settled starts
-  closed whatever its size, while a running turn, or a group that still owns a
-  running tool or delegation, stays open. Turning it off leaves every settled
-  group open - there is no size tier. Hiding the sub-row by switching to **Flat**
-  never writes a value, so the stored choice survives and returns with the mode.
+  absent and `true` both meaning fold: a group closes as soon as it is no
+  longer current and has no live work. The current group and groups still
+  running a tool, search, or delegation stay open by default. Turning it off
+  leaves every group open by default - there is no size tier. Hiding the sub-row
+  by switching to **Flat** never writes a value, so the choice survives.
   Settings search indexes both the row and its description.
 
 ### Agent behavior (`behavior` tab)
