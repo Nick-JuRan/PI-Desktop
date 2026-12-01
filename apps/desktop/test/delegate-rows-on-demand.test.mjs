@@ -64,7 +64,7 @@ test("opening a delegation reads its rows once and merges them under their Task"
     const slice = createTranscriptSlice({ ...stateHarness(state), runtime });
     // Before the read the delegation has a turn with no rows: the shape a
     // reopened session shows, since history pages are top-level only.
-    assert.deepEqual(buildSubagentTranscript(state.messages, "delegation-1").turns.map((turn) => turn.rows.length), [0]);
+    assert.deepEqual(buildSubagentTranscript(state.messages, "delegation-1").turns.map((turn) => turn.messages.length), [0]);
     await Promise.all([
       slice.loadDelegateRows(id, ["task-1"]),
       slice.loadDelegateRows(id, ["task-1"]),
@@ -78,7 +78,7 @@ test("opening a delegation reads its rows once and merges them under their Task"
     // The window is untouched: delegate rows are not part of the top-level space.
     assert.deepEqual(state.sessionHistory[id], { messageStart: 40, hasMoreBefore: true, contentLimited: true });
     assert.equal(cached.at(-1).rows, state.messages);
-    assert.deepEqual(buildSubagentTranscript(state.messages, "delegation-1").turns.map((turn) => turn.rows.map((item) => item.message.id)), [["d1", "d2"]]);
+    assert.deepEqual(buildSubagentTranscript(state.messages, "delegation-1").turns.map((turn) => turn.messages.map((message) => message.id)), [["d1", "d2"]]);
     // Opening again later asks nothing more.
     await slice.loadDelegateRows(id, ["task-1"]);
     assert.equal(reads.length, 1);
@@ -132,8 +132,8 @@ test("every main-view read is top-level; search keeps every row; the two open pa
   assert.match(readingSource, /navigateTranscript: async \(input\) => \{[\s\S]*?messageAround: focus\.messageId,\s*messageLimit: TRANSCRIPT_SEARCH_PAGE_SIZE,\s*contentLimit: TRANSCRIPT_CONTENT_LIMIT,\s*\}\)/);
   // Opening a delegation — the work-panel tab, or a Task row expanded inline —
   // asks for the rows the pages left out.
-  assert.match(tab, /\.filter\(\(turn\) => turn\.rows\.length === 0\)\.map\(\(turn\) => turn\.callId\)/);
-  assert.match(tab, /void loadDelegateRows\(activeSessionId, missingCalls\);/);
+  assert.match(tab, /\.filter\(\(turn\) => turn\.messages\.length === 0\)\.map\(\(turn\) => turn\.call\.toolCallId\)/);
+  assert.match(tab, /void loadDelegateRows\(sessionId, missingCalls\);/);
   assert.match(transcript, /const delegateRowsMissing =\s*inlineOpen && action === "delegate" && Boolean\(message\.toolCallId\) && !delegate\?\.items\.length;/);
   assert.match(transcript, /void loadDelegateRows\(activeSessionId, \[message\.toolCallId\]\);/);
 });
