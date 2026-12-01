@@ -6,7 +6,8 @@
  * permission mode and the command shell. Nothing here changes what the model
  * does — the Display card says so once, so no row has to repeat it.
  */
-import type { AppSettings } from "@pi-desktop/shared";
+import { isSubagentStyle, resolveSubagentStyle, type AppSettings } from "@pi-desktop/shared";
+import { SettingsMenuSelect } from "../../../components/settings/SettingsMenuSelect";
 import { useTranslation } from "react-i18next";
 import { SettingsToggle } from "../../../components/ui";
 import { ShowThinkingRow } from "../../../components/settings/ShowThinkingRow";
@@ -39,6 +40,10 @@ export function ConversationSettings({
         <TranscriptDisplayModeRow settings={settings} saveSettings={saveSettings} />
         <AutoCollapseSettledGroupsRow settings={settings} saveSettings={saveSettings} />
         <ContextUsageDisplayRow settings={settings} saveSettings={saveSettings} />
+        <SettingsRow title={t("settings.sessionContextDefaultOpen")} description={t("settings.sessionContextDefaultOpenDesc")}>
+          <SettingsToggle checked={settings.sessionContextDefaultOpen !== false} label={t("settings.sessionContextDefaultOpen")}
+            onChange={() => void saveSettings({ sessionContextDefaultOpen: settings.sessionContextDefaultOpen === false })} />
+        </SettingsRow>
         <SettingsRow
           title={t("settings.smoothStreaming")}
           description={t("settings.smoothStreamingDesc")}
@@ -61,6 +66,15 @@ export function ConversationSettings({
                 inlineVisualizations: settings.inlineVisualizations !== true,
               })
             }
+          />
+        </SettingsRow>
+        <SettingsRow title={t("settings.subagentStyle")} description={t("settings.subagentStyleDesc")}>
+          <SettingsMenuSelect label={t("settings.subagentStyle")} value={resolveSubagentStyle(settings)}
+            options={[
+              { id: "transcript", label: t("settings.subagentStyleTranscript") },
+              { id: "rows", label: t("settings.subagentStyleRows") },
+            ]}
+            onChange={value => { if (isSubagentStyle(value)) void saveSettings({ subagentStyle: value }); }}
           />
         </SettingsRow>
       </SettingsCard>
