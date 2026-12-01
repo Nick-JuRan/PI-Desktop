@@ -5116,12 +5116,14 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
   }
 
   private subagentGuidance(
-    definition: SubagentDefinition,
-    selection = this.subagentToolSelection(definition),
+    toolNames: readonly string[],
     instructions: ProjectInstructions | null | undefined = this.projectInstructions,
     scoped = false,
+    // Fork: the delegate's skill selection; absent means upstream's behavior
+    // (every plugin skill), which is what upstream's own callers and tests use.
+    skillIds?: readonly string[],
   ): string[] {
-    const tools = new Set(selection.names);
+    const tools = new Set(toolNames);
     const blocks: string[] = [];
     if (tools.has("Read") || tools.has("Grep") || tools.has("Glob")) {
       blocks.push(
@@ -5142,9 +5144,11 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
       );
     }
     if (tools.has(SKILL_TOOL_NAME)) {
-      const selectedSkillIds = new Set(selection.skillIds);
+      const selectedSkillIds = skillIds ? new Set(skillIds) : undefined; // fork
       const skillsPrompt = pluginSkillsPrompt(
-        this.pluginSkills.filter((skill) => selectedSkillIds.has(skill.id)),
+        selectedSkillIds
+          ? this.pluginSkills.filter((skill) => selectedSkillIds.has(skill.id))
+          : this.pluginSkills,
       );
       if (skillsPrompt) blocks.push(skillsPrompt);
     }
@@ -5731,10 +5735,10 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
           const delegatePrompt = (instructions: ProjectInstructions | null | undefined) => composeSubagentSystemPrompt({
             definition,
             guidance: this.subagentGuidance(
-              definition,
-              { names: delegateToolNames, skillIds },
+              delegateToolNames,
               instructions,
               writeScope !== undefined,
+              skillIds,
             ),
             toolNames: delegateToolNames,
             parentLabel: scope.ownerDelegationId
