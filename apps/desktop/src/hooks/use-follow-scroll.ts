@@ -1,3 +1,5 @@
+// Fork-only imports (separate statement so upstream import edits never conflict).
+import { attachFollowScrollRelease } from "../fork/follow-scroll/release";
 import {
   useCallback,
   useEffect,
@@ -212,6 +214,17 @@ export function useFollowScroll(): FollowScroll {
     pinnedRef.current = false;
     setShowJump(true);
   }, [cancelFollowScroll, releaseDisclosureAnchor]);
+
+  // Fork: a middle-button pan and a wheel-up during a fast stream release
+  // follow from the input itself; their upward scroll events can coalesce
+  // away under the per-frame pin (90-fork/08-follow-scroll-release.md).
+  useEffect(() => attachFollowScrollRelease({
+    scroller: scrollRef.current,
+    content: contentRef.current,
+    isPinned: () => pinnedRef.current,
+    markGesture: () => { lastScrollGestureAtRef.current = performance.now(); },
+    releaseFollow,
+  }), [releaseFollow]);
 
   return {
     scrollRef,
