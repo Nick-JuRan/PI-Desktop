@@ -1,6 +1,6 @@
 # FORK.md — upstream files touched by the fork
 
-Registry required by `FORK-STANDARD.md` D3. Every **upstream** file that differs from `vastsa/PI-Desktop` main in this fork, grouped by the fork feature that owns the change. Fork-only files (islands: `packages/*/src/fork/`, `Extensions/` (fusion-search, classification-queryer, non-patent-search), `docs/spec/90-fork/`, `docs/zh-CN/spec/90-fork/`, `apps/desktop/test/subagent-tool-catalog.test.mjs`, `apps/desktop/test/voice-ipc-contract.test.mjs`, `apps/desktop/test/fork-subagent-document-cap.test.mjs`, `packages/shared/src/subagent-tools.ts`, `apps/desktop/src/components/settings/subagent-presets.ts`, `packages/agent-runtime/src/extensions/catalog-probe-ui*.ts`, `apps/desktop/electron/main/ipc/session-read-bounds.ts`, `apps/desktop/src/lib/conversation-read.ts`, `apps/desktop/src/lib/tool-result-display.ts`, `apps/desktop/test/conversation-read.test.mjs`, `apps/desktop/test/delegate-rows-on-demand.test.mjs`, `apps/desktop/test/session-read-bounds.test.mjs`, `apps/desktop/test/tool-result-display.test.mjs`, `FORK-STANDARD.md`, this file) are not listed because they cannot conflict.
+Registry required by `FORK-STANDARD.md` D3. Every **upstream** file that differs from `vastsa/PI-Desktop` main in this fork, grouped by the fork feature that owns the change. Fork-only files (islands: `packages/*/src/fork/`, `apps/desktop/src/fork/`, `Extensions/` (fusion-search, classification-queryer, non-patent-search), `docs/spec/90-fork/`, `docs/zh-CN/spec/90-fork/`, `apps/desktop/test/subagent-tool-catalog.test.mjs`, `apps/desktop/test/voice-ipc-contract.test.mjs`, `apps/desktop/test/fork-subagent-document-cap.test.mjs`, `packages/shared/src/subagent-tools.ts`, `apps/desktop/src/components/settings/subagent-presets.ts`, `packages/agent-runtime/src/extensions/catalog-probe-ui*.ts`, `apps/desktop/electron/main/ipc/session-read-bounds.ts`, `apps/desktop/src/lib/conversation-read.ts`, `apps/desktop/src/lib/tool-result-display.ts`, `apps/desktop/test/conversation-read.test.mjs`, `apps/desktop/test/delegate-rows-on-demand.test.mjs`, `apps/desktop/test/session-read-bounds.test.mjs`, `apps/desktop/test/tool-result-display.test.mjs`, `FORK-STANDARD.md`, this file) are not listed because they cannot conflict.
 
 How to use it: (1) it shows the conflict surface at a glance — the fewer rows and the smaller the numbers, the cleaner every upstream sync; (2) during a sync, a conflicting file that is **not** listed here is resolved by taking upstream's version (`FORK-STANDARD.md` C2); (3) every PR that touches an upstream file updates this table. `hook` = a few added lines only (an import statement, a call, a spread, a note). `integration point` = the fork had to change upstream lines; each is a candidate to shrink into a hook or to send upstream as a `fix`.
 
@@ -88,7 +88,16 @@ Feature pages: `docs/spec/90-fork/`. Generated against `upstream/main` = `71d952
 | `docs/.vitepress/config.mts` | +1 −0 | hook | docs(fork): move fork specs to 90-fork, add island AGENTS.md, FORK.md, drop merge residue |
 | `docs/spec/03-runtime/02-agent-runtime.md` | +2 −0 | hook | docs(fork): move fork specs to 90-fork, add island AGENTS.md, FORK.md, drop merge residue |
 | `docs/spec/04-ux/08-component-spec.md` | +11 −0 | hook | docs(fork): move fork specs to 90-fork, add island AGENTS.md, FORK.md, drop merge residue |
-| `docs/spec/NAV.md` | +10 −0 | hook | docs(fork): move fork specs to 90-fork, add island AGENTS.md, FORK.md, drop merge residue |
+| `docs/spec/NAV.md` | +11 −0 | hook | docs(fork): move fork specs to 90-fork, add island AGENTS.md, FORK.md, drop merge residue |
+
+## follow-scroll release (middle pan + streamed wheel-up)
+
+Spec: `docs/spec/90-fork/08-follow-scroll-release.md`. Island: `apps/desktop/src/fork/follow-scroll/release.ts` + `apps/desktop/test/fork-follow-scroll-release.test.mjs`.
+
+| upstream file | +/− vs upstream | kind | introduced by |
+| --- | --- | --- | --- |
+| `apps/desktop/src/hooks/use-follow-scroll.ts` | +13 −0 | hook (fork import + one effect) | fix(transcript): release follow for middle-button pans and streamed wheel-ups |
+| `apps/desktop/src/features/chat/transcript/hooks/useTranscriptScroll.ts` | +13 −0 | hook (fork import + one effect) | fix(transcript): release follow for middle-button pans and streamed wheel-ups |
 
 ## windows portability / test-gate adaptations
 
@@ -187,7 +196,7 @@ Not fork features: upstream edits to `.github/workflows/*` that the Dash0 GitHub
 | `.github/workflows/windows-native-snap.yml` | +0 −115 (file absent in fork) | upstream's new `Windows native snap acceptance` workflow (`workflow_dispatch` + path-filtered push/PR on the window-snap E2E scripts and window sources; runs the interactive baseline/candidate/frame-pixel probe on `windows-latest`). The push token cannot create workflow files, so the sync dropped it. Apply by creating the file from `git show upstream/main:.github/workflows/windows-native-snap.yml`. | sync 2026-11-16 |
 | `.github/workflows/pi.yml`, `.github/workflows/pi-triage.yml` | +0 −89 (files absent in fork) | upstream's `@pi` issue automation workflows (#2416): `pi.yml` replies to `@pi` mentions with the pi agent, `pi-triage.yml` labels new issues and links duplicates; both read the provider key from the `API_KEY` secret. The push token cannot create workflow files, so the sync dropped them (the inert config `.github/pi-triage.yml` was kept — it is not under `workflows/`). Apply by creating each file from `git show upstream/main:<path>`; they also need the `API_KEY` repository secret to run. | sync 2026-11-23 |
 
-Total upstream files touched: 125 (including the pending workflow changes). `packages/host-runtime/src/launch-resolver.test.ts` left the list in the 2026-10-23 sync: upstream `ee2f4fd0c` made the same `join()` change, so the fork line was dropped (FORK-STANDARD C2.8). `docs/zh-CN/spec/NAV.md` left the list in the 2026-11-16 sync: upstream deleted the Chinese spec NAV (docs tree slimming, ADR chinese-docs-entry-points-only), so the fork's 10-line 90-fork hook went with it; the zh-CN `90-fork/` island pages stay and satisfy the new `verifyChineseMirrors` check (FORK-STANDARD C2.8).
+Total upstream files touched: 127 (including the pending workflow changes). `packages/host-runtime/src/launch-resolver.test.ts` left the list in the 2026-10-23 sync: upstream `ee2f4fd0c` made the same `join()` change, so the fork line was dropped (FORK-STANDARD C2.8). `docs/zh-CN/spec/NAV.md` left the list in the 2026-11-16 sync: upstream deleted the Chinese spec NAV (docs tree slimming, ADR chinese-docs-entry-points-only), so the fork's 10-line 90-fork hook went with it; the zh-CN `90-fork/` island pages stay and satisfy the new `verifyChineseMirrors` check (FORK-STANDARD C2.8).
 
 Fork E2E islands (never conflict): `scripts/e2e/fork-nested-topology.tsx` + `scripts/e2e-fork-nested-topology.mjs` (run with `node scripts/e2e-fork-nested-topology.mjs`).
 
