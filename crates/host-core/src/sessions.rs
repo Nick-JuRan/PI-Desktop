@@ -1651,7 +1651,7 @@ pub fn session_mode(db: &Database, id: &str) -> Result<Option<String>> {
 pub(crate) fn session_layout(
     db: &Database,
     session_id: &str,
-) -> Result<transcripts::TranscriptLayout> {
+) -> Result<std::sync::Arc<transcripts::TranscriptLayout>> {
     transcripts::layout::session_layout(db.data_dir(), session_id)
 }
 
@@ -1731,8 +1731,18 @@ pub fn get_session_with_options(
     id: &str,
     options: SessionReadOptions,
 ) -> Result<Option<SessionDetail>> {
+    Ok(get_session_with_snapshot(db, id, options, false, None)?.0)
+}
+
+pub(crate) fn get_session_with_snapshot(
+    db: &Database,
+    id: &str,
+    options: SessionReadOptions,
+    snapshot: bool,
+    expected_revision: Option<&str>,
+) -> Result<(Option<SessionDetail>, Option<String>)> {
     let Some(summary) = session_summary(db, id)? else {
-        return Ok(None);
+        return Ok((None, None));
     };
 
     let bounded = if let Some(raw_limit) = options.message_limit.filter(|limit| *limit > 0) {
@@ -1741,14 +1751,28 @@ pub fn get_session_with_options(
             db.data_dir(),
             id,
             |layout| {
+                let window = snapshot
+                    .then(|| layout.window_revision(expected_revision))
+                    .transpose()?;
                 // The window's coordinate space: every physical message line,
                 // the top-level rows only, or the rows of the named delegate
                 // calls. The index decides; the rows outside the space are
-                // never read.
+                // never read. A snapshot read stays on the revision's frozen
+                // prefix; the fork spaces reject snapshots at the RPC boundary.
                 let positions: Vec<usize> = match options.delegate_of.as_deref() {
                     Some(parents) => layout.delegate_positions(parents),
                     None if options.top_level_only => layout.top_level_positions(),
-                    None => (0..layout.message_count()).collect(),
+                    None => {
+                        let bound = window.as_ref().map_or_else(
+                            || layout.message_count(),
+                            |(_, end)| {
+                                layout
+                                    .message_offsets
+                                    .partition_point(|offset| offset < end)
+                            },
+                        );
+                        (0..bound).collect()
+                    }
                 };
                 let total = positions.len();
                 let before = if let Some(message_id) = options.message_around.as_deref() {
@@ -1771,6 +1795,7 @@ pub fn get_session_with_options(
                     layout,
                     &positions[start..before],
                     true,
+                    window.as_ref().map(|(_, end)| *end),
                 )?;
                 Ok(Some((
                     dedupe_records(read.messages),
@@ -1779,28 +1804,37 @@ pub fn get_session_with_options(
                     Some(start > 0),
                     Some(before as i64),
                     Some(before < total),
+                    window.map(|(revision, _)| revision),
                 )))
             },
         )?)
     } else {
         None
     };
-    let (records, compactions, message_start, has_more_before, message_end, has_more_after) =
-        match bounded {
-            Some(Some(window)) => window,
-            Some(None) => return Ok(None),
-            None => {
-                let read = transcripts::read_transcript_with_compactions(db.data_dir(), id)?;
-                (
-                    dedupe_records(read.messages),
-                    read.compactions,
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-            }
-        };
+    let (
+        records,
+        compactions,
+        message_start,
+        has_more_before,
+        message_end,
+        has_more_after,
+        revision,
+    ) = match bounded {
+        Some(Some(window)) => window,
+        Some(None) => return Ok((None, None)),
+        None => {
+            let read = transcripts::read_transcript_with_compactions(db.data_dir(), id)?;
+            (
+                dedupe_records(read.messages),
+                read.compactions,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+    };
     // Content comes from the transcript file; SQLite only indexes it. A
     // renderer window may additionally request a display cap so a single
     // pasted or tool-produced multi-megabyte message never crosses the UI IPC
@@ -1851,18 +1885,21 @@ pub fn get_session_with_options(
         }),
         None => None,
     };
-    Ok(Some(SessionDetail {
-        summary,
-        plan_history,
-        navigation_parent,
-        message_start,
-        message_end,
-        has_more_after,
-        has_more_before,
-        messages,
-        compaction: compactions.last().cloned(),
-        compactions,
-    }))
+    Ok((
+        Some(SessionDetail {
+            summary,
+            plan_history,
+            navigation_parent,
+            message_start,
+            message_end,
+            has_more_after,
+            has_more_before,
+            messages,
+            compaction: compactions.last().cloned(),
+            compactions,
+        }),
+        revision,
+    ))
 }
 
 /// Create an independent session from the source session's current canonical

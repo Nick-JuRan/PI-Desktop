@@ -416,6 +416,8 @@ export const de = {
       error: "Dieses Bild konnte nicht geladen werden",
       retry: "Erneut versuchen",
       position: "{{current}} von {{total}}",
+      open: "Bild ansehen",
+      openInBrowser: "Im Browser öffnen",
     },
     "emptyTitle": "Was kann ich Ihnen beim Aufbau helfen?",
     "emptyTitleInProject": "Was können wir in {{project}} bauen?",
@@ -1631,6 +1633,7 @@ sklm: {
     "mcpAdded": "Hinzugefügt {{name}}",
     "mcpSaved": "Gespeichert {{name}}",
     "mcpDuplicate": "Ein MCP-Server mit dieser ID oder diesem Namen ist auf dieser Ebene bereits vorhanden.",
+    "mcpSkippedOverCap": "Über der Grenze aktiver Server; nicht in die Sitzung dieses Projekts aufgenommen.",
     "mcpMarket": {
       browse: "Market",
       back: "Meine Server",
