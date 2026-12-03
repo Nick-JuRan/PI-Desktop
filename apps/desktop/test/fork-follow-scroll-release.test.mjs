@@ -11,6 +11,8 @@ const {
   panPointerUp,
   panEnd,
   wheelReleases,
+  ownerConsumesWheel,
+  nestedWheelOutcome,
 } = await import("../src/fork/follow-scroll/release.ts");
 
 const down = (state, overrides = {}) =>
@@ -104,6 +106,60 @@ test("a wheel-up releases only a pinned, owned, overflowing scroller", () => {
   assert.equal(wheelReleases({ ...base, pinned: false }), false);
   assert.equal(wheelReleases({ ...base, nestedOwner: true }), false);
   assert.equal(wheelReleases({ ...base, overflowing: false }), false);
+});
+
+test("a wheel at a contained dock edge chains to the outer scroller", () => {
+  const topped = { scrollTop: 0, scrollHeight: 800, clientHeight: 400 };
+  const scrolled = { scrollTop: 120, scrollHeight: 800, clientHeight: 400 };
+  const bottomed = { scrollTop: 400, scrollHeight: 800, clientHeight: 400 };
+  const outer = { deltaY: -53, pinned: true, overflowing: true };
+  // While the dock can move with the wheel, the input stays the dock's.
+  assert.deepEqual(nestedWheelOutcome({ ...outer, owners: [scrolled] }), {
+    kind: "nested-owns",
+  });
+  assert.deepEqual(
+    nestedWheelOutcome({ ...outer, deltaY: 53, owners: [scrolled] }),
+    { kind: "nested-owns" },
+  );
+  // A topped-out dock cannot consume a wheel-up; its containment killed the
+  // native chain, so the outer scroller takes the input and leaves follow.
+  assert.deepEqual(nestedWheelOutcome({ ...outer, owners: [topped] }), {
+    kind: "chain",
+    releaseFollow: true,
+  });
+  assert.deepEqual(
+    nestedWheelOutcome({ ...outer, pinned: false, owners: [topped] }),
+    { kind: "chain", releaseFollow: false },
+  );
+  assert.deepEqual(
+    nestedWheelOutcome({ ...outer, overflowing: false, owners: [topped] }),
+    { kind: "chain", releaseFollow: false },
+  );
+  // Downward at a bottomed dock chains the movement without touching follow.
+  assert.deepEqual(
+    nestedWheelOutcome({ ...outer, deltaY: 53, owners: [bottomed] }),
+    { kind: "chain", releaseFollow: false },
+  );
+  // Dock-in-dock: any owner that can still move keeps the input nested.
+  assert.deepEqual(
+    nestedWheelOutcome({ ...outer, owners: [topped, scrolled] }),
+    { kind: "nested-owns" },
+  );
+});
+
+test("wheel consumption reads the owner's geometry with edge slack", () => {
+  const dock = { scrollHeight: 800, clientHeight: 400 };
+  // Sub-pixel offsets at the top are the edge, not room to scroll up.
+  assert.equal(ownerConsumesWheel({ ...dock, scrollTop: 0.5 }, -3), false);
+  assert.equal(ownerConsumesWheel({ ...dock, scrollTop: 2 }, -3), true);
+  assert.equal(ownerConsumesWheel({ ...dock, scrollTop: 398 }, 3), true);
+  // The last fractional pixel before the bottom is the edge as well.
+  assert.equal(ownerConsumesWheel({ ...dock, scrollTop: 399.5 }, 3), false);
+  // An owner without vertical overflow is invisible to wheel latching.
+  assert.equal(
+    ownerConsumesWheel({ scrollTop: 0, scrollHeight: 300, clientHeight: 400 }, -3),
+    false,
+  );
 });
 
 test("both follow scrollers attach the fork release path", async () => {

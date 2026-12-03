@@ -1,4 +1,7 @@
-import { consumesVerticalScroll } from "../../lib/transcript-scroll";
+import {
+  consumesVerticalScroll,
+  SCROLL_OWNER_ATTRIBUTE,
+} from "../../lib/transcript-scroll";
 import { readScrollInputContext } from "../../lib/scroll-input";
 
 /**
@@ -19,8 +22,12 @@ import { readScrollInputContext } from "../../lib/scroll-input";
  *   coalesced scroll event never shows the wheel's upward movement and
  *   `movedUp` never becomes true: follow is never released until the turn
  *   finishes.
+ * - A wheel at the edge of a nested dock. The docks are scroll containers
+ *   with `overscroll-behavior-y: contain`, so a wheel aimed at a dock that
+ *   cannot move in its direction chains to no one: the input dies at the
+ *   dock while the transcript keeps re-bottoming under the stream.
  *
- * Both are unambiguous reader intent at the input itself, so this module
+ * All are unambiguous reader intent at the input itself, so this module
  * marks the gesture window open while they last and releases follow directly
  * from the input, never from a scroll event. Layout clamps and programmatic
  * `scrollTo` still never count: they produce no pointer or wheel input.
@@ -141,6 +148,84 @@ export function wheelReleases(input: {
   );
 }
 
+/** The geometry a nested owner's wheel consumption is read from. */
+export type WheelOwnerGeometry = {
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+};
+
+/**
+ * Whether a nested scroll owner can still move in the wheel's direction. One
+ * pixel of slack on each edge absorbs the fractions a fractional device pixel
+ * ratio leaves behind, as the follow scrollers themselves tolerate.
+ */
+export function ownerConsumesWheel(
+  owner: WheelOwnerGeometry,
+  deltaY: number,
+): boolean {
+  if (!consumesVerticalScroll(owner)) return false;
+  if (deltaY < 0) return owner.scrollTop > 1;
+  return owner.scrollTop + owner.clientHeight < owner.scrollHeight - 1;
+}
+
+export type NestedWheelOutcome =
+  | { kind: "nested-owns" }
+  | { kind: "chain"; releaseFollow: boolean };
+
+/**
+ * What a wheel aimed into nested scroll owners means for the outer scroller.
+ *
+ * The transcript's docks are scroll containers with `overscroll-behavior-y:
+ * contain`, so once a dock sits at the edge the wheel pushes against, the
+ * input chains to no one: the browser consumes nothing and the reader's wheel
+ * dies at the dock while the outer transcript keeps re-bottoming under the
+ * stream. A wheel no owner between the target and this scroller can consume
+ * is therefore this scroller's input — it releases follow exactly as a direct
+ * wheel-up does, and the caller performs the scroll the contained chain never
+ * delivered. While any owner can still move with the wheel, the input stays
+ * nested, as the attribution rules of `scroll-input.ts` decide it.
+ */
+export function nestedWheelOutcome(input: {
+  deltaY: number;
+  pinned: boolean;
+  overflowing: boolean;
+  owners: WheelOwnerGeometry[];
+}): NestedWheelOutcome {
+  if (input.owners.some((owner) => ownerConsumesWheel(owner, input.deltaY))) {
+    return { kind: "nested-owns" };
+  }
+  return {
+    kind: "chain",
+    releaseFollow: input.deltaY < 0 && input.pinned && input.overflowing,
+  };
+}
+
+/**
+ * The overflowing scroll owners strictly between `target` and `scroller`,
+ * nearest first. Owners without vertical overflow are invisible here, exactly
+ * as Chromium's wheel latching skips them when it picks a scroller.
+ */
+function overflowingOwnersBetween(
+  target: EventTarget | null,
+  scroller: HTMLElement,
+): HTMLElement[] {
+  const owners: HTMLElement[] = [];
+  let node: Element | null =
+    target instanceof Element
+      ? target.closest(`[${SCROLL_OWNER_ATTRIBUTE}]`)
+      : null;
+  while (
+    node instanceof HTMLElement &&
+    node !== scroller &&
+    scroller.contains(node)
+  ) {
+    if (consumesVerticalScroll(node)) owners.push(node);
+    node = node.parentElement?.closest(`[${SCROLL_OWNER_ATTRIBUTE}]`) ?? null;
+  }
+  return owners;
+}
+
 export type FollowScrollReleaseOptions = {
   scroller: HTMLElement | null;
   content: HTMLElement | null;
@@ -190,17 +275,42 @@ export function attachFollowScrollRelease({
   const onPointerUp = () => panPointerUp(state);
   const onWheel = (event: WheelEvent) => {
     panEnd(state);
-    const context = readScrollInputContext(event, scroller, content);
-    if (
-      wheelReleases({
-        deltaY: event.deltaY,
-        pinned: isPinned(),
-        nestedOwner: context.nestedOwner === true,
-        overflowing: consumesVerticalScroll(scroller),
-      })
-    ) {
-      releaseFollow();
+    const owners = overflowingOwnersBetween(event.target, scroller);
+    if (owners.length === 0) {
+      const context = readScrollInputContext(event, scroller, content);
+      if (
+        wheelReleases({
+          deltaY: event.deltaY,
+          pinned: isPinned(),
+          nestedOwner: context.nestedOwner === true,
+          overflowing: consumesVerticalScroll(scroller),
+        })
+      ) {
+        releaseFollow();
+      }
+      return;
     }
+    // A zoom or horizontal-dominant wheel is nobody's scroll input.
+    if (
+      event.ctrlKey ||
+      event.deltaY === 0 ||
+      Math.abs(event.deltaX) > Math.abs(event.deltaY)
+    ) {
+      return;
+    }
+    const outcome = nestedWheelOutcome({
+      deltaY: event.deltaY,
+      pinned: isPinned(),
+      overflowing: consumesVerticalScroll(scroller),
+      owners,
+    });
+    if (outcome.kind === "nested-owns") return;
+    // The owners' overscroll containment already swallowed the native chain,
+    // so no double scroll can happen: deliver the movement the chain would
+    // have, as this scroller's own gesture.
+    markGesture();
+    if (outcome.releaseFollow) releaseFollow();
+    scroller.scrollBy({ top: event.deltaY });
   };
   // A sticky pan ends on input this scroller may never see (a click in the
   // composer, a key press elsewhere), so the end conditions listen on the

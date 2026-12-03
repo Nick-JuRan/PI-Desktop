@@ -5,15 +5,16 @@ Fork feature. Extends the follow behavior of `apps/desktop/src/hooks/use-follow-
 `apps/desktop/src/features/chat/transcript/hooks/useTranscriptScroll.ts` (the
 main conversation). Upstream releases follow mode only from a scroll event that
 arrives within the 200 ms recent-gesture window (`isRecentScrollGesture`) and
-moves the scroller up. Two real inputs defeat that heuristic, and both ended
+moves the scroller up. Three real inputs defeat that heuristic, and all ended
 with the reader held at the bottom of the transcript.
 
-## 1. The two defeated inputs
+## 1. The three defeated inputs
 
 | Input | Why the gesture window misses it | What the reader saw |
 | --- | --- | --- |
 | Middle-button pan (drag or Chromium's sticky autoscroll) | The pan emits no wheel events; the single `pointerdown` that starts it is the only input. Upward pan scroll events after the 200 ms window read as layout clamps, so `scheduleFollowScroll` re-bottoms the view each frame. | Panning up from the bottom stutters and snaps back, as if upward scrolling were forbidden. |
 | Wheel-up while a turn streams quickly | Content grows every frame and the ResizeObserver follow pin re-bottoms the scroller in the same frame, so the coalesced scroll event never shows the wheel's upward movement and `movedUp` never becomes true. | The view locks to the newest text until the whole turn finishes. |
+| Wheel at the edge of a nested dock | The docks are scroll containers with `overscroll-behavior-y: contain`, so a wheel a dock cannot consume in its direction chains to no one: the transcript sees neither input nor movement. | Wheeling up over a topped-out tool dock does nothing while the view keeps twitching at the newest text. |
 
 ## 2. Behavior
 
@@ -31,6 +32,12 @@ with the reader held at the bottom of the transcript.
 - A wheel with `deltaY < 0` on a pinned, overflowing scroller whose input this
   scroller owns releases follow directly from the input, for the same reason.
   A wheel a nested scroller consumes keeps belonging to that scroller.
+- A wheel aimed into overflowing nested docks that none of them can move with
+  — every dock sits at the edge the wheel pushes against — is this scroller's
+  input: the island marks the gesture, releases follow on a pinned wheel-up,
+  and performs the scroll that the docks' `overscroll-behavior-y: contain`
+  kept the browser from chaining here. While any dock can still move with the
+  wheel, the input stays that dock's own.
 - Layout clamps and programmatic `scrollTo` still never release follow: they
   produce no pointer or wheel input, and nothing else changed in
   `reduceTranscriptScroll`.
@@ -41,9 +48,11 @@ with the reader held at the bottom of the transcript.
 ## 3. Tests
 
 `apps/desktop/test/fork-follow-scroll-release.test.mjs` drives the pure pan
-state machine (drag, sticky, surface and button gating, wheel/key end) and the
-wheel-release predicate, and pins the source contract that both hooks attach
-the island with the gesture-window and `releaseFollow` wiring.
+state machine (drag, sticky, surface and button gating, wheel/key end), the
+wheel-release predicate, and the nested-edge chain outcome
+(`ownerConsumesWheel`, `nestedWheelOutcome`), and pins the source contract
+that both hooks attach the island with the gesture-window and `releaseFollow`
+wiring.
 
 #### E2E-FOLLOW-RELEASE-middle-pan-and-streamed-wheel
 
@@ -53,4 +62,6 @@ bottom, (1) middle-press the transcript and move the pointer up — the view
 must scroll up smoothly and stay where it is left, with the jump control
 shown; (2) back at the bottom, wheel up one notch mid-stream — the view must
 leave the bottom on the first notch and not snap back while the stream
-continues. Jump-to-latest must re-pin in both cases.
+continues; (3) with an overflowing tool dock on screen scrolled to its own
+top, wheel up over the dock — the window itself must scroll up instead of the
+input dying at the dock. Jump-to-latest must re-pin in all cases.
