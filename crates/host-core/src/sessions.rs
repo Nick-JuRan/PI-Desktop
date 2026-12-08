@@ -2749,27 +2749,27 @@ fn indexed_message_record(
     message_id: &str,
 ) -> Result<Option<MessageRecord>> {
     transcripts::layout::with_layout_recovery(db.data_dir(), session_id, |layout| {
-        let mut end = layout.message_count();
-        while end > 0 {
-            let start = end.saturating_sub(64);
-            let window = transcripts::read_transcript_window_with_layout(
-                db.data_dir(),
-                session_id,
-                layout,
-                start,
-                Some(end - start),
-            )?;
-            if let Some(record) = window
-                .messages
-                .into_iter()
-                .rev()
-                .find(|record| record.id == message_id)
-            {
-                return Ok(Some(record));
-            }
-            end = start;
-        }
-        Ok(None)
+        // The layout's id column locates the last copy of the id directly, so
+        // one message is materialized instead of 64-line tail windows that
+        // deserialized every delegate row between the tail and the target —
+        // the walk that dominated each Task settle on delegate-heavy
+        // transcripts (delegate rows are ~96% of the lines).
+        let Some(position) =
+            transcripts::find_message_position(db.data_dir(), session_id, layout, message_id)?
+        else {
+            return Ok(None);
+        };
+        let window = transcripts::read_transcript_window_with_layout(
+            db.data_dir(),
+            session_id,
+            layout,
+            position,
+            Some(1),
+        )?;
+        Ok(window
+            .messages
+            .into_iter()
+            .find(|record| record.id == message_id))
     })
 }
 

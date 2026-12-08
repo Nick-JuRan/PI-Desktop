@@ -1,3 +1,5 @@
+// Fork-only imports (separate statement so upstream import edits never conflict).
+import { capReplayMessageForDisplay } from "../fork/replay-display-cap";
 import { IPC, type AgentEventEnvelope, type ComputerGrantView, type UiMessage } from "@pi-desktop/shared";
 import {
   findSubagentProviderSource,
@@ -277,7 +279,7 @@ export function createSidecarRuntime({
         // the in-memory transcript.
         emitAgentEvent({
           ...envelope,
-          event: { type: "message_end", message: persistedMessage },
+          event: { type: "message_end", message: capReplayMessageForDisplay(persistedMessage) },
         } satisfies AgentEventEnvelope);
       }
     }

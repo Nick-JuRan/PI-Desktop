@@ -4,6 +4,7 @@
 use anyhow::{anyhow, Result};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 
 use crate::db::Database;
 
@@ -123,16 +124,18 @@ pub(super) fn merge_usage(existing: Option<&Value>, incoming: &Value) -> Value {
         return incoming.clone();
     }
     let mut records: Vec<Value> = Vec::new();
+    // Index by operationId so the dedupe stays linear; the linear rescan per
+    // record made long multi-delegate turns quadratic in their operation
+    // count, and this merge runs on every recordUsage under the state lock.
+    let mut positions: HashMap<String, usize> = HashMap::new();
     for record in left.iter().chain(&right) {
         let Some(id) = record.get("operationId").and_then(Value::as_str) else {
             continue;
         };
-        if let Some(index) = records
-            .iter()
-            .position(|v| v.get("operationId").and_then(Value::as_str) == Some(id))
-        {
+        if let Some(&index) = positions.get(id) {
             merge_operation(&mut records[index], record);
         } else {
+            positions.insert(id.to_string(), records.len());
             records.push(record.clone());
         }
     }

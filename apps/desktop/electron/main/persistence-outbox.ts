@@ -184,6 +184,15 @@ export class PersistenceOutbox {
   }
 
   private async flushLoop(getHost: () => HostProcess | null): Promise<void> {
+    // Persisting after every acknowledged entry rewrote the whole queue file
+    // once per message — O(N²) bytes on a long drain. Acked entries are safe
+    // to batch: a crash before the batched write replays them, and the host
+    // drops replays by message id (D318) and dedupes usage by operationId.
+    // The finally block awaits nothing when there is nothing to persist, so
+    // every early return keeps its exact promise timing — prepareSessionMutation
+    // attaches to an in-flight flush and relies on it.
+    let settledSincePersist = 0;
+    try {
     while (this.entries.length > 0) {
       const current = this.entries[0];
       if (isPendingQuarantine(current)) {
@@ -269,7 +278,14 @@ export class PersistenceOutbox {
       // Only remove the exact entry acknowledged by that write.
       if (this.entries[0] === current) this.entries.shift();
       this.headRetry = null;
-      await this.persist();
+      settledSincePersist += 1;
+      if (settledSincePersist >= 16) {
+        settledSincePersist = 0;
+        await this.persist();
+      }
+    }
+    } finally {
+      if (settledSincePersist > 0) await this.persist();
     }
   }
 

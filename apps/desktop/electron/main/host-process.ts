@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import {
   HostProcess as RuntimeHostProcess,
@@ -25,22 +25,30 @@ export function resolveHostBinary(): string {
     return process.env.PI_DESKTOP_HOST_BIN;
   }
   const exe = process.platform === "win32" ? ".exe" : "";
-  const candidates = [
-    // packaged resources
-    join(process.resourcesPath || "", `bin/pi-desktop-host-core${exe}`),
-    // monorepo dev/build
-    join(
-      getModuleDirectory(import.meta.url),
-      `../../../../target/debug/pi-desktop-host-core${exe}`,
-    ),
-    join(
-      getModuleDirectory(import.meta.url),
-      `../../../../target/release/pi-desktop-host-core${exe}`,
-    ),
-  ];
-  for (const c of candidates) {
-    if (c && existsSync(c)) return c;
-  }
+  // packaged resources
+  const packaged = join(process.resourcesPath || "", `bin/pi-desktop-host-core${exe}`);
+  if (packaged && existsSync(packaged)) return packaged;
+  // Monorepo dev/build: the freshest build wins. Preferring debug
+  // unconditionally ran the unoptimized binary even when an up-to-date
+  // release build sat beside it; mtime keeps "latest code" semantics, since
+  // `predev`'s cargo build refreshes the debug binary whenever sources
+  // changed and a no-op rebuild leaves its mtime alone.
+  const newest = ["debug", "release"]
+    .map((profile) =>
+      join(
+        getModuleDirectory(import.meta.url),
+        `../../../../target/${profile}/pi-desktop-host-core${exe}`,
+      ),
+    )
+    .flatMap((path) => {
+      try {
+        return [{ path, mtimeMs: statSync(path).mtimeMs }];
+      } catch {
+        return [];
+      }
+    })
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)[0];
+  if (newest) return newest.path;
   throw new Error(
     "host-core binary not found. Run `cargo build -p host-core` first.",
   );

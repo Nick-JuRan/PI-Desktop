@@ -356,6 +356,11 @@ pub async fn serve(state: Arc<Mutex<AppState>>) -> Result<()> {
     // their own class/session budgets below; this cap protects the host from
     // non-tool RPC bursts and prevents an unbounded tokio task fan-out.
     const MAX_IN_FLIGHT_RPC: usize = 32;
+    // Tool executions may not take the last slots: a delegate storm that
+    // filled the whole pool starved abort/stop/settle control RPCs into
+    // -32029 backoff exactly when the user was trying to regain control.
+    // Control RPCs may still use every slot.
+    const RESERVED_CONTROL_SLOTS: usize = 4;
     let request_slots = Arc::new(Semaphore::new(MAX_IN_FLIGHT_RPC));
     let mut request_tasks = tokio::task::JoinSet::new();
 
@@ -480,9 +485,21 @@ pub async fn serve(state: Arc<Mutex<AppState>>) -> Result<()> {
                 let params = req.params.unwrap_or(json!({}));
                 let state = state.clone();
                 let tx = tx.clone();
-                let permit = match request_slots.clone().try_acquire_owned() {
-                    Ok(permit) => permit,
-                    Err(_) => {
+                // Admission is serialized by this loop, so the availability
+                // check cannot race another acquire; releases in flight only
+                // raise it.
+                let is_tool_execution =
+                    matches!(method.as_str(), "tools.execute" | "tools.workspaceExecute");
+                let admitted = if is_tool_execution
+                    && request_slots.available_permits() <= RESERVED_CONTROL_SLOTS
+                {
+                    None
+                } else {
+                    request_slots.clone().try_acquire_owned().ok()
+                };
+                let permit = match admitted {
+                    Some(permit) => permit,
+                    None => {
                         let response = JsonRpcResponse {
                             jsonrpc: "2.0",
                             id,
@@ -1371,6 +1388,28 @@ fn command_shell_catalog(state: &AppState) -> Result<tools::shell::ShellCatalog,
         .unwrap_or_else(|| json!({}));
     let configured_id = settings.get("defaultCommandShell").and_then(Value::as_str);
     Ok(tools::shell::catalog(configured_id))
+}
+
+/// Same catalog as `command_shell_catalog`, but only the settings read holds
+/// the state lock; the PATH/stat probe — the expensive half, run twice per
+/// Bash call by design — happens after the guard drops, so concurrent
+/// delegates probing shells no longer serialize every other RPC behind it.
+async fn command_shell_catalog_unlocked(
+    state: &Arc<Mutex<AppState>>,
+) -> Result<tools::shell::ShellCatalog, JsonRpcError> {
+    let configured_id = {
+        let st = state.lock().await;
+        let settings = st
+            .db
+            .get_setting("app")
+            .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?
+            .unwrap_or_else(|| json!({}));
+        settings
+            .get("defaultCommandShell")
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+    };
+    Ok(tools::shell::catalog(configured_id.as_deref()))
 }
 
 fn shell_failure_result(
@@ -4185,10 +4224,7 @@ async fn handle_request(
                 remote_tools::session_remote_workspace_optional(&st, &p.session_id)?
             };
             let command_shell_id = if p.tool_name == "Bash" && remote_workspace.is_none() {
-                let catalog = {
-                    let st = state.lock().await;
-                    command_shell_catalog(&st)?
-                };
+                let catalog = command_shell_catalog_unlocked(&state).await?;
                 let effective_id = catalog.effective.as_ref().map(|shell| shell.id.clone());
                 let shell_id = effective_id
                     .clone()
@@ -4774,8 +4810,7 @@ async fn handle_request(
                 let mut bash_options = None;
                 if p.tool_name == "Bash" && remote_workspace.is_none() {
                     let (shell_id, cancellation) = {
-                        let st = state.lock().await;
-                        let catalog = command_shell_catalog(&st)?;
+                        let catalog = command_shell_catalog_unlocked(&state).await?;
                         let Some(effective) = catalog.effective.as_ref() else {
                             let result = shell_failure_result(
                                 &p,
