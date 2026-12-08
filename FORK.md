@@ -106,7 +106,7 @@ Spec: `docs/spec/90-fork/08-follow-scroll-release.md`. Island: `apps/desktop/src
 | `apps/desktop/electron/main/logger.ts` | +1 −1 | hook | fix(desktop): make Windows build and test gates portable |
 | `apps/desktop/electron/main/runtime/lifecycle.ts` | +3 −0 | hook | fix(electron): keep runtime entry within architecture budget |
 | `apps/desktop/test/plugin-restore-notifies-renderer.test.mjs` | +1 −0 | hook | fix(sync): stub the fork network-notice hook in upstream's lifecycle test |
-| `apps/desktop/package.json` | +1 −1 | hook | fix(desktop): make Windows build and test gates portable |
+| `apps/desktop/package.json` | +2 −2 | hook | fix(desktop): make Windows build and test gates portable; fix 2026-12-08: `build.publish[0].owner` points at `Nick-JuRan` so electron-updater's baked `app-update.yml` reads the fork's releases, not upstream's |
 | `apps/desktop/test/chat-error-message.test.mjs` | +1 −2 | hook | fix(desktop): make Windows build and test gates portable |
 | `apps/desktop/test/extensions-page.test.mjs` | +4 −1 | hook | fix(desktop): make Windows build and test gates portable |
 | `apps/desktop/test/helpers/domain-source.mjs` | +6 −2 | hook | fix(desktop): make Windows build and test gates portable |
@@ -174,6 +174,16 @@ Spec: `docs/spec/90-fork/07-transcript-reads-and-history-pages.md`. Islands: `ap
 | `docs/spec/03-runtime/04-data-storage.md` | +10 −1 | integration point | PR #51–#56 (bounded transcript reads, top-level history pages) |
 | `docs/spec/03-runtime/06-host-rpc-protocol.md` | +11 −2 | integration point | PR #51–#56 (bounded transcript reads, top-level history pages) |
 | `scripts/e2e-transcript-cache.mjs` | +25 −2 | integration point | PR #51–#56 (bounded transcript reads, top-level history pages) |
+
+## fork release channel (auto-update from the fork's own releases)
+
+The packaged app's electron-updater feed and the manual "open releases" link both point at `Nick-JuRan/PI-Desktop`; upstream's releases stay untouched. The per-push build workflow cannot be pushed by the sync token (no `workflows` permission) and is applied by hand like the rows in "upstream changes pending manual application".
+
+| upstream file | +/− vs upstream | kind | introduced by |
+| --- | --- | --- | --- |
+| `apps/desktop/electron/main/updater.ts` | +2 −1 | hook | fix(updater): RELEASES_URL opens the fork's releases page (manual-delivery installs: macOS, Windows ZIP, Linux deb) |
+| `apps/desktop/resources/app-update.yml` | +1 −1 | hook | fix(updater): the static Windows ZIP updater config reads the fork's releases (owner `Nick-JuRan`) |
+| `apps/desktop/test/auto-update.test.mjs` | +2 −2 | hook | fix(updater): the two upstream contract assertions (publish owner, releases URL) follow the fork's channel |
 
 ## repository housekeeping
 
