@@ -253,6 +253,7 @@ export const en = {
     versionLabel: "Version {{version}}",
     currentBadge: "Current",
     availableBadge: "Available update",
+    download: "Download update",
     manualHint: "Download the new version from the releases page.",
     error: "Couldn't check for updates: {{message}}",
     dismiss: "Dismiss",
@@ -432,6 +433,12 @@ deleteRunningSessionBlocked: "Stop the running session before deleting it.",
     placeholderHint: "Type / for commands · @ for files",
     placeholderHomeHint: "Type / for commands · @ for files",
     placeholderShortcut: "Shift+Enter for newline · Use Send to submit",
+    placeholderPluginShortcut: "{{shortcut}} opens the plugin panel",
+    placeholderPluginPurpose: "Search and open enabled plugin panels",
+    placeholderFunctionalHint: "Type / for commands · @ to reference files",
+    placeholderRuntimeMetrics: "TTFT {{seconds}}s · TPS {{tps}} tokens/s",
+    placeholderRuntimeMetricsEstimated: "TTFT {{seconds}}s · TPS ≈{{tps}} tokens/s",
+    placeholderRuntimeWaiting: "Measuring TTFT… · TPS —",
     suggestionHint: "Tab to accept · Esc to ignore",
     suggestionPosition: "{{current}} of {{total}}",
     suggestionPrevious: "Previous suggestion",
@@ -1868,7 +1875,7 @@ sklm: {
     thinkingDisplayDetailed: "Detailed",
     thinkingDisplayCompact: "Compact",
     showThinking: "Show thinking",
-    showThinkingDesc: "Show the model's reasoning. Turning this off keeps the live thinking indicator visible and hides completed reasoning rows and summaries.",
+    showThinkingDesc: "Show full reasoning and finished excerpts. The live excerpt stays visible when this is off.",
     autoCollapseThinking: "Fold finished thinking",
     autoCollapseThinkingDesc: "Only reasoning that is still being generated stays open. Turn this off to keep every reasoning row open.",
     autoCollapseSettledGroups: "Fold finished groups",
@@ -3521,3 +3528,4 @@ type DeepStringify<T> = {
 
 export type EnglishCatalog = DeepStringify<typeof en>;
 export default en;
+

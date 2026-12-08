@@ -21,6 +21,7 @@ const settingsModel = await import("../src/features/modes/modes-settings-model.t
 const sharedFork = await import("@pi-desktop/shared/fork"); // fork
 const planning = await import("../src/stores/helpers/planning-projection.ts");
 const safety = await import("../src/lib/remote-session-safety.ts");
+const pluginViewApi = await import("../src/lib/plugin-view-api.ts");
 
 const t = (key) => `t:${key}`;
 
@@ -311,6 +312,7 @@ function loadApi(bridge) {
     "@pi-desktop/shared": shared,
     "@pi-desktop/shared/fork": sharedFork, // fork
     "./plan-history": { projectPlanHistory: (messages) => messages },
+    "./plugin-view-api": pluginViewApi,
     "./remote-session-safety": safety,
     "./remote-ipc-safety": { guardRemoteInvocation() {} },
   };

@@ -701,6 +701,11 @@ no eligible rows the sidebar does not request the collaboration list.
 - Settings → Info adds a persisted Automatic / Manual update preference.
   Automatic preserves the existing in-app flow where supported; Manual keeps
   scheduled checks but never starts an automatic download or install-on-quit.
+  Switching to Manual also cancels a download already in progress and clears
+  its progress indicator; switching back to Automatic can resume delivery of
+  the same version without treating it as dismissed.
+  The preference selector stays usable during downloads; it is busy only
+  while saving a preference, so the user can actually select Manual to cancel.
   Installed Windows NSIS, packaged macOS, and Linux AppImage default to
   Automatic. Windows ZIP/portable defaults to Manual, with a warning before an
   explicit Automatic opt-in; packages without an automatic installer remain
@@ -1178,11 +1183,11 @@ no eligible rows the sidebar does not request the collaboration list.
   call stays a header row until the user opens it, including the literal final
   item of the last activity group. With `Show thinking` on, only the reasoning a
   live turn is still streaming starts expanded; completed rows start folded and
-  open on user action, or stay open when `Auto-fold finished thinking` is off. A
-  folded row shows only the Thinking indicator, with no excerpt.
-  With `Show thinking` off, no completed reasoning row renders; only a live
-  whole-run TextShimmer `Thinking` indicator remains while reasoning streams.
-  Stored reasoning is retained and reappears when the preference is turned back on.
+  open on user action, or stay open when `Auto-fold finished thinking` is off.
+  Both states show the latest excerpt in the header. With `Show thinking` off,
+  only the active reasoning row appears as a non-interactive status with the
+  live excerpt. Other reasoning rows are hidden in place and reappear when the
+  preference is turned back on. Tool rows keep their own visibility and controls.
   A group and its reasoning answer to their own switches: neither inherits the
   other's state, so folding a group hides the expanded reasoning inside it.
 - Activating a group or item header toggles only that level. Closing a parent
