@@ -1,0 +1,195 @@
+# Per-push release pipeline (fork-only: Nick-JuRan/PI-Desktop)
+#
+# Every push to main builds the in-app auto-update platforms (Windows NSIS +
+# portable ZIP, Linux AppImage/deb/rpm/ASAR for x64 and arm64) and publishes
+# them as a GitHub Release tagged v<MAJOR>.<MINOR>.<1000 + run number>, with
+# the electron-updater latest*.yml feeds attached. The patch number grows with
+# every run, so an installed fork build always sees the newest push as an
+# update (the in-app updater tracks stable semver releases only —
+# allowPrerelease = false — which is why the version carries no -suffix).
+# macOS stays on the tag-driven release.yml lane: it needs the Apple signing
+# secrets and is manual-delivery by product policy anyway.
+#
+# Skip a push with `[skip release]` in the head commit message.
+# Pushes to main land through PR CI, so this pipeline does not repeat the
+# verify gates; it only builds and publishes.
+
+name: Push Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: push-release
+  cancel-in-progress: true
+
+jobs:
+  version:
+    name: Compute push version
+    if: github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip release]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Derive monotonic version from package.json + run number
+        id: v
+        run: |
+          set -euo pipefail
+          BASE="$(node -p "require('./apps/desktop/package.json').version")"
+          MAJOR="$(node -p "'$BASE'.split('.')[0]")"
+          MINOR="$(node -p "'$BASE'.split('.')[1]")"
+          VERSION="${MAJOR}.${MINOR}.$((1000 + GITHUB_RUN_NUMBER))"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Push version: $VERSION (base $BASE, run ${GITHUB_RUN_NUMBER})"
+
+  build:
+    name: Build ${{ matrix.name }}
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-latest
+            arch: x64
+            artifact: windows-x64
+            platform: windows
+            dist: dist:win
+          - name: Linux x64
+            # Ubuntu 22.04 keeps host-core at glibc 2.35 (same floor as
+            # release.yml); ubuntu-latest would raise it to 2.39.
+            os: ubuntu-22.04
+            arch: x64
+            runner_arch: x86_64
+            artifact: linux-x64
+            platform: linux
+            feed: latest-linux.yml
+            dist: dist:linux
+          - name: Linux arm64
+            os: ubuntu-22.04-arm
+            arch: arm64
+            runner_arch: aarch64
+            artifact: linux-arm64
+            platform: linux
+            feed: latest-linux-arm64.yml
+            dist: dist:linux
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Verify native runner architecture
+        if: matrix.runner_arch
+        run: |
+          set -euo pipefail
+          actual_arch="$(uname -m)"
+          expected_arch="${{ matrix.runner_arch }}"
+          if [ "$actual_arch" != "$expected_arch" ]; then
+            echo "::error::Expected $expected_arch runner, got $actual_arch."
+            exit 1
+          fi
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Prepare package inputs
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p host-core &
+          host_build_pid=$!
+          trap 'kill "$host_build_pid" 2>/dev/null || true' EXIT
+
+          pnpm install --frozen-lockfile
+          pnpm --filter '@pi-desktop/desktop^...' --fail-if-no-match build
+
+          wait "$host_build_pid"
+          trap - EXIT
+
+      - name: Package installers (${{ matrix.dist }}, version ${{ needs.version.outputs.version }})
+        # The dist scripts pass --publish never themselves; extraMetadata bakes
+        # the push version into the app and the latest*.yml feeds.
+        run: >-
+          pnpm --filter @pi-desktop/desktop run ${{ matrix.dist }} --
+          --${{ matrix.arch }}
+          -c.extraMetadata.version=${{ needs.version.outputs.version }}
+
+      - name: Verify Linux host-core glibc floor
+        if: matrix.platform == 'linux'
+        run: node scripts/check-linux-host-glibc.mjs target/release/pi-desktop-host-core
+
+      - name: Export Linux ASAR release asset
+        if: matrix.platform == 'linux'
+        run: node scripts/export-linux-asar.mjs --arch ${{ matrix.arch }}
+
+      - name: Verify the Linux update feed
+        if: matrix.platform == 'linux'
+        run: |
+          set -euo pipefail
+          feed="apps/desktop/release/${{ matrix.feed }}"
+          if [[ ! -f "$feed" ]]; then
+            echo "::error::Expected the Linux updater feed at $feed"
+            ls apps/desktop/release || true
+            exit 1
+          fi
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.artifact }}
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            apps/desktop/release/*.exe
+            apps/desktop/release/*.zip
+            apps/desktop/release/*.AppImage
+            apps/desktop/release/*.deb
+            apps/desktop/release/*.rpm
+            apps/desktop/release/*.asar
+            apps/desktop/release/*.blockmap
+            apps/desktop/release/latest*.yml
+
+  publish:
+    name: Publish GitHub Release v${{ needs.version.outputs.version }}
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: List artifacts
+        run: ls -la dist/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: v${{ needs.version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: PI-Desktop ${{ needs.version.outputs.version }} (push build)
+          files: dist/*
+          generate_release_notes: true
+          make_latest: true
+          # Never mark these prerelease: the in-app updater skips prereleases.
+          prerelease: false

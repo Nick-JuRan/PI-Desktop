@@ -191,13 +191,14 @@ Verified fixes for the dev-build and hot-path costs that made delegate-heavy ses
 | `crates/host-core/src/sessions/usage.rs` | +7 −4 | integration point | perf: the per-recordUsage operation dedupe is indexed by a HashMap instead of a linear rescan per record (O(M²) per call under the state lock) |
 ## fork release channel (auto-update from the fork's own releases)
 
-The packaged app's electron-updater feed and the manual "open releases" link both point at `Nick-JuRan/PI-Desktop`; upstream's releases stay untouched. The per-push build workflow cannot be pushed by the sync token (no `workflows` permission) and is applied by hand like the rows in "upstream changes pending manual application".
+The packaged app's electron-updater feed and the manual "open releases" link both point at `Nick-JuRan/PI-Desktop`; upstream's releases stay untouched. Per-push builds run from `.github/workflows/push-release.yml` (fork-only, applied by hand: the sync app's token cannot push workflow files, so keep it across sync merges).
 
 | upstream file | +/− vs upstream | kind | introduced by |
 | --- | --- | --- | --- |
 | `apps/desktop/electron/main/updater.ts` | +2 −1 | hook | fix(updater): RELEASES_URL opens the fork's releases page (manual-delivery installs: macOS, Windows ZIP, Linux deb) |
 | `apps/desktop/resources/app-update.yml` | +1 −1 | hook | fix(updater): the static Windows ZIP updater config reads the fork's releases (owner `Nick-JuRan`) |
 | `apps/desktop/test/auto-update.test.mjs` | +2 −2 | hook | fix(updater): the two upstream contract assertions (publish owner, releases URL) follow the fork's channel |
+| `.github/workflows/push-release.yml` | +195 −0 (file absent upstream) | hook | chore(ci): per-push release pipeline — builds Windows NSIS/ZIP and Linux AppImage/deb/rpm/ASAR (x64, arm64) and publishes a stable `MAJOR.MINOR.(1000 + run)` release the in-app updater follows; a `[skip release]` head commit opts out |
 
 ## repository housekeeping
 
