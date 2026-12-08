@@ -91,7 +91,7 @@
     "publish": [
       {
         "provider": "github",
-        "owner": "vastsa",
+        "owner": "Nick-JuRan",
         "repo": "PI-Desktop"
       }
     ],

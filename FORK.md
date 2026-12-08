@@ -106,7 +106,7 @@ Spec: `docs/spec/90-fork/08-follow-scroll-release.md`. Island: `apps/desktop/src
 | `apps/desktop/electron/main/logger.ts` | +47 −14 | integration point | fix(desktop): make Windows build and test gates portable; perf 2026-12-08 (candidate to send upstream): per-root redaction regexes are compiled once, `boundData` no longer re-redacts the already-redacted payload, the channel mkdir runs once (with an append retry recovering a removed dir), and the console mirror reuses the serialized line |
 | `apps/desktop/electron/main/runtime/lifecycle.ts` | +3 −0 | hook | fix(electron): keep runtime entry within architecture budget |
 | `apps/desktop/test/plugin-restore-notifies-renderer.test.mjs` | +1 −0 | hook | fix(sync): stub the fork network-notice hook in upstream's lifecycle test |
-| `apps/desktop/package.json` | +1 −1 | hook | fix(desktop): make Windows build and test gates portable |
+| `apps/desktop/package.json` | +2 −2 | hook | fix(desktop): make Windows build and test gates portable; fix 2026-12-08: `build.publish[0].owner` points at `Nick-JuRan` so electron-updater's baked `app-update.yml` reads the fork's releases, not upstream's |
 | `apps/desktop/test/chat-error-message.test.mjs` | +1 −2 | hook | fix(desktop): make Windows build and test gates portable |
 | `apps/desktop/test/extensions-page.test.mjs` | +4 −1 | hook | fix(desktop): make Windows build and test gates portable |
 | `apps/desktop/test/helpers/domain-source.mjs` | +6 −2 | hook | fix(desktop): make Windows build and test gates portable |
@@ -189,6 +189,15 @@ Verified fixes for the dev-build and hot-path costs that made delegate-heavy ses
 | `apps/desktop/src/lib/transcript-content-observer.ts` | +4 −1 | integration point | perf: same selector extension as `TranscriptProse.tsx` (both ends must agree) |
 | `apps/desktop/test/rpc-lifecycle-contract.test.mjs` | +3 −1 | hook | perf 2026-12-08: the reload-repair replay assertion follows the display-capped emit (`capReplayMessageForDisplay(persistedMessage)`) |
 | `crates/host-core/src/sessions/usage.rs` | +7 −4 | integration point | perf: the per-recordUsage operation dedupe is indexed by a HashMap instead of a linear rescan per record (O(M²) per call under the state lock) |
+## fork release channel (auto-update from the fork's own releases)
+
+The packaged app's electron-updater feed and the manual "open releases" link both point at `Nick-JuRan/PI-Desktop`; upstream's releases stay untouched. The per-push build workflow cannot be pushed by the sync token (no `workflows` permission) and is applied by hand like the rows in "upstream changes pending manual application".
+
+| upstream file | +/− vs upstream | kind | introduced by |
+| --- | --- | --- | --- |
+| `apps/desktop/electron/main/updater.ts` | +2 −1 | hook | fix(updater): RELEASES_URL opens the fork's releases page (manual-delivery installs: macOS, Windows ZIP, Linux deb) |
+| `apps/desktop/resources/app-update.yml` | +1 −1 | hook | fix(updater): the static Windows ZIP updater config reads the fork's releases (owner `Nick-JuRan`) |
+| `apps/desktop/test/auto-update.test.mjs` | +2 −2 | hook | fix(updater): the two upstream contract assertions (publish owner, releases URL) follow the fork's channel |
 
 ## repository housekeeping
 
@@ -206,7 +215,7 @@ Not fork features: upstream edits to `.github/workflows/*` that the Dash0 GitHub
 | `.github/workflows/windows-native-snap.yml` | +0 −115 (file absent in fork) | upstream's new `Windows native snap acceptance` workflow (`workflow_dispatch` + path-filtered push/PR on the window-snap E2E scripts and window sources; runs the interactive baseline/candidate/frame-pixel probe on `windows-latest`). The push token cannot create workflow files, so the sync dropped it. Apply by creating the file from `git show upstream/main:.github/workflows/windows-native-snap.yml`. | sync 2026-11-16 |
 | `.github/workflows/pi.yml`, `.github/workflows/pi-triage.yml` | +0 −89 (files absent in fork) | upstream's `@pi` issue automation workflows (#2416): `pi.yml` replies to `@pi` mentions with the pi agent, `pi-triage.yml` labels new issues and links duplicates; both read the provider key from the `API_KEY` secret. The push token cannot create workflow files, so the sync dropped them (the inert config `.github/pi-triage.yml` was kept — it is not under `workflows/`). Apply by creating each file from `git show upstream/main:<path>`; they also need the `API_KEY` repository secret to run. The 2026-12-08 sync kept the deletion when upstream's `9b8d0a467` switched `pi-triage.yml` to hy4-flash on the gateway (2-line model change, included when applying from `upstream/main`). | sync 2026-11-23, extended sync 2026-12-08 |
 
-Total upstream files touched: 135 (including the pending workflow changes). `crates/host-core/src/computer/backend.rs` left the list in the 2026-12-03 sync: upstream fixed the Windows `unused_mut` itself with `#[cfg_attr(windows, allow(unused_mut))]`, so the fork hook was dropped (FORK-STANDARD C2.8). `packages/host-runtime/src/launch-resolver.test.ts` left the list in the 2026-10-23 sync: upstream `ee2f4fd0c` made the same `join()` change, so the fork line was dropped (FORK-STANDARD C2.8). `docs/zh-CN/spec/NAV.md` left the list in the 2026-11-16 sync: upstream deleted the Chinese spec NAV (docs tree slimming, ADR chinese-docs-entry-points-only), so the fork's 10-line 90-fork hook went with it; the zh-CN `90-fork/` island pages stay and satisfy the new `verifyChineseMirrors` check (FORK-STANDARD C2.8).
+Total upstream files touched: 138 (including the pending workflow changes). `crates/host-core/src/computer/backend.rs` left the list in the 2026-12-03 sync: upstream fixed the Windows `unused_mut` itself with `#[cfg_attr(windows, allow(unused_mut))]`, so the fork hook was dropped (FORK-STANDARD C2.8). `packages/host-runtime/src/launch-resolver.test.ts` left the list in the 2026-10-23 sync: upstream `ee2f4fd0c` made the same `join()` change, so the fork line was dropped (FORK-STANDARD C2.8). `docs/zh-CN/spec/NAV.md` left the list in the 2026-11-16 sync: upstream deleted the Chinese spec NAV (docs tree slimming, ADR chinese-docs-entry-points-only), so the fork's 10-line 90-fork hook went with it; the zh-CN `90-fork/` island pages stay and satisfy the new `verifyChineseMirrors` check (FORK-STANDARD C2.8).
 
 Fork E2E islands (never conflict): `scripts/e2e/fork-nested-topology.tsx` + `scripts/e2e-fork-nested-topology.mjs` (run with `node scripts/e2e-fork-nested-topology.mjs`).
 
