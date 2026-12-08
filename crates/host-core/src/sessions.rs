@@ -2754,6 +2754,13 @@ fn indexed_message_record(
         // deserialized every delegate row between the tail and the target —
         // the walk that dominated each Task settle on delegate-heavy
         // transcripts (delegate rows are ~96% of the lines).
+        //
+        // An empty layout answers without opening the transcript: a session
+        // that has not written one yet has no row to find, and the windowed
+        // walk this replaces never touched the missing file either.
+        if layout.message_count() == 0 {
+            return Ok(None);
+        }
         let Some(position) =
             transcripts::find_message_position(db.data_dir(), session_id, layout, message_id)?
         else {
