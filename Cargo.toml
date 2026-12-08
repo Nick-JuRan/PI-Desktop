@@ -16,3 +16,12 @@ version = "0.25.0-beta.2"
 strip = true
 lto = true
 codegen-units = 1
+
+# Dev builds keep workspace crates at opt-level 0 for fast iteration, but
+# dependencies (serde_json, regex, sha2, and the C sources built by
+# libsqlite3-sys and libmimalloc-sys) are compiled once and dominate the
+# hot paths of transcript rewrites and hashing; opt-level 2 there makes
+# `pnpm dev`'s host-core an order of magnitude closer to release speed
+# without slowing incremental rebuilds of host-core itself.
+[profile.dev.package."*"]
+opt-level = 2

@@ -120,9 +120,15 @@ test("a live delegate row keeps the attribution its stream carried", () => {
 test("a terminal tool event repairs a row lost during renderer reload", () => {
   assert.match(sessionRuntimeSource, /const toolStartsByCallId = new Map/);
   assert.match(eventsSource, /const existing = state\.messages\.some\(/);
+  // A settle without a live row appends the completed row (registered so the
+  // transcript projection stays incremental); a live row is replaced in place.
   assert.match(
     eventsSource,
-    /messages: existing\s*\? state\.messages\.map\([\s\S]*?: \[\.\.\.state\.messages, completed\]/,
+    /if \(!existing\) \{\s*return \{\s*messages: registerSessionMessageAppend\(state\.messages, \[\s*\.\.\.state\.messages,\s*completed,\s*\]\)/,
+  );
+  assert.match(
+    eventsSource,
+    /registerSessionMessageReplacements\(state\.messages, messages, indices\)/,
   );
   assert.match(eventsSource, /toolDurationMs: toolStart\s*\n\s*\? Math\.max/);
   assert.match(eventsSource, /toolName: message\.toolName \?\? completed\.toolName/);
