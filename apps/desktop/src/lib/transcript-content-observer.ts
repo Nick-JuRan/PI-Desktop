@@ -48,7 +48,10 @@ class TranscriptContentObserver {
 const observers = new WeakMap<HTMLElement, TranscriptContentObserver>();
 
 export function observeTranscriptContent(element: HTMLElement, listener: ContentListener): () => void {
-  const viewport = element.closest<HTMLElement>(".thread-scroll");
+  // Matches TranscriptProse: the subagent work-panel tab scrolls in its own
+  // container (fork: subagent-transcript-scroll), and both ends must agree
+  // for offscreen release to work there.
+  const viewport = element.closest<HTMLElement>(".thread-scroll, .subagent-transcript-scroll");
   if (!viewport) return () => {};
   let observer = observers.get(viewport);
   if (!observer) {

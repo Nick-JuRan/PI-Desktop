@@ -206,7 +206,9 @@ test("late tool metadata cleanup is scoped to the turn that started the call", (
   );
   assert.match(
     mainSource,
-    /event: \{ type: "message_end", message: persistedMessage \}/,
+    // fork: the replay still carries the persisted row, bounded for display
+    // (electron/main/fork/replay-display-cap.ts) before it leaves main.
+    /event: \{ type: "message_end", message: capReplayMessageForDisplay\(persistedMessage\) \}/,
   );
 });
 

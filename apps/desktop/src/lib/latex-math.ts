@@ -11,6 +11,11 @@ type MdastLike = {
 
 /** Convert TeX-style delimiters to remark-math's equal-width dollar syntax. */
 export function normalizeLatexMathDelimiters(source: string): string {
+  // Every rewrite below starts at a literal "\(" or "\[" opener; a text
+  // without one is returned byte-identical. The early return skips the
+  // per-character array allocation that otherwise re-walked the whole
+  // source on every streamed markdown frame.
+  if (!source.includes("\\(") && !source.includes("\\[")) return source;
   const output = source.split("");
   let offset = 0;
   let codeTicks = 0;

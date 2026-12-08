@@ -12,6 +12,7 @@ import {
 import {
   getSessionMessageSnapshot,
   getSessionToolMessagePositions,
+  registerSessionMessageAppend,
   registerSessionMessageReplacements,
 } from "../../lib/session-transcript-updates";
 import type {
@@ -478,10 +479,13 @@ export function createEventsSlice({
             envelope.sessionId,
             event.toolCallId,
           );
+          // Returning the state object itself skips the publication: `{}`
+          // still notified every subscriber on each tool settle even when no
+          // permission or ask was pending.
           return pendingPermissions === state.pendingPermissions &&
             pendingAsks === state.pendingAsks &&
             askDrafts === state.askDrafts
-            ? {}
+            ? state
             : { pendingPermissions, pendingAsks, askDrafts };
         });
       }
@@ -592,28 +596,32 @@ export function createEventsSlice({
           }));
           break;
         case "tool_start":
-          set((state) => ({
-            messages: [
+          set((state) => {
+            // Register the append so projectTranscript keeps its incremental
+            // snapshot; an unregistered array rebuilt every transcript entry
+            // on each tool start.
+            const next = [
               ...state.messages,
               {
                 id: event.toolCallId,
                 ...(envelope.turnId ? { turnId: envelope.turnId } : {}),
-                role: "tool",
+                role: "tool" as const,
                 content: "",
                 createdAt: new Date(envelope.ts).toISOString(),
                 toolCallId: event.toolCallId,
                 toolName: event.toolName,
                 toolArgs: event.args,
-                toolStatus: "running",
-                status: "streaming",
+                toolStatus: "running" as const,
+                status: "streaming" as const,
                 ...(envelope.parentToolCallId
                   ? { parentToolCallId: envelope.parentToolCallId }
                   : {}),
                 ...(envelope.nestedParentToolCallId ? { nestedParentToolCallId: envelope.nestedParentToolCallId } : {}),
                 ...(envelope.agentName ? { agentName: envelope.agentName } : {}),
               },
-            ],
-          }));
+            ];
+            return { messages: registerSessionMessageAppend(state.messages, next) };
+          });
           break;
         case "tool_update":
           if (event.partialResult === undefined) break;
@@ -665,20 +673,31 @@ export function createEventsSlice({
               status: "complete" as const,
               isError: event.isError,
             } satisfies UiMessage;
+            // Register the replacement (or append) so projectTranscript keeps
+            // its incremental snapshot instead of rebuilding every entry with
+            // fresh identities on each tool settle.
+            if (!existing) {
+              return {
+                messages: registerSessionMessageAppend(state.messages, [
+                  ...state.messages,
+                  completed,
+                ]),
+              };
+            }
+            const indices = getSessionToolMessagePositions(state.messages, event.toolCallId);
+            const messages = state.messages.slice();
+            for (const index of indices) {
+              const message = messages[index];
+              messages[index] = {
+                ...message,
+                ...completed,
+                toolName: message.toolName ?? completed.toolName,
+                toolArgs: message.toolArgs ?? completed.toolArgs,
+                createdAt: message.createdAt || completed.createdAt,
+              };
+            }
             return {
-              messages: existing
-                ? state.messages.map((message) =>
-                    message.toolCallId === event.toolCallId
-                      ? {
-                          ...message,
-                          ...completed,
-                          toolName: message.toolName ?? completed.toolName,
-                          toolArgs: message.toolArgs ?? completed.toolArgs,
-                          createdAt: message.createdAt || completed.createdAt,
-                        }
-                      : message,
-                  )
-                : [...state.messages, completed],
+              messages: registerSessionMessageReplacements(state.messages, messages, indices),
             };
           });
           break;

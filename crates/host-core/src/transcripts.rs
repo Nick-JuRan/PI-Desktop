@@ -1491,12 +1491,19 @@ pub fn update_message(data_dir: &Path, session_id: &str, record: &MessageRecord)
     let tmp = path.with_extension("jsonl.tmp");
     let mut rewrote = false;
     let mut carries_target = false;
+    // A message id is stored verbatim between quotes (ids are UUIDs), so a
+    // line that does not contain its bytes cannot be the target and skips the
+    // per-line JSON parse — the whole cost of this loop on delegate-heavy
+    // transcripts, same trick as `read_tool_call`. An id JSON would escape
+    // keeps the parse-every-line path.
+    let verbatim_id = is_json_verbatim(&record.id);
     {
         let file = File::create(&tmp)?;
         let mut writer = BufWriter::new(file);
         for line in raw.lines() {
             let trimmed = line.trim();
             let is_target = !trimmed.is_empty()
+                && (!verbatim_id || trimmed.contains(record.id.as_str()))
                 && serde_json::from_str::<Value>(trimmed).is_ok_and(|value| {
                     value.get("type").and_then(Value::as_str) == Some("message")
                         && value.get("id").and_then(Value::as_str) == Some(record.id.as_str())

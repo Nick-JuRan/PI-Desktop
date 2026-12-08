@@ -145,6 +145,22 @@ function truncateText(value: string, maxChars: number): string {
   return `${value.slice(0, maxChars)}…[truncated ${omitted} chars]`;
 }
 
+// Root paths are a handful of stable values (home, data dir, log dir), but
+// redactString runs on every string of every logged record; compiling their
+// regexes once instead of per string keeps redaction off the main loop's
+// hot path.
+const ROOT_PATH_REGEX_CACHE = new Map<string, RegExp>();
+
+function rootPathRegex(path: string): RegExp {
+  let regex = ROOT_PATH_REGEX_CACHE.get(path);
+  if (!regex) {
+    const escapedPath = path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    regex = new RegExp(`${escapedPath}(?=$|[/\\\\])`, "g");
+    ROOT_PATH_REGEX_CACHE.set(path, regex);
+  }
+  return regex;
+}
+
 function redactString(value: string, options: RedactionOptions): string {
   let safe = stripAnsi(value);
   safe = safe.replace(URL_CREDENTIAL_RE, "$1***:***@");
@@ -156,11 +172,7 @@ function redactString(value: string, options: RedactionOptions): string {
   );
   for (const root of roots) {
     if (!root.path || root.path === "/") continue;
-    const escapedPath = root.path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    safe = safe.replace(
-      new RegExp(`${escapedPath}(?=$|[/\\\\])`, "g"),
-      root.label,
-    );
+    safe = safe.replace(rootPathRegex(root.path), root.label);
   }
   safe = safe.replace(ABSOLUTE_PATH_RE, "$1<local-path>");
   return truncateText(safe, options.maxStringChars ?? MAX_MESSAGE_CHARS);
@@ -233,6 +245,7 @@ export class Logger {
   private minLevel: LogLevel;
   private mirrorConsole: boolean;
   private sizes = new Map<string, number>();
+  private ensuredChannelDirs = new Set<LogChannel>();
   private childBuffers = new Map<LogChannel, string>();
 
   constructor(
@@ -265,10 +278,19 @@ export class Logger {
     return `${channel}/${category}`;
   }
 
+  private ensureChannelDir(channel: LogChannel) {
+    if (this.ensuredChannelDirs.has(channel)) return;
+    mkdirSync(join(this.dir, channel), { recursive: true });
+    this.ensuredChannelDirs.add(channel);
+  }
+
   private rotateIfNeeded(channel: LogChannel, category: LogCategory) {
     const key = this.sizeKey(channel, category);
     const path = this.pathFor(channel, category);
-    mkdirSync(join(this.dir, channel), { recursive: true });
+    // Once per channel instead of per write: the recursive mkdir was a
+    // synchronous stat chain on the main loop for every log line. A
+    // directory removed mid-run is recovered by the append retry in log().
+    this.ensureChannelDir(channel);
 
     let size = this.sizes.get(key);
     if (size === undefined) {
@@ -331,10 +353,20 @@ export class Logger {
       ...attributes,
       ...(safeData === undefined ? {} : { data: safeData }),
     };
-    const line = safeJson(record) + "\n";
+    const serialized = safeJson(record);
+    const line = serialized + "\n";
     try {
       this.rotateIfNeeded(channel, category);
-      appendFileSync(this.pathFor(channel, category), line, "utf8");
+      try {
+        appendFileSync(this.pathFor(channel, category), line, "utf8");
+      } catch (error) {
+        // The channel directory may have been removed mid-run now that it is
+        // only created once; recreate it and retry the append a single time.
+        this.ensuredChannelDirs.delete(channel);
+        this.ensureChannelDir(channel);
+        appendFileSync(this.pathFor(channel, category), line, "utf8");
+        void error;
+      }
       const key = this.sizeKey(channel, category);
       this.sizes.set(
         key,
@@ -346,7 +378,7 @@ export class Logger {
     if (this.mirrorConsole || level === "error") {
       try {
         const mirror = level === "error" || level === "warn" ? console.error : console.log;
-        mirror(`[${channel}/${category}] ${safeJson(record)}`);
+        mirror(`[${channel}/${category}] ${serialized}`);
       } catch {
         // Console mirroring is best-effort. A closed stdout (EPIPE on Linux
         // AppImage) must never become an uncaught main-process exception.
@@ -465,10 +497,11 @@ export function summarizeToolResult(result: unknown): Record<string, unknown> {
 }
 
 function boundData(value: unknown): unknown {
-  const options: RedactionOptions = { maxStringChars: MAX_DATA_STRING_CHARS };
-  const bounded = redactValue(value, options);
-  const serialized = safeJson(bounded);
-  if (Buffer.byteLength(serialized, "utf8") <= MAX_DATA_BYTES) return bounded;
+  // The caller's whole-fields pass already redacted and string-truncated
+  // `value`; re-redacting it here only repeated that walk on every logged
+  // record. This pass only bounds the serialized size.
+  const serialized = safeJson(value);
+  if (Buffer.byteLength(serialized, "utf8") <= MAX_DATA_BYTES) return value;
 
   const compact = redactValue(value, { maxStringChars: 256 });
   if (Buffer.byteLength(safeJson(compact), "utf8") <= MAX_DATA_BYTES) return compact;

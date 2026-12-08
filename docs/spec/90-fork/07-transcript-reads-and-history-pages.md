@@ -38,7 +38,13 @@ requires, and the log stays upstream's.
   host-core's `record_to_ui_for_display` (same 64 KiB budget, same marker
   text), so an open session no longer grows the renderer heap by every full
   tool payload a background delegation produces. The transcript on disk and the
-  `tool_end` the main process persists are unchanged.
+  `tool_end` the main process persists are unchanged. The main process's
+  reload-repair replay of the persisted row (a `message_end` emitted right
+  after every `tool_end`) is bounded the same way by
+  `electron/main/fork/replay-display-cap.ts` before it leaves the main process,
+  so the replay no longer replaces the capped row with the whole payload held
+  twice (`content` string plus `toolResult` value); the persisted copy in the
+  outbox stays whole.
 - Renderer-owned transcript rewrites are gone. Message delete and the Stop undo
   of an unanswered prompt call `session.deleteMessage({ sessionId, messageId })`,
   which applies the user-turn rule on the host (a user row takes every
@@ -140,11 +146,14 @@ not mistaken for missing features.
 - Islands (fork-only files, never conflict):
   `apps/desktop/electron/main/ipc/session-read-bounds.ts`,
   `apps/desktop/src/lib/tool-result-display.ts`,
-  `apps/desktop/src/lib/conversation-read.ts`, and their tests
+  `apps/desktop/src/lib/conversation-read.ts`,
+  `apps/desktop/electron/main/fork/replay-display-cap.ts` (main-process twin of
+  `tool-result-display.ts` for the persisted-row replay), and their tests
   `apps/desktop/test/session-read-bounds.test.mjs`,
   `apps/desktop/test/tool-result-display.test.mjs`,
   `apps/desktop/test/conversation-read.test.mjs`,
-  `apps/desktop/test/delegate-rows-on-demand.test.mjs`.
+  `apps/desktop/test/delegate-rows-on-demand.test.mjs`,
+  `apps/desktop/test/fork-replay-display-cap.test.mjs`.
 - Integration points (upstream files the fork changes; the complete list with
   line counts is the "transcript reads / history pages" group of `FORK.md`):
   `crates/host-core/src/sessions.rs` (top-level and delegate windows,
@@ -157,8 +166,9 @@ not mistaken for missing features.
   `apps/desktop/src/stores/slices/events-slice.ts`,
   `apps/desktop/src/features/chat/transcript/ChatTranscript.tsx` and
   `ToolRow.tsx` (delegate rows on open), `apps/desktop/src/lib/remote-project-session.ts`,
-  `apps/desktop/src/lib/transcript-reading.ts`, and the upstream tests adjusted
-  for the bounded contracts.
+  `apps/desktop/src/lib/transcript-reading.ts`,
+  `apps/desktop/electron/main/runtime/sidecar.ts` (one-line replay cap hook),
+  and the upstream tests adjusted for the bounded contracts.
 - Upstream pages that carry fork paragraphs for this feature:
   `03-runtime/01-ipc-protocol.md`, `03-runtime/04-data-storage.md`,
   `03-runtime/06-host-rpc-protocol.md`, and `04-ux/08-component-spec.md`. Each
@@ -172,6 +182,7 @@ not mistaken for missing features.
   (`the_layout_records_each_lines_delegate_parent_and_persists_it`).
 - Desktop: `apps/desktop/test/session-read-bounds.test.mjs`,
   `apps/desktop/test/tool-result-display.test.mjs`,
+  `apps/desktop/test/fork-replay-display-cap.test.mjs`,
   `apps/desktop/test/conversation-read.test.mjs`,
   `apps/desktop/test/delete-message-preserves-transcript.test.mjs`,
   `apps/desktop/test/transcript-reading.test.mjs`,

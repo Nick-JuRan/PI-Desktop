@@ -17,7 +17,10 @@ export const TranscriptProse = memo(function TranscriptProse({ source, streaming
   useLayoutEffect(() => { mountedRef.current = mounted; });
   useLayoutEffect(() => {
     const element = elementRef.current;
-    const viewport = element?.closest<HTMLElement>(".thread-scroll");
+    // The subagent work-panel tab scrolls in its own container; matching it
+    // here keeps offscreen markdown releasable there too, not only in the
+    // chat thread (fork: the tab's class is subagent-transcript-scroll).
+    const viewport = element?.closest<HTMLElement>(".thread-scroll, .subagent-transcript-scroll");
     if (!element || !viewport || streaming || !visible || hasStatefulTranscriptContent(source)) return;
     let measuredHeight: number | null = null;
     let measuredWidth: number | null = null;
