@@ -61,6 +61,7 @@ jobs:
             arch: x64
             artifact: windows-x64
             platform: windows
+            feed: latest.yml
             dist: dist:win
           - name: Linux x64
             # Ubuntu 22.04 keeps host-core at glibc 2.35 (same floor as
@@ -123,13 +124,22 @@ jobs:
           wait "$host_build_pid"
           trap - EXIT
 
+      - name: Stamp the push version into the app package.json
+        # electron-builder reads the app version from package.json for the
+        # artifact names and the latest*.yml feeds; app.getVersion() reads the
+        # same value, so the installed build reports the push version too.
+        run: |
+          set -euo pipefail
+          node -e "const fs=require('node:fs');const file='apps/desktop/package.json';const pkg=JSON.parse(fs.readFileSync(file,'utf8'));pkg.version=process.env.PUSH_VERSION;fs.writeFileSync(file,JSON.stringify(pkg,null,2)+'\n')"
+        env:
+          PUSH_VERSION: ${{ needs.version.outputs.version }}
+
       - name: Package installers (${{ matrix.dist }}, version ${{ needs.version.outputs.version }})
-        # The dist scripts pass --publish never themselves; extraMetadata bakes
-        # the push version into the app and the latest*.yml feeds.
-        run: >-
-          pnpm --filter @pi-desktop/desktop run ${{ matrix.dist }} --
-          --${{ matrix.arch }}
-          -c.extraMetadata.version=${{ needs.version.outputs.version }}
+        # The dist scripts pass --publish never themselves and default to the
+        # runner architecture (verified above). Do not pass a `--` separator:
+        # pnpm forwards it, and electron-builder's yargs parser then treats
+        # every later flag as a positional argument.
+        run: pnpm --filter @pi-desktop/desktop run ${{ matrix.dist }}
 
       - name: Verify Linux host-core glibc floor
         if: matrix.platform == 'linux'
@@ -139,14 +149,22 @@ jobs:
         if: matrix.platform == 'linux'
         run: node scripts/export-linux-asar.mjs --arch ${{ matrix.arch }}
 
-      - name: Verify the Linux update feed
-        if: matrix.platform == 'linux'
+      - name: Verify the update feed version
+        # Guards the updater chain: the feed version, not the release tag, is
+        # what electron-updater compares against the installed app version.
         run: |
           set -euo pipefail
           feed="apps/desktop/release/${{ matrix.feed }}"
           if [[ ! -f "$feed" ]]; then
-            echo "::error::Expected the Linux updater feed at $feed"
+            echo "::error::Expected the updater feed at $feed"
             ls apps/desktop/release || true
+            exit 1
+          fi
+          expected="${{ needs.version.outputs.version }}"
+          actual="$(sed -n 's/^version: //p' "$feed" | head -1 | tr -d '\r')"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::Feed version '$actual' does not match the push version '$expected'"
+            head -3 "$feed"
             exit 1
           fi
 
