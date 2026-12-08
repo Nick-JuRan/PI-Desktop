@@ -249,6 +249,7 @@ export const zhCN = {
     versionLabel: "版本 {{version}}",
     currentBadge: "当前版本",
     availableBadge: "可用更新",
+    download: "下载更新",
     manualHint: "请前往发布页下载新版本。",
     error: "检查更新失败：{{message}}",
     dismiss: "忽略",
@@ -426,6 +427,12 @@ deleteRunningSessionBlocked: "请先停止运行中的会话，再删除它。",
     placeholderHint: "输入 / 使用命令 · @ 引用文件",
     placeholderHomeHint: "输入 / 使用命令 · @ 引用文件",
     placeholderShortcut: "Shift+Enter 换行 · 点击发送提交",
+    placeholderPluginShortcut: "{{shortcut}} 打开插件快捷面板",
+    placeholderPluginPurpose: "查找并打开已启用的插件面板",
+    placeholderFunctionalHint: "输入 / 调用指令 · @ 引用文件",
+    placeholderRuntimeMetrics: "TTFT {{seconds}}s · TPS {{tps}} tokens/s",
+    placeholderRuntimeMetricsEstimated: "TTFT {{seconds}}s · TPS ≈{{tps}} tokens/s",
+    placeholderRuntimeWaiting: "正在测量 TTFT… · TPS —",
     suggestionHint: "Tab 接受 · Esc 忽略",
     suggestionPosition: "第 {{current}} 条，共 {{total}} 条",
     suggestionPrevious: "上一条建议",
@@ -1847,7 +1854,7 @@ sklm: {
     thinkingDisplayDetailed: "详细",
     thinkingDisplayCompact: "精简",
     showThinking: "显示思考",
-    showThinkingDesc: "显示模型的推理内容。关闭后仍显示实时思考指示器，并隐藏已完成的推理行和摘要。",
+    showThinkingDesc: "显示完整推理和已完成思考的摘要。关闭后，思考时仍显示实时摘要。",
     autoCollapseThinking: "已完成思考自动收起",
     autoCollapseThinkingDesc: "只有正在生成的思考保持展开；关闭后所有思考内容保持展开。",
     autoCollapseSettledGroups: "已完成小组自动收起",
@@ -3445,3 +3452,4 @@ sklm: {
 } satisfies EnglishCatalog;
 
 export default zhCN;
+

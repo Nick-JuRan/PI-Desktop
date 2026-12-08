@@ -103,6 +103,7 @@ function rendererApi(invoke) {
     "@pi-desktop/shared": shared,
     "@pi-desktop/shared/fork": shared,
     "./plan-history": load("../src/lib/plan-history.ts", {}),
+    "./plugin-view-api": load("../src/lib/plugin-view-api.ts", { "@pi-desktop/shared": shared }),
     "./remote-ipc-safety": load("../src/lib/remote-ipc-safety.ts", {
       "@pi-desktop/shared": shared,
       i18next: { default: i18n },
