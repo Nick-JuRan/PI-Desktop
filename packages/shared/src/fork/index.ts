@@ -6,6 +6,7 @@
  * import no longer produces a merge conflict. Upstream symbols keep coming
  * from `@pi-desktop/shared`.
  */
+export * from "./no-builtin-subagents.js";
 export * from "./subagent-depth.js";
 export {
   resolveSubagentSkillIds,

@@ -158,20 +158,11 @@ async function click(selector) {
         const x = Math.round(rect.left + rect.width / 2);
         const y = Math.round(rect.top + rect.height / 2);
         const top = document.elementFromPoint(x, y);
-        // A fresh isolated profile may still be under the once-per-profile
-        // launch overlay. Dismiss it, then retry the requested real pointer hit.
-        const eggClose = document.querySelector('.mid-autumn-egg-close');
-        if (eggClose && !eggClose.contains(el)) {
-          eggClose.click();
-          return { point: null, reason: "dismissed-first-launch-overlay" };
-        }
         return {
           point: el.contains(top) ? { x, y } : null,
           reason: el.contains(top) ? "hit" : "occluded",
           rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
           top: top ? { tag: top.tagName, id: top.id, className: String(top.className) } : null,
-          overlay: document.querySelector('.mid-autumn-egg-overlay') !== null,
-          eggSeen: localStorage.getItem('pi.desktop.midAutumnEggSeen'),
         };
       })()`);
       point = lastHit.point;
