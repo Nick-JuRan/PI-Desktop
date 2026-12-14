@@ -94,6 +94,22 @@ requires, and the log stays upstream's.
   flight and settled once so a delegate that produced nothing is not asked
   again. A failed read is reported and may be retried on the next open. While a
   delegate runs its rows still arrive live.
+- Closing a delegation's viewer hands the fetched rows back (the unload island
+  `apps/desktop/src/fork/delegate-rows/unload.ts`): closing the work-panel tab
+  — close, close-others and close-all alike — unloads its chain, collapsing an
+  inline `Task` dock unloads its call and the nested calls under it. The rows
+  leave the store and the transcript cache (registered as a rewrite of the
+  same transcript) and the settled load keys are dropped, so memory returns to
+  the never-opened state and the next open re-reads on demand; an in-flight
+  read whose key was dropped discards its rows, and a stale read's failure
+  cannot cancel a reopened viewer's newer read. Rows stay when the delegation
+  still runs — the stream is what the runtime needs and a reopen must not find
+  a gap — or while another viewer still shows them: the chains of the open
+  subagent tabs and the expanded inline docks both count, and a retained call
+  pins its ancestor `Task` calls so no open viewer loses its own `Task` row.
+  One accepted edge: a live row that lands after its settled delegation was
+  unloaded keeps that turn from refetching until the viewer is closed and
+  opened once more.
 - With history pages top-level, the session the work was written for opens and
   pages at the cost of its 150 own rows. A renderer that keeps running out of
   memory is a regression of this section to diagnose, not a state to detect.
@@ -134,9 +150,11 @@ not mistaken for missing features.
   options of `session.get`.
 - A loaded canonical history stays loaded: the long-history E2E invariant
   (selection and background deltas never discard loaded rows) is unchanged.
-  Bounding the live tail's row count — releasing the oldest rows of a followed
-  live transcript back to the host — conflicts with that invariant and is left
-  to a decision of its own.
+  The viewer-close unload (§2) sits outside it on purpose: it is an explicit
+  user action, and it removes only the delegate rows that opening the same
+  viewer had fetched. Bounding the live tail's row count — releasing the oldest
+  rows of a followed live transcript back to the host — conflicts with that
+  invariant and is left to a decision of its own.
 - `truncateDisplayText` / `previewValue` scan at most `limit` code points and
   never materialize a character array for a multi-MB payload; a 64 KiB cap on a
   1 MB tool result is O(64 KiB).
@@ -147,6 +165,9 @@ not mistaken for missing features.
   `apps/desktop/electron/main/ipc/session-read-bounds.ts`,
   `apps/desktop/src/lib/tool-result-display.ts`,
   `apps/desktop/src/lib/conversation-read.ts`,
+  `apps/desktop/src/fork/delegate-rows/unload.ts` and
+  `apps/desktop/src/fork/delegate-rows/use-unload-on-collapse.ts` (the
+  viewer-close unload),
   `apps/desktop/electron/main/fork/replay-display-cap.ts` (main-process twin of
   `tool-result-display.ts` for the persisted-row replay), and their tests
   `apps/desktop/test/session-read-bounds.test.mjs`,
@@ -180,7 +201,8 @@ not mistaken for missing features.
   `activate_message_revision_without_a_prefix_*`, `a_top_level_window_*`,
   `a_delegate_window_*`), `crates/host-core/src/transcripts_layout_tests.rs`
   (`the_layout_records_each_lines_delegate_parent_and_persists_it`).
-- Desktop: `apps/desktop/test/session-read-bounds.test.mjs`,
+- Desktop: `apps/desktop/test/fork-delegate-rows-unload.test.mjs`,
+  `apps/desktop/test/session-read-bounds.test.mjs`,
   `apps/desktop/test/tool-result-display.test.mjs`,
   `apps/desktop/test/fork-replay-display-cap.test.mjs`,
   `apps/desktop/test/conversation-read.test.mjs`,

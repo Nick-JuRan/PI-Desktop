@@ -1,3 +1,5 @@
+// Fork-only imports (separate statement so upstream import edits never conflict).
+import { delegationChainCallIds } from "../../fork/delegate-rows/unload";
 import type { SessionSummary } from "@pi-desktop/shared";
 import { receiveFileManagerEntry, recordFileManagerOpen } from "../../lib/project-file-manager-tab";
 import { carryProjectPluginView } from "../../lib/project-plugin-view-carry";
@@ -391,6 +393,10 @@ export function createWorkPanelSlice({
     if (current.activeSessionId && browserTab) {
       closeBrowserWorkPanelTab(current.activeSessionId, browserTab.id);
     }
+    // Fork: a closed subagent viewer hands its fetched delegate rows back
+    // (90-fork/07 §2). Runs the unload after the tab leaves the state below,
+    // so the open-viewer guard no longer counts this tab.
+    const closedDelegationId = tabId.startsWith("subagent:") ? tabId.slice("subagent:".length) : null;
     set((state) => {
       const sessionId = state.activeSessionId;
       if (!sessionId) return {};
@@ -422,6 +428,12 @@ export function createWorkPanelSlice({
         },
       };
     });
+    if (closedDelegationId && current.activeSessionId) {
+      get().unloadDelegateRows(
+        current.activeSessionId,
+        delegationChainCallIds(get().messages, closedDelegationId),
+      ); // fork (90-fork/07 §2)
+    }
   },
   closeOtherWorkPanelTabs: (tabId) => {
     const current = get();
@@ -455,6 +467,11 @@ export function createWorkPanelSlice({
         [sessionId]: nextContext,
       },
     });
+    // Fork: closed subagent viewers hand their fetched rows back (90-fork/07 §2).
+    for (const tab of state.tabs) {
+      if (tab.id === tabId || !tab.id.startsWith("subagent:")) continue;
+      get().unloadDelegateRows(sessionId, delegationChainCallIds(get().messages, tab.id.slice("subagent:".length)));
+    }
   },
   closeAllWorkPanelTabs: () => {
     const current = get();
@@ -486,6 +503,11 @@ export function createWorkPanelSlice({
         [sessionId]: nextContext,
       },
     });
+    // Fork: closed subagent viewers hand their fetched rows back (90-fork/07 §2).
+    for (const tab of state.tabs) {
+      if (!tab.id.startsWith("subagent:")) continue;
+      get().unloadDelegateRows(sessionId, delegationChainCallIds(get().messages, tab.id.slice("subagent:".length)));
+    }
   },
   collapseWorkPanel: () => {
     const state = get();
