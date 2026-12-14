@@ -616,7 +616,7 @@ export function createTranscriptSlice({
         }));
         // Bypass in-flight pre-abort detail reads; request settled source state.
         const cacheBeforeRead = runtime.sessionTranscriptCache?.get(sessionId);
-        const windowBeforeRead = get().sessionHistory[sessionId];
+        const windowBeforeRead = get().sessionHistory?.[sessionId];
         const settled = await runtime.readSettledTail(sessionId);
         // A turn that started while this settled-state read was in flight owns
         // the transcript now: the composer unlocked at the isRunning clear
