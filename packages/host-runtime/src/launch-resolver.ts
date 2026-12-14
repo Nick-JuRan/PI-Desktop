@@ -1,5 +1,5 @@
 // Fork-only imports (separate statement so upstream import edits never conflict).
-import { normalizeSubagentMaxDepth } from "@pi-desktop/shared/fork";
+import { normalizeSubagentMaxDepth, stripBuiltinSubagents } from "@pi-desktop/shared/fork";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -309,7 +309,7 @@ export function createHeadlessLaunchResolver(options: HeadlessLaunchResolverOpti
     const subagentCatalog = await loadSubagentDefinitions(projectPath, {
       userDocuments: await activeUserSubagentDocuments(projectPath),
       disabledBuiltins: await disabledBuiltinSubagents(),
-    });
+    }).then(stripBuiltinSubagents); // fork: this build ships no builtin subagents (90-fork/09)
     const subagentBindings = await resolveSubagentProviders({
       definitions: subagentCatalog.definitions,
       providers: providers.providers,

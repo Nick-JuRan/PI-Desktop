@@ -1,5 +1,6 @@
 // Fork-only imports (separate statement so upstream import edits never conflict).
 import type { SubagentToolCatalog } from "@pi-desktop/shared/fork";
+import { stripBuiltinSubagents } from "@pi-desktop/shared/fork";
 import { app, dialog, shell } from "electron";
 import { importSkillFolders, readLastSkillImportDirectory, writeLastSkillImportDirectory } from "../skill-folder-import";
 import { ErrorCodes, IPC, type ActivationScope, type AgentCapabilityMove, type AgentCapabilityQuery, type BuiltinSkillRecord, type UserSkillRecord, type UserSubagentRecord } from "@pi-desktop/shared";
@@ -386,7 +387,7 @@ export function registerSkillsIpc({
         userDocuments: await activeUserSubagentDocuments(projectPath),
         disabledBuiltins: disabled,
       },
-    ), mode ?? "agent");
+    ).then(stripBuiltinSubagents), mode ?? "agent"); // fork: this build ships no builtin subagents (90-fork/09)
     const off = new Set(disabled);
     return {
       subagents: definitions,

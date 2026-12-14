@@ -99,6 +99,17 @@ Spec: `docs/spec/90-fork/08-follow-scroll-release.md`. Island: `apps/desktop/src
 | `apps/desktop/src/hooks/use-follow-scroll.ts` | +13 −0 | hook (fork import + one effect) | fix(transcript): release follow for middle-button pans and streamed wheel-ups |
 | `apps/desktop/src/features/chat/transcript/hooks/useTranscriptScroll.ts` | +13 −0 | hook (fork import + one effect) | fix(transcript): release follow for middle-button pans and streamed wheel-ups |
 
+## no builtin subagents
+
+Spec: `docs/spec/90-fork/09-no-builtin-subagents.md`. Islands: `packages/shared/src/fork/no-builtin-subagents.ts` (+ test), `apps/desktop/src/fork/no-builtin-subagents.ts`, `apps/desktop/test/fork-no-builtin-subagents.test.mjs`.
+
+| upstream file | +/− vs upstream | kind | introduced by |
+| --- | --- | --- | --- |
+| `apps/desktop/electron/main/runtime/session-launch.ts` | (row above grows by +2) | hook | feat(fork): ship no builtin subagents — `stripBuiltinSubagents` rides the loader promise at the launch catalog |
+| `apps/desktop/electron/main/ipc/skills-ipc.ts` | (row above grows by +2) | hook | feat(fork): ship no builtin subagents — same strip on the capability catalog IPC |
+| `packages/host-runtime/src/launch-resolver.ts` | (row above grows by +1) | hook | feat(fork): ship no builtin subagents — same strip on the pi-host launch catalog |
+| `apps/desktop/src/components/settings/subagent-settings.ts` | +8 −4 | hook | feat(fork): ship no builtin subagents — `forkBuiltinSubagentRows` wraps the catalog rows and the fallback rows |
+
 ## windows portability / test-gate adaptations
 
 | upstream file | +/− vs upstream | kind | introduced by |

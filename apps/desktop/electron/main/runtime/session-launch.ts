@@ -1,6 +1,7 @@
 // Fork-only imports (separate statement so upstream import edits never conflict).
 import {
   normalizeSubagentMaxDepth,
+  stripBuiltinSubagents,
   subagentExtensionToolSelector,
   type SubagentPluginToolOption,
   type SubagentToolCatalog,
@@ -805,7 +806,7 @@ export function createSessionLaunchRuntime({
       sessionSubagents(policy, async () => loadSubagentDefinitions(root, {
         userDocuments: await activeUserSubagentDocuments(root),
         disabledBuiltins: await disabledBuiltinSubagents(),
-      }), id);
+      }).then(stripBuiltinSubagents), id); // fork: this build ships no builtin subagents (90-fork/09)
     const subagentCatalog = await catalogFor(bundle, projectPath, mode);
     if (getModeBundle) {
       runtimeState.sidecar?.setRoleValidator(async (sessionId, expectedMode, role) => {
