@@ -509,9 +509,13 @@ async function handle(method: string, params: any): Promise<unknown> {
         bridge: catalogProbeBridge(cwd),
         reservedToolNames: () => reserved,
       });
-      const reports = await runner.load();
-      await runner.dispose();
-      return { reports };
+      try {
+        return { reports: await runner.load() };
+      } finally {
+        // The probe is throwaway: a load failure must not leave its extension
+        // processes and handlers alive in the sidecar until exit.
+        await runner.dispose();
+      }
     }
     case "sidecar.health":
       return { ok: true, runtimes: runtimes.size };

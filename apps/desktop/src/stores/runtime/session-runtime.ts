@@ -97,7 +97,7 @@ export type SessionRuntime = {
    * (abort, delete, revision switch, failed prompt). Bypasses any detail read
    * still in flight so the caller sees the settled state, and caches it.
    */
-  loadFullSessionMessages: (id: string, cache?: boolean) => Promise<UiMessage[] | null>;
+  loadFullSessionMessages: (id: string, cache?: boolean) => Promise<SettledTailRead | null>;
   readSettledTail: (id: string) => Promise<SettledTailRead | null>;
   /**
    * One bounded window centred on `messageId`, whose own text the host keeps
@@ -256,16 +256,25 @@ export function createSessionRuntime({ get, set }: StoreAccess): SessionRuntime 
   // Mutations that used to need the whole array (delete, undo an unanswered
   // prompt, revision switch) now name ids to the host, which rewrites the
   // transcript itself.
-  async function loadFullSessionMessages(id: string, cache = true): Promise<UiMessage[] | null> {
+  async function loadFullSessionMessages(id: string, cache = true): Promise<SettledTailRead | null> {
     const previous = sessionTranscriptCache.get(id);
-    const detail = await api.getSession(id);
+    const detail = await api.getSession(id, {
+      messageLimit: TRANSCRIPT_PAGE_SIZE,
+      contentLimit: TRANSCRIPT_CONTENT_LIMIT,
+      topLevelOnly: true,
+    });
     if (!detail.session) return null;
     const messages = detail.session.messages ?? [];
-    if (cache && sessionTranscriptCache.get(id) === previous) cacheSessionTranscript(id, messages, {
-        messageStart: 0,
-        hasMoreBefore: false,
-      });
-    return messages;
+    // The window states what the read actually was: a display-capped
+    // top-level tail. Claiming a complete, uncapped transcript here is what
+    // used to let an edit submit a truncated display copy as the original.
+    const window: SessionHistoryWindow = {
+      messageStart: detail.session.messageStart ?? 0,
+      hasMoreBefore: detail.session.hasMoreBefore === true,
+      contentLimited: true,
+    };
+    if (cache && sessionTranscriptCache.get(id) === previous) cacheSessionTranscript(id, messages, window);
+    return { messages, window };
   }
 
   async function readSettledTail(id: string): Promise<SettledTailRead | null> {

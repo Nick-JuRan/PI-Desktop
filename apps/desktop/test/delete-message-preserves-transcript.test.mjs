@@ -10,7 +10,7 @@ test("deleteMessage merges the store read after the transcript reload, not a pre
   const sliceSource = await readStoreModule("slices/transcript-slice.ts");
 
   // Contract (#1614): the merge must read get().messages AFTER the
-  // loadFullSessionMessages await, so outputs that arrive during the reload
+  // readActionWindow await, so outputs that arrive during the reload
   // survive; a pre-await capture would erase them from view and persistence.
   assert.doesNotMatch(
     sliceSource,
@@ -19,8 +19,8 @@ test("deleteMessage merges the store read after the transcript reload, not a pre
   );
   assert.match(
     sliceSource,
-    /deleteMessage:\s*async\s*\(messageId\)\s*=>\s*\{[\s\S]*?await\s+runtime\.loadFullSessionMessages\(sessionId\);[\s\S]*?mergeLiveSessionMessages\(fullMessages,\s*get\(\)\.messages\)/,
-    "deleteMessage must merge fullMessages with the post-await store messages",
+    /deleteMessage:\s*async\s*\(messageId\)\s*=>\s*\{[\s\S]*?await\s+runtime\.readActionWindow\(sessionId,\s*messageId\);[\s\S]*?mergeLiveSessionMessages\(around\.messages\s*\?\?\s*\[\],\s*get\(\)\.messages\)/,
+    "deleteMessage must merge the action window with the post-await store messages",
   );
   // A turn that started during the reload also bails: no rewrite under a
   // live stream.

@@ -17,7 +17,7 @@ test("late full-history read cannot replace a newer streaming cache", async t =>
   const newer = [old, live];
   runtime.cacheSessionTranscript("session", newer);
   finish({ session: { messages: [old] } });
-  assert.deepEqual(await reading, [old]);
+  assert.deepEqual((await reading).messages, [old]);
   assert.equal(runtime.sessionTranscriptCache.get("session"), newer);
 });
 
@@ -26,9 +26,10 @@ test("unchanged full-history reads can populate the cache, while uncached reads 
   const runtime = createSessionRuntime({ get: () => state, set() {} });
   const history = [{ id: "history", role: "user", content: "earlier input" }];
   t.mock.method(api, "getSession", async () => ({ session: { messages: history } }));
-  assert.equal(await runtime.loadFullSessionMessages("session", false), history);
+  assert.equal((await runtime.loadFullSessionMessages("session", false)).messages, history);
   assert.equal(runtime.sessionTranscriptCache.has("session"), false);
-  assert.equal(await runtime.loadFullSessionMessages("session"), history);
+  assert.equal((await runtime.loadFullSessionMessages("session")).messages, history);
   assert.equal(runtime.sessionTranscriptCache.get("session"), history);
-  assert.deepEqual(runtime.sessionHistoryCache.get("session"), { messageStart: 0, hasMoreBefore: false });
+  // The window now tells the truth about the bounded, display-capped read.
+  assert.deepEqual(runtime.sessionHistoryCache.get("session"), { messageStart: 0, hasMoreBefore: false, contentLimited: true });
 });

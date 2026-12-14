@@ -266,6 +266,9 @@ export function createTranscriptSlice({
       let userIndex = -1;
       for (let i = state.messages.length - 1; i >= 0; i -= 1) {
         const candidate = state.messages[i];
+        // Fork: a delegate's internal user rows (steering instructions merged
+        // under their Task) are never the prompt to retry.
+        if (candidate.parentToolCallId) continue;
         if (
           candidate.role === "user" &&
           (candidate.content.trim() || candidate.attachments?.length)
@@ -325,47 +328,41 @@ export function createTranscriptSlice({
 
     activateMessageRevision: async (rootUserId, revisionIndex) => {
       if (!canEdit()) return;
-      let state = get();
+      const state = get();
       if (state.isRunning) return;
       const sessionId = state.activeSessionId;
       if (!sessionId) return;
-      if (state.sessionHistory[sessionId]?.hasMoreBefore) {
-        const fullMessages = await runtime.loadFullSessionMessages(sessionId);
-        if (!fullMessages || get().activeSessionId !== sessionId) return;
-        set((current) =>
-          current.activeSessionId === sessionId && !current.isRunning
-            ? {
-                messages: fullMessages,
-                sessionHistory: {
-                  ...current.sessionHistory,
-                  [sessionId]: { messageStart: 0, hasMoreBefore: false },
-                },
-              }
-            : {},
-        );
-        state = get();
+      // The clicked root may live above the loaded window. A window centred on
+      // it resolves its revision family without ever pulling the transcript
+      // into the renderer; the host rewrite below names ids only.
+      let root = state.messages.find((message) => message.id === rootUserId);
+      if (!root) {
+        const around = await runtime.readActionWindow(sessionId, rootUserId);
+        if (get().activeSessionId !== sessionId || get().isRunning) return;
+        root = around?.messages?.find((message) => message.id === rootUserId);
       }
-      const rootIndex = state.messages.findIndex((message) => message.id === rootUserId);
-      if (rootIndex < 0) return;
-      const root = state.messages[rootIndex];
+      if (!root) return;
       const revisionFamilyId = root.revisionRootId || root.id;
       try {
-        const result = await api.activateSessionRevision({
+        await api.activateSessionRevision({
           sessionId,
           rootUserId: revisionFamilyId,
           revisionIndex,
           requireCanonicalPrefix: true,
         });
+        // The reply's transcript is not read: the switched branch comes back
+        // as the same bounded, display-capped tail every settled read uses.
+        const settled = await runtime.readSettledTail(sessionId);
         set((current) => ({
           messages:
-            current.activeSessionId === sessionId && !current.isRunning
-              ? result.messages
+            settled && current.activeSessionId === sessionId && !current.isRunning
+              ? settled.messages
               : current.messages,
           sessionHistory:
-            current.activeSessionId === sessionId && !current.isRunning
+            settled && current.activeSessionId === sessionId && !current.isRunning
               ? {
                   ...current.sessionHistory,
-                  [sessionId]: { messageStart: 0, hasMoreBefore: false },
+                  [sessionId]: settled.window,
                 }
               : current.sessionHistory,
           error: null,
@@ -390,35 +387,42 @@ export function createTranscriptSlice({
       try {
         await previousDelete;
         if (get().activeSessionId !== sessionId || get().isRunning || !canEdit()) return;
-        const fullMessages = await runtime.loadFullSessionMessages(sessionId);
-        // Re-read the store after the reload: writes that landed during the
+        // A window centred on the doomed row: enough context to confirm it
+        // still exists, honest about what lies above it, display-capped like
+        // every renderer read. The host applies the delete rules itself.
+        const around = await runtime.readActionWindow(sessionId, messageId);
+        // Re-read the store after the read: writes that landed during the
         // await (an aborted turn's final message_end, a late tool_end) exist
         // only here, so merging the pre-await snapshot would erase them
         // (#1614) — the same post-await read abort() below relies on. A turn
         // that started during the reload also bails: no rewrite under a live
         // stream.
         if (
-          !fullMessages ||
+          !around ||
           get().activeSessionId !== sessionId ||
           get().isRunning
         ) {
           return;
         }
-        const merged = mergeLiveSessionMessages(fullMessages, get().messages);
+        const window = {
+          messageStart: around.messageStart ?? 0,
+          hasMoreBefore: around.hasMoreBefore === true,
+          contentLimited: true,
+        };
+        const merged = mergeLiveSessionMessages(around.messages ?? [], get().messages);
         set((current) =>
           current.activeSessionId === sessionId
             ? {
                 messages: merged,
                 sessionHistory: {
                   ...current.sessionHistory,
-                  [sessionId]: { messageStart: 0, hasMoreBefore: false },
+                  [sessionId]: window,
                 },
               }
             : {},
         );
         if (!get().messages.some((message) => message.id === messageId)) return;
-        const fullWindow = { messageStart: 0, hasMoreBefore: false };
-        runtime.cacheSessionTranscript(sessionId, get().messages, fullWindow);
+        runtime.cacheSessionTranscript(sessionId, get().messages, window);
         set({ error: null, errorCode: null });
         try {
           const result = await api.deleteSessionMessage({ sessionId, messageId });
@@ -437,7 +441,7 @@ export function createTranscriptSlice({
             while (end < live.length && live[end].role !== "user") end += 1;
           }
           const next = [...live.slice(0, index), ...live.slice(end)];
-          runtime.cacheSessionTranscript(sessionId, next, fullWindow);
+          runtime.cacheSessionTranscript(sessionId, next, window);
           set((state) => ({
             messages: state.activeSessionId === sessionId ? next : state.messages,
             retainedTranscripts: state.retainedTranscripts[sessionId]
@@ -611,6 +615,8 @@ export function createTranscriptSlice({
           ...(current.activeSessionId === sessionId ? { isRunning: false } : {}),
         }));
         // Bypass in-flight pre-abort detail reads; request settled source state.
+        const cacheBeforeRead = runtime.sessionTranscriptCache?.get(sessionId);
+        const windowBeforeRead = get().sessionHistory[sessionId];
         const settled = await runtime.readSettledTail(sessionId);
         // A turn that started while this settled-state read was in flight owns
         // the transcript now: the composer unlocked at the isRunning clear
@@ -626,9 +632,14 @@ export function createTranscriptSlice({
             stateAfterRead.isRunning === true);
         if (turnOwnsTranscript) {
           // The fork's readSettledTail cached the settled snapshot before this
-          // guard could see the new turn; drop it so nothing from this read
-          // lands (the live turn's projection re-caches its own messages).
-          runtime.sessionTranscriptCache?.delete(sessionId);
+          // guard could see the new turn. Put back what the new turn had — its
+          // optimistic rows are the live merge base a session switch needs —
+          // rather than leaving an empty entry behind.
+          if (cacheBeforeRead) {
+            runtime.cacheSessionTranscript(sessionId, cacheBeforeRead, windowBeforeRead);
+          } else {
+            runtime.sessionTranscriptCache?.delete(sessionId);
+          }
           return;
         }
         const messages = settled?.messages;
@@ -643,7 +654,8 @@ export function createTranscriptSlice({
       const submittedDraft = runtime.submittedComposerDrafts.get(sessionId);
       const pendingUserMessageId = stateBeforeAbort.messages
         .slice(submittedDraft?.messageCountBeforeSend ?? 0)
-        .findLast((message) => message.role === "user")?.id;
+        // Fork: skip a delegate's internal user rows merged under their Task.
+        .findLast((message) => message.role === "user" && !message.parentToolCallId)?.id;
       const preserveSteering = stateBeforeAbort.messages
         .slice(submittedDraft?.messageCountBeforeSend ?? 0)
         .findLast((message) => message.role === "user")?.steering;
@@ -715,7 +727,8 @@ export function createTranscriptSlice({
         : resolveComposerSmartStop(state.messages, submittedDraft);
       let retainSubmittedDraft = false;
       if (smartStop.kind === "restore") {
-        const fullMessages = await runtime.loadFullSessionMessages(sessionId);
+        const settledRead = await runtime.loadFullSessionMessages(sessionId);
+        const fullMessages = settledRead?.messages ?? null;
         if (!fullMessages || get().activeSessionId !== sessionId) {
           submittedDraft?.resolveAbort?.(false);
           if (runtime.submittedComposerDrafts.get(sessionId) === submittedDraft) {
@@ -752,13 +765,15 @@ export function createTranscriptSlice({
             const latestMessages = current.activeSessionId === sessionId
               ? current.messages
               : runtime.sessionTranscriptCache.get(sessionId) ?? merged;
-            const latestUser = latestMessages.findLast((message) => message.role === "user");
+            // Fork: a delegate's internal user rows (steering instructions
+            // merged under their Task) are not the session's prompts.
+            const latestUser = latestMessages.findLast((message) => message.role === "user" && !message.parentToolCallId);
             if (latestUser?.id === pendingUserMessageId) {
-              const fullWindow = { messageStart: 0, hasMoreBefore: false };
-              runtime.cacheSessionTranscript(sessionId, fullStop.kept, fullWindow);
+              const restoreWindow = settledRead.window;
+              runtime.cacheSessionTranscript(sessionId, fullStop.kept, restoreWindow);
               set((current) => ({
                 messages: current.activeSessionId === sessionId ? fullStop.kept : current.messages,
-                sessionHistory: { ...current.sessionHistory, [sessionId]: fullWindow },
+                sessionHistory: { ...current.sessionHistory, [sessionId]: restoreWindow },
                 composerPrefill: { ...fullStop.draft, sessionId },
                 isRunning: current.activeSessionId === sessionId ? false : current.isRunning,
                 runningSessions: { ...current.runningSessions, [sessionId]: false },

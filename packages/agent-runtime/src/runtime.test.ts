@@ -11006,13 +11006,18 @@ describe("DesktopAgentRuntime subagents", () => {
     await runtime.dispose();
   });
 
-  it("removes delegation controls when the maximum depth is zero", async () => {
+  it("withholds delegation at depth zero but keeps the background job controls", async () => {
     const runtime = createRuntime({ subagents: [explorer], maxSubagentDepth: 0 });
     const names = (runtime as any).agent.state.tools.map(
       (tool: { name: string }) => tool.name,
     );
     expect(names).not.toContain("Task");
-    expect(names).not.toContain("TaskWait");
+    expect(names).not.toContain("TaskSend");
+    // Background Bash jobs are waited on, listed and stopped through the same
+    // controls, so disabling delegation must not orphan them.
+    expect(names).toContain("TaskWait");
+    expect(names).toContain("TaskList");
+    expect(names).toContain("TaskStop");
     await runtime.dispose();
   });
 

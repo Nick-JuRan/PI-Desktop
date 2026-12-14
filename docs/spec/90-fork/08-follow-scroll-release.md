@@ -32,12 +32,28 @@ with the reader held at the bottom of the transcript.
 - A wheel with `deltaY < 0` on a pinned, overflowing scroller whose input this
   scroller owns releases follow directly from the input, for the same reason.
   A wheel a nested scroller consumes keeps belonging to that scroller.
-- A wheel aimed into overflowing nested docks that none of them can move with
-  — every dock sits at the edge the wheel pushes against — is this scroller's
-  input: the island marks the gesture, releases follow on a pinned wheel-up,
-  and performs the scroll that the docks' `overscroll-behavior-y: contain`
-  kept the browser from chaining here. While any dock can still move with the
-  wheel, the input stays that dock's own.
+- A wheel aimed into scrollable ancestors that none of them can move with —
+  every one sits at the edge the wheel pushes against — is this scroller's
+  input. The ancestors are read from geometry and computed style, so a plain
+  `overflow: auto` block (a tool output, a file list) counts exactly like an
+  attributed dock: while any of them can still move, the browser owns the
+  wheel and the island does nothing. When the chain died and every ancestor
+  is an overscroll container, the island marks the gesture, releases follow
+  on a pinned wheel-up, and performs the scroll the containment swallowed;
+  a non-contained ancestor chains natively, so the island only marks the
+  gesture and upstream's scroll handler reads the native movement as the
+  reader's own. One wheel event is consumed by at most one nested attach:
+  the innermost compensating island marks it, and outer attaches leave it
+  alone rather than re-reading geometry it just changed.
+- The island's gesture mark also releases a held disclosure reading position:
+  a pan or chained wheel is real input, and the anchor restore would
+  otherwise snap the view back on the next observed resize.
+- A drag-pan tolerates Chromium's click slop (a few px) before it counts as a
+  drag, so a jittery middle click still enters sticky autoscroll tracked; pans
+  end on document-level release, cancel, wheel or key, so a drag released
+  outside the scroller cannot leave a phantom pan behind; and pointer moves
+  without this scroller's own pan mark nothing, so a nested dock's pan cannot
+  hold the outer window open.
 - Layout clamps and programmatic `scrollTo` still never release follow: they
   produce no pointer or wheel input, and nothing else changed in
   `reduceTranscriptScroll`.

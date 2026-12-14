@@ -28,7 +28,10 @@ export function createSessionPreviews(eligible: (id: string) => boolean, content
     if (active) return active;
     if (inFlight >= MAX_PENDING) return;
 
-    const request = api.getSession(id, { messageLimit: 30, contentLimit }).then(({ session }) => {
+    // Fork: previews page the same top-level space the transcript opens with,
+    // so the promoted window's offsets stay in top-level coordinates
+    // (90-fork/07 §2).
+    const request = api.getSession(id, { messageLimit: 30, contentLimit, topLevelOnly: true }).then(({ session }) => {
       if (pending.get(id) !== request || !eligible(id) || !session || sessionReadLooksEmpty(session)) return;
       const messages = session.messages ?? [];
       let bytes = estimateTranscriptBytes(messages);

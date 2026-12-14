@@ -24,6 +24,9 @@ const imports = {
   "../../lib/project-file-manager-tab": fileManagerDefaults,
   "../../lib/project-plugin-view-carry": projectPluginViewCarry,
   "../../lib/work-panel-resize": workPanelResize,
+  // Fork: this suite drives browser tabs only; the subagent unload path never
+  // runs, so the island is stubbed at the whitelist boundary.
+  "../../fork/delegate-rows/unload": { delegationChainCallIds: () => [] },
 };
 const module = { exports: {} };
 new Function("require", "exports", "module", outputText)((id) => {
@@ -35,7 +38,7 @@ function store() {
   let state = {
     activeSessionId: "A", sessions: [], workPanelOpen: false,
     workPanelTabs: [], activeWorkPanelTabId: null, workPanelFileRequest: null,
-    workPanelContexts: {},
+    workPanelContexts: {}, unloadDelegateRows: () => {}, messages: [], // fork
   };
   const get = () => state;
   const set = (value) => { state = { ...state, ...(typeof value === "function" ? value(state) : value) }; };

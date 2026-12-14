@@ -9,8 +9,10 @@ Upstream forbids nested `Task`; this feature allows it up to a configured depth.
 ## 1. Setting
 
 - `AppSettings.maxSubagentDepth` is an integer in `0..5`, default `1`.
-- `0` disables delegation: the root runtime exposes no `Task` control tools and
-  composes no delegation prompt block.
+- `0` disables delegation: the root runtime withholds `Task` and `TaskSend` and
+  composes no delegation prompt block. `TaskWait`, `TaskList` and `TaskStop`
+  stay, as upstream keeps them without subagents, because background Bash jobs
+  are waited on, listed and stopped through the same controls.
 - `1` is upstream's behavior: only the main agent may create direct children.
 - `2` and above let a first-level delegate create children of its own, down to
   the configured level.
@@ -127,7 +129,7 @@ retaining the linked child process.
   selecting it opens its own live process and repeated child rounds. A replayed
   `Task` snapshot with the same `delegationId` does not create a second visual
   child card; the latest snapshot remains connected to the existing process.
-  Depth `0` removes delegation controls from the root runtime. A parent that
+  Depth `0` withholds `Task`/`TaskSend` while the job controls stay. A parent that
   finishes without waiting aborts unfinished descendants, so no orphaned child
   remains.
 - **Specs linked**: this page; `03-runtime/02-agent-runtime.md` §5f;
