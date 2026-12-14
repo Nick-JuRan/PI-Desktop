@@ -1,3 +1,5 @@
+// Fork-only imports (separate statement so upstream import edits never conflict).
+import { forkBuiltinSubagentRows } from "../../fork/no-builtin-subagents";
 import {
   fallbackBuiltinDefinitions,
   type SubagentDefinition,
@@ -46,16 +48,18 @@ export async function fetchSubagentPageData(): Promise<SubagentPageData> {
         .map((item) => ({ ...item, enabled: true }));
     return {
       owned,
-      builtins: builtins.filter(
+      // Fork: this build ships no builtin subagents (90-fork/09).
+      builtins: forkBuiltinSubagentRows(builtins.filter(
         (item) => item.source === "builtin" && !enabledHandles.has(item.name),
-      ),
+      )),
     };
   } catch {
     return {
       owned,
-      builtins: fallbackBuiltinDefinitions()
+      // Fork: this build ships no builtin subagents (90-fork/09).
+      builtins: forkBuiltinSubagentRows(fallbackBuiltinDefinitions()
         .map((item) => ({ ...item, enabled: true }))
-        .filter((item) => !enabledHandles.has(item.name)),
+        .filter((item) => !enabledHandles.has(item.name))),
     };
   }
 }
