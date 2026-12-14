@@ -126,9 +126,9 @@ Spec: `docs/spec/90-fork/08-follow-scroll-release.md`. Island: `apps/desktop/src
 | `crates/host-core/src/mcp_servers/tests.rs` | +2 −1 | hook | fix(desktop): make Windows build and test gates portable |
 | `crates/host-core/src/sessions/fork_files.rs` | +6 −1 | hook | merge resolution |
 | `crates/host-core/src/user_skills/tests.rs` | +1 −1 | hook | fix(desktop): make Windows build and test gates portable |
-| `docs/architecture/allowlist.json` | +3 −0 | hook | fix(architecture): document Mid-Autumn scene budget |
+| `docs/architecture/allowlist.json` | +2 −0 | hook | architecture-size exemptions for pt-BR locale/changelog, which the fork's i18n block pushes past the growth gate; the Mid-Autumn scene entry left with the scene (upstream removed it, residue dropped 2026-12-14) |
 | `scripts/e2e-image-chat.mjs` | +4 −3 | integration point | fix(e2e): adapt desktop scenarios to upstream UI changes; sync 2026-12-03: the Mid-Autumn overlay dismissal left with the scene (upstream removed it); the conflict hunk takes upstream's generic first-launch dismissal (C2.8) |
-| `scripts/e2e-keep-awake.mjs` | +64 −21 | integration point | fix(e2e): align portable release and restart checks |
+| `scripts/e2e-keep-awake.mjs` | +55 −21 | integration point | fix(e2e): align portable release and restart checks; 2026-12-14: the Mid-Autumn overlay dismissal and its diagnostics left with the scene (upstream removed it) |
 
 ## voice (upstream feature; fork carries an IPC channel fix — candidate to send upstream)
 
