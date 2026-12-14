@@ -24,6 +24,10 @@ upstream 的加载器（`loadSubagentDefinitions`）、其遮蔽规则与其测�
 因此即使面对剥离之前的旧主进程，内置分组也渲染为空。
 页面本就会隐藏空的内置分组，无需任何 UI 改动。
 
+`Task` 工具描述中的内置角色示例（`fixer`、`code-reviewer`、`explorer, test-runner`）
+经 `packages/agent-runtime/src/fork/no-builtin-subagents.ts` 的
+`withoutBuiltinRoleExemplars` 包裹剥离，模型不会再被教去调用本构建没有的角色。
+
 ## 2. 保留内容
 
 - `disabledBuiltins` 的持久化及其管线按 upstream 原样保留；

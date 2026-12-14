@@ -26,6 +26,12 @@ the renderer island `forkBuiltinSubagentRows`, so the builtin group renders
 empty even against an older main process from before the strip. The page
 already hides an empty builtin group, so no UI change is needed.
 
+The `Task` tool description's builtin role exemplars (`fixer`,
+`code-reviewer`, `explorer, test-runner`) are stripped through the
+`withoutBuiltinRoleExemplars` wrap in
+`packages/agent-runtime/src/fork/no-builtin-subagents.ts`, so the model is
+never taught to call roles this build does not ship.
+
 ## 2. What stays
 
 - `disabledBuiltins` persistence and its plumbing stay as upstream wrote them;
