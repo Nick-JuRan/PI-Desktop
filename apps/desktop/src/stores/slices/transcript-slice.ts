@@ -1,6 +1,8 @@
 // Fork-only imports (separate statement so upstream import edits never conflict).
 import { dedupeSessionMessages } from "../../lib/session-transcript";
 import { TRANSCRIPT_CONTENT_LIMIT, TRANSCRIPT_DELEGATE_ROW_LIMIT } from "../../lib/transcript-reading";
+import { delegateCallClosure, delegateLoadKeysToDrop, openInlineDockCalls, openSubagentTabCalls, removableDelegateCalls, withoutDelegateRows } from "../../fork/delegate-rows/unload";
+import { registerSessionMessageRewrite } from "../../lib/session-transcript-updates";
 import i18n from "i18next";
 import { isRemoteSession, sessionAllows } from "../../lib/remote-session-safety";
 import type {
@@ -55,6 +57,7 @@ export function createTranscriptSlice({
   | "activateMessageRevision"
   | "deleteMessage"
   | "loadDelegateRows"
+  | "unloadDelegateRows"
   | "rollbackWorkspaceChange"
   | "abort"
 > {
@@ -470,6 +473,9 @@ export function createTranscriptSlice({
           contentLimit: TRANSCRIPT_CONTENT_LIMIT,
         });
         const rows = detail.session?.messages ?? [];
+        // Fork: an unload while this read was in flight dropped the key, so
+        // the rows it fetched are no longer wanted (90-fork/07 §2).
+        if (delegateRowLoads.get(key) !== request) return;
         if (rows.length === 0) return;
         const current = get();
         if (current.activeSessionId === sessionId) {
@@ -495,11 +501,59 @@ export function createTranscriptSlice({
       try {
         await request;
       } catch (error) {
-        // A failed read may be retried the next time the run is opened.
+        // A failed read may be retried the next time the run is opened. An
+        // unload (or the reopened viewer's newer read) may own the key by now:
+        // deleting it then would cancel that read's merge, so only the owner
+        // cleans up, and a load the user already closed stays silent.
+        if (delegateRowLoads.get(key) !== request) return;
         delegateRowLoads.delete(key);
         if (get().activeSessionId === sessionId)
           get().showToast(error instanceof Error ? error.message : String(error), { variant: "error" });
       }
+    },
+
+    // Fork: closing a delegate viewer hands its fetched rows back, so the
+    // store returns to the never-opened state and the next open re-reads on
+    // demand (90-fork/07 §2). Rows of a delegation that still runs, or that
+    // another open viewer still shows, stay.
+    unloadDelegateRows: (sessionId, callIds) => {
+      if (!sessionId || callIds.length === 0) return;
+      const current = get();
+      const base =
+        current.activeSessionId === sessionId
+          ? current.messages
+          : current.retainedTranscripts[sessionId];
+      if (!base) return;
+      const closure = delegateCallClosure(base, callIds);
+      const removable = removableDelegateCalls(base, closure, {
+        parentRunning: current.runningSessions[sessionId] ?? false,
+        pinnedCalls: new Set([
+          ...openSubagentTabCalls(base, current.workPanelTabs.map((tab) => tab.id)),
+          ...openInlineDockCalls(sessionId),
+        ]),
+      });
+      for (const key of delegateLoadKeysToDrop(delegateRowLoads.keys(), sessionId, removable)) {
+        delegateRowLoads.delete(key);
+      }
+      const filtered = withoutDelegateRows(base, removable);
+      if (filtered === base) return;
+      // Register the rewrite so projections treat it as a snapshot of the same
+      // transcript rather than rebuilding every row identity.
+      const next = registerSessionMessageRewrite(base, filtered);
+      runtime.cacheSessionTranscript(sessionId, next, current.sessionHistory[sessionId]);
+      if (current.activeSessionId === sessionId) {
+        set((state) =>
+          state.activeSessionId === sessionId && state.messages === base
+            ? { messages: next }
+            : {},
+        );
+        return;
+      }
+      set((state) =>
+        state.retainedTranscripts[sessionId] === base
+          ? { retainedTranscripts: { ...state.retainedTranscripts, [sessionId]: next } }
+          : {},
+      );
     },
 
     rollbackWorkspaceChange: async (messageId, snapshotId) => {

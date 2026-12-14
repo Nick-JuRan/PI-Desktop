@@ -124,7 +124,9 @@ test("every main-view read is top-level; search keeps every row; the two open pa
   const { readFile } = await import("node:fs/promises");
   const tab = await readFile(new URL("../src/components/workpanel/SubagentTranscriptTab.tsx", import.meta.url), "utf8");
 
-  assert.equal((sessionSlice.match(/contentLimit: 64 \* 1024,\s*topLevelOnly: true,/g) ?? []).length, 3, "open, prefetch and the empty-read retry page top-level rows");
+  // Since the 2026-12-14 sync upstream's `sessionPreviews` owns prefetch with
+  // its own bounded read, so the fork hooks are the two `selectSession` reads.
+  assert.equal((sessionSlice.match(/contentLimit: 64 \* 1024,\s*topLevelOnly: true,/g) ?? []).length, 2, "open and the empty-read retry page top-level rows");
   assert.match(runtimeSource, /readSettledTail[\s\S]*?contentLimit: TRANSCRIPT_CONTENT_LIMIT,\s*topLevelOnly: true,/);
   assert.match(runtimeSource, /readActionWindow[\s\S]*?messageAround: messageId,[\s\S]*?topLevelOnly: true,/);
   assert.match(readingSource, /\.\.\.\(view\.focus \? \{\} : \{ topLevelOnly: true \}\)/, "paging follows the view's space: search stays physical");

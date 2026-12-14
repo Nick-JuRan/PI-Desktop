@@ -294,6 +294,8 @@ export type AppState = {
    * delegate's rows arrive when its run is opened.
    */
   loadDelegateRows: (sessionId: string, callIds: string[]) => Promise<void>;
+  /** Fork: a closed delegate viewer hands its fetched rows back (90-fork/07 §2). */
+  unloadDelegateRows: (sessionId: string, callIds: string[]) => void;
   rollbackWorkspaceChange: (
     messageId: string,
     snapshotId: string,

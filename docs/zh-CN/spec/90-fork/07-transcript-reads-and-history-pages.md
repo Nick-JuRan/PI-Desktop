@@ -22,6 +22,7 @@ fork 功能。渲染层永远不持有整份对话记录：它的每一次读取
 - `session.get` 接受 `topLevelOnly: true`：窗口的行空间是没有委派父级的行，`messageBefore` / `messageStart` / `messageEnd` / `hasMore*` 在该空间内计数，落在委派内的 `messageAround` 目标以其父 `Task` 行为中心。也接受 `delegateOf: [callId, …]`（1–64 个 id，必须带 `messageLimit`，与 `topLevelOnly` 互斥）：这些调用下产生的行，按文件顺序，在该集合上开窗。两种空间里被排除的行都既不读取也不反序列化。
 - 主对话流背后的每次读取都是顶层的：打开、预取、空读重试、中止/删除/切换修订后的落定刷新、编辑与重试的水合、阅读位置恢复、复制。搜索跳转及其窗口的翻页保留全部物理行，因为委派内部的命中需要它的行。
 - 打开某个委派即读取页面漏掉的内容：工作面板标签页请求链上尚无行的调用，行内展开的 `Task` 行请求自己的调用，都经由 `loadDelegateRows`——每组调用一次最多 1000 行的有界读取，合并到其 `Task` 下，进行中共享、完成后只记一次，因此没有产出的委派不会被反复询问。失败的读取会提示，下次打开可重试。委派运行时其行仍实时到达。
+- 关闭委派的查看器即把取来的行还回去（卸载岛屿 `apps/desktop/src/fork/delegate-rows/unload.ts`）：关闭工作面板标签页——单个关闭、关闭其它、全部关闭皆然——卸载其整条链，折叠行内 `Task` 坞卸载其调用及其下的嵌套调用。这些行离开 store 与对话记录缓存（以同一对话记录的重写形式注册），已落定的加载键被丢弃，内存回到从未打开过的初始状态，下次打开重新按需读取；键被丢弃时仍在途的读取会丢弃其结果，过期读取的失败也无法取消重新打开后的新读取。委派仍在运行时其行保留——流式到达是运行时所需，重新打开不能出现缺口——仍有查看器展示它们时也保留：打开中的子代理标签页的链与展开中的行内坞都算查看器，且被保留的调用会连带钉住其祖先 `Task` 调用，开着的查看器不会丢失自己的 `Task` 行。一个已接受的边缘情形：已落定的委派被卸载后才到达的实时行，会让该回合在再次关闭并重新打开之前不触发重取。
 - 历史页只含顶层行之后，这项工作针对的那个会话以自己 150 行的代价打开和翻页。持续内存耗尽的渲染进程是本节需要诊断的回归，而不是需要识别的状态。
 - 此前把行归于主 agent 的统计来自 Windows `findstr`，它不匹配超过 8 KiB 的行——这类会话几乎每一行都如此。
 
@@ -37,19 +38,19 @@ fork 功能。渲染层永远不持有整份对话记录：它的每一次读取
 
 - 磁盘上的对话记录、持久化 outbox 与 sidecar 的模型上下文不受本页任何部分影响。
 - 协议版本保持 11；`topLevelOnly` 与 `delegateOf` 是 `session.get` 的增量选项。
-- 已加载的规范历史保持加载：长历史 E2E 的不变量（选择会话与后台增量不得丢弃已加载的行）不变。限制实时尾部的行数——把跟随中的实时对话记录最旧的行释放回 host——与该不变量冲突，另行决定。
+- 已加载的规范历史保持加载：长历史 E2E 的不变量（选择会话与后台增量不得丢弃已加载的行）不变。查看器关闭卸载（§2）有意位于该不变量之外：它是显式的用户动作，且只移除打开同一查看器时取来的委派行。限制实时尾部的行数——把跟随中的实时对话记录最旧的行释放回 host——与该不变量冲突，另行决定。
 - `truncateDisplayText` / `previewValue` 最多扫描 `limit` 个码点，不再为数 MB 的载荷物化字符数组；对 1 MB 工具结果施加 64 KiB 上限的代价是 O(64 KiB)。
 
 ## 5. 岛屿与集成点
 
-- 岛屿（fork 自有文件，永不冲突）：`apps/desktop/electron/main/ipc/session-read-bounds.ts`、`apps/desktop/src/lib/tool-result-display.ts`、`apps/desktop/src/lib/conversation-read.ts`、`apps/desktop/electron/main/fork/replay-display-cap.ts`（`tool-result-display.ts` 在主进程侧的孪生实现,用于持久化行回放），以及它们的测试 `apps/desktop/test/session-read-bounds.test.mjs`、`apps/desktop/test/tool-result-display.test.mjs`、`apps/desktop/test/conversation-read.test.mjs`、`apps/desktop/test/delegate-rows-on-demand.test.mjs`、`apps/desktop/test/fork-replay-display-cap.test.mjs`。
+- 岛屿（fork 自有文件，永不冲突）：`apps/desktop/electron/main/ipc/session-read-bounds.ts`、`apps/desktop/src/lib/tool-result-display.ts`、`apps/desktop/src/lib/conversation-read.ts`、`apps/desktop/src/fork/delegate-rows/unload.ts` 与 `apps/desktop/src/fork/delegate-rows/use-unload-on-collapse.ts`（查看器关闭卸载）、`apps/desktop/electron/main/fork/replay-display-cap.ts`（`tool-result-display.ts` 在主进程侧的孪生实现,用于持久化行回放），以及它们的测试 `apps/desktop/test/session-read-bounds.test.mjs`、`apps/desktop/test/tool-result-display.test.mjs`、`apps/desktop/test/conversation-read.test.mjs`、`apps/desktop/test/delegate-rows-on-demand.test.mjs`、`apps/desktop/test/fork-replay-display-cap.test.mjs`。
 - 集成点（fork 改动的 upstream 文件；带行数的完整清单见 `FORK.md` 的 "transcript reads / history pages" 分组）：`crates/host-core/src/sessions.rs`（顶层与委派窗口、`session.deleteMessage`）、`crates/host-core/src/transcripts/layout.rs`（带委派父级的 layout 格式 3）、`crates/host-core/src/transcripts.rs`、`apps/desktop/electron/main/ipc/session-ipc.ts`（有界 `session/get`、`sessionDeleteMessage`）、`apps/desktop/src/stores/slices/transcript-slice.ts` 与 `apps/desktop/src/stores/runtime/session-runtime.ts`（顶层读取、`loadDelegateRows`、展示截断的实时结果）、`apps/desktop/src/stores/slices/events-slice.ts`、`apps/desktop/src/features/chat/transcript/ChatTranscript.tsx` 与 `ToolRow.tsx`（打开时读取委派行）、`apps/desktop/src/lib/remote-project-session.ts`、`apps/desktop/src/lib/transcript-reading.ts`、`apps/desktop/electron/main/runtime/sidecar.ts`（一行回放截断钩子），以及为有界契约调整过的 upstream 测试。
 - 带有本功能 fork 段落的 upstream 页面：`03-runtime/01-ipc-protocol.md`、`03-runtime/04-data-storage.md`、`03-runtime/06-host-rpc-protocol.md` 与 `04-ux/08-component-spec.md`。它们各自回指本页，而不是某个决策编号。
 
 ## 6. 测试
 
 - Host：`crates/host-core/src/sessions.rs`（`delete_message_*`、`activate_message_revision_without_a_prefix_*`、`a_top_level_window_*`、`a_delegate_window_*`）、`crates/host-core/src/transcripts_layout_tests.rs`（`the_layout_records_each_lines_delegate_parent_and_persists_it`）。
-- Desktop：`apps/desktop/test/session-read-bounds.test.mjs`、`apps/desktop/test/tool-result-display.test.mjs`、`apps/desktop/test/fork-replay-display-cap.test.mjs`、`apps/desktop/test/conversation-read.test.mjs`、`apps/desktop/test/delete-message-preserves-transcript.test.mjs`、`apps/desktop/test/transcript-reading.test.mjs`、`apps/desktop/test/delegate-rows-on-demand.test.mjs`、`apps/desktop/test/transcript-window.test.mjs`、`apps/desktop/test/session-switch-performance.test.mjs`，以及 `apps/desktop/test/renderer-recovery.test.mjs`（upstream 的契约）。
+- Desktop：`apps/desktop/test/fork-delegate-rows-unload.test.mjs`、`apps/desktop/test/session-read-bounds.test.mjs`、`apps/desktop/test/tool-result-display.test.mjs`、`apps/desktop/test/fork-replay-display-cap.test.mjs`、`apps/desktop/test/conversation-read.test.mjs`、`apps/desktop/test/delete-message-preserves-transcript.test.mjs`、`apps/desktop/test/transcript-reading.test.mjs`、`apps/desktop/test/delegate-rows-on-demand.test.mjs`、`apps/desktop/test/transcript-window.test.mjs`、`apps/desktop/test/session-switch-performance.test.mjs`，以及 `apps/desktop/test/renderer-recovery.test.mjs`（upstream 的契约）。
 
 ## 7. 相关 upstream 页面
 

@@ -1,5 +1,6 @@
 // Fork-only imports (separate statement so upstream import edits never conflict).
 import { useEffect } from "react";
+import { useDelegateRowsUnloadOnCollapse } from "../../../fork/delegate-rows/use-unload-on-collapse";
 import { useChatSessionCapability } from "../../../hooks/use-chat-session-capability";
 import { SubagentStopButton } from "./SubagentStopButton";
 import { PlanHistoryCard } from "./PlanHistoryCard";
@@ -304,6 +305,8 @@ function HostToolRow({
     if (!delegateRowsMissing || !activeSessionId || !message.toolCallId) return;
     void loadDelegateRows(activeSessionId, [message.toolCallId]);
   }, [activeSessionId, delegateRowsMissing, loadDelegateRows, message.toolCallId]);
+  // Fork: collapsing the inline dock hands the fetched delegate rows back (90-fork/07 §2).
+  useDelegateRowsUnloadOnCollapse(inlineOpen, action === "delegate" ? message.toolCallId : undefined);
 
   // Auto-scroll the nested `.tool-row-content` containers to their bottom
   // while the tool is still running. These elements have `max-height: 260px`
