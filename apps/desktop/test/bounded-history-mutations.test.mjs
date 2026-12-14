@@ -9,6 +9,7 @@ import { IPC, IPC_WHITELIST } from "../../../packages/shared/src/protocol.ts";
 register(new URL("./helpers/ts-import-hooks.mjs", import.meta.url));
 const transcript = await import("../src/lib/session-transcript.ts");
 const safety = await import("../src/lib/remote-session-safety.ts");
+const recentSettings = await import("../src/lib/sidebar-recent-sessions-settings.ts");
 const permissions = await import("../src/lib/pending-permissions.ts");
 const smartStop = await import("../src/lib/composer-smart-stop.ts");
 const transcriptReading = await import("../src/lib/transcript-reading.ts"); // fork
@@ -183,6 +184,7 @@ test("the real store/API/preload/IPC path uploads bounded ids with more than 64 
   });
   const { api } = load("../src/lib/api.ts", {
     "@pi-desktop/shared": shared, "./plan-history": {}, "./remote-session-safety": safety,
+    "./sidebar-recent-sessions-settings.ts": recentSettings,
     "./remote-ipc-safety": { guardRemoteInvocation() {} },
     "@pi-desktop/shared/fork": shared, // fork
     "./plugin-view-api": load("../src/lib/plugin-view-api.ts", { "@pi-desktop/shared": shared }),
