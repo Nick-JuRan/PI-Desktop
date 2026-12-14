@@ -21,6 +21,9 @@ test("subagent catalog exposes arbitrary trusted-extension tools from the sideca
         call: async (method) => {
           if (method === "skills.active") return { skills: [] };
           if (method === "mcp.active") return { servers: [] };
+          // The catalog now mirrors the launch path's builtin-skill activation.
+          if (method === "skills.disabledBuiltins") return { disabled: [] };
+          if (method === "settings.get") return {};
           throw new Error(`Unexpected host call ${method}`);
         },
       },

@@ -4487,10 +4487,12 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
     ];
     // Job controls are available without subagents. Contract modes retain
     // declarations for history but reject execution before these handlers.
-    // Fork: a maximum subagent depth of 0 disables delegation and removes every
-    // Task control tool from the root runtime (90-fork/01-subagent-depth.md).
-    const subagentTools = this.maxSubagentDepth > 0 ? [
-      ...(this.subagents.length ? [this.buildSubagentTool(ROOT_DELEGATION_SCOPE), this.buildSubagentSendTool()] : []),
+    // Fork: a maximum subagent depth of 0 disables delegation — Task and
+    // TaskSend are withheld — while the TaskWait/TaskList/TaskStop job
+    // controls stay, exactly as upstream keeps them without subagents:
+    // background Bash jobs still need them (90-fork/01-subagent-depth.md).
+    const subagentTools = [
+      ...(this.maxSubagentDepth > 0 && this.subagents.length ? [this.buildSubagentTool(ROOT_DELEGATION_SCOPE), this.buildSubagentSendTool()] : []),
       ...buildJobTools({
         wait: this.buildSubagentWaitTool(ROOT_DELEGATION_SCOPE),
         list: this.buildSubagentListTool(ROOT_DELEGATION_SCOPE),
@@ -4521,7 +4523,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
           }
         },
       }),
-    ] : [];
+    ];
     for (const tool of subagentTools) this.builtinTools.add(tool);
     const contextTools = this.compactionEnabled
       ? [this.buildContextCompactionTool()]
@@ -5495,8 +5497,12 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
         const launchMode = this.mode;
         const promptSource = this.delegationPrompt;
         const awaitAuthorization = <T>(work: Promise<T>) => signal ? waitForOperation(work, signal) : work;
+        // Fork: pending user steering and a root catalog swap end the ROOT
+        // turn's delegating, not a child's — steering does not cancel running
+        // delegates, so their own nested starts stay valid.
+        const rootTask = scope.ownerDelegationId === undefined;
         const cancelled = () => signal?.aborted || this.disposed || this.runCancelled || this.turnHadError ||
-          launchEpoch !== this.turnEpoch || this.pendingSteering.size > 0 || this.delegationPrompt !== promptSource;
+          launchEpoch !== this.turnEpoch || (rootTask && (this.pendingSteering.size > 0 || this.delegationPrompt !== promptSource));
         const parentEnded = "The parent turn ended or received new input before delegation could start.";
         if (cancelled()) return fail(parentEnded);
         if ((definition.catalogMode && definition.catalogMode !== launchMode) || (definition.modeOwner && definition.modeOwner !== launchMode)) {
@@ -6129,7 +6135,11 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
 
   private currentTurnDelegations(): DelegationRecord[] {
     return this.runningDelegations().filter(
-      (record) => record.startedEpoch === this.turnEpoch,
+      (record) =>
+        record.startedEpoch === this.turnEpoch &&
+        // Fork: a nested delegate reports to its direct parent through
+        // TaskWait, never to the root turn (90-fork/01-subagent-depth.md).
+        record.parentDelegationId === undefined,
     );
   }
 
@@ -6145,6 +6155,9 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
     return [...this.delegations.values()].filter(
       (record) =>
         record.startedEpoch === this.turnEpoch &&
+        // Fork: only the root's own delegates auto-deliver; a nested child's
+        // report belongs to its direct parent (90-fork/01-subagent-depth.md).
+        record.parentDelegationId === undefined &&
         !record.reportDelivered &&
         record.status !== "stopped" &&
         record.status !== "aborted",
@@ -6451,8 +6464,11 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
         const args = isRecord(params) ? params : {};
         const delegationId = typeof args.delegationId === "string" ? args.delegationId.trim() : "";
         const record = this.delegations.get(delegationId);
+        // Fork: TaskSend is a root-only tool; a nested delegate takes
+        // instructions from its direct parent, never from the root.
         if (signal?.aborted || this.disposed || this.runCancelled || this.turnHadError ||
-            record?.status !== "running" || !record.instructions || !record.appendInstruction || record.policy?.mode !== this.mode) {
+            record?.status !== "running" || record.parentDelegationId !== undefined ||
+            !record.instructions || !record.appendInstruction || record.policy?.mode !== this.mode) {
           return this.subagentToolError(toolCallId, "No matching delegate in this conversation is accepting instructions. For a settled delegation, use Task.resume if eligible.");
         }
         const id = randomUUID();
@@ -6555,10 +6571,13 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
           this.beginDelegationWait(targets);
         }
         const waitAbort = new AbortController();
-        this.steeringWaitAbort = waitAbort;
+        // Fork: user steering belongs to the root turn. A child's wait neither
+        // registers for steering aborts nor reads the root's steering state.
+        const rootWait = scope.ownerDelegationId === undefined;
+        if (rootWait) this.steeringWaitAbort = waitAbort;
         let timedOut = false;
         try {
-          if (!this.pendingSteering.size) {
+          if (!rootWait || !this.pendingSteering.size) {
             timedOut = await this.waitForDelegations(
               targets,
               targetCompleted,
@@ -6572,7 +6591,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
             this.endDelegationWait();
           }
         }
-        const interrupted = this.pendingSteering.size > 0 && !signal?.aborted &&
+        const interrupted = rootWait && this.pendingSteering.size > 0 && !signal?.aborted &&
           !this.runCancelled && !this.disposed && !this.turnHadError;
         // A settled report included in this bounded result reached the parent;
         // the idle resume must not deliver it a second time. Omitted reports
@@ -6719,8 +6738,10 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
         // instructions mid-session invalidates the provider's cached request
         // prefix. A result the model reads on demand costs nothing otherwise.
         const runningDelegationIds = this.runningDelegationIds();
+        // Fork: a child's list shows its own resumable chains, never the root's.
         const resumable = this.delegationChains.resumableList({
           runningDelegationIds,
+          parentDelegationId: scope.ownerDelegationId,
         });
         const text = [
           delegations.length === 0
@@ -6728,7 +6749,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
             : delegations
                 .map((record) => `- ${formatDelegationHeartbeat(record)}; delegationIds=${JSON.stringify([record.delegationId])} ${delegationInstructionNote(record)}`.trimEnd())
                 .join("\n"),
-          this.delegationChains.resumableBlock({ runningDelegationIds }),
+          this.delegationChains.resumableBlock({ runningDelegationIds, parentDelegationId: scope.ownerDelegationId }),
         ]
           .filter((part) => part.trim())
           .join("\n\n");

@@ -222,9 +222,12 @@ export function useFollowScroll(): FollowScroll {
     scroller: scrollRef.current,
     content: contentRef.current,
     isPinned: () => pinnedRef.current,
-    markGesture: () => { lastScrollGestureAtRef.current = performance.now(); },
+    // Real island input also takes the viewport back from a held disclosure
+    // position, or the anchor restore would undo the pan or chained wheel on
+    // the next observed resize.
+    markGesture: () => { lastScrollGestureAtRef.current = performance.now(); releaseDisclosureAnchor(); },
     releaseFollow,
-  }), [releaseFollow]);
+  }), [releaseDisclosureAnchor, releaseFollow]);
 
   return {
     scrollRef,

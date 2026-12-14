@@ -319,6 +319,10 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     onSessionDeleted: (sessionId) => {
       pluginViews.closeContext({ sessionId });
       getAgentHostBridge()?.agentHost.forgetSession(sessionId);
+      // Fork: a deleted session's extension reports must not keep steering the
+      // catalog probe or serve stale tool names, and the map must not grow for
+      // the app's lifetime (90-fork/02-subagent-tool-selection.md).
+      agentExtensions.clearSession(sessionId);
     },
   });
   registerSettingsIpc({

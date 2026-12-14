@@ -656,7 +656,7 @@ export function registerSessionIpc({
       const sessionId = String(input?.sessionId || "");
       if (!sessionId) throw new Error("sessionId required");
       const currentHost = host;
-      return runTranscriptRewrite(
+      const result = await runTranscriptRewrite(
         sessionId,
         "revision activation",
         currentHost,
@@ -671,6 +671,14 @@ export function registerSessionIpc({
           }),
         { strictDrain: input?.requireCanonicalPrefix === true },
       );
+      // Fork: the rebuilt transcript stays on this side of the IPC. The
+      // renderer re-reads a bounded, display-capped window instead — one
+      // uncapped structured clone of a delegate-heavy session is the OOM this
+      // feature exists to prevent (90-fork/07 §1).
+      if (result && typeof result === "object" && "messages" in result) {
+        return { ...(result as Record<string, unknown>), messages: [] };
+      }
+      return result;
     },
   );
   handle(IPC.invoke.sessionGetScratchPath, async (input: { sessionId: string }) => {

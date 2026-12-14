@@ -1,7 +1,4 @@
-import {
-  consumesVerticalScroll,
-  SCROLL_OWNER_ATTRIBUTE,
-} from "../../lib/transcript-scroll";
+import { consumesVerticalScroll } from "../../lib/transcript-scroll";
 import { readScrollInputContext } from "../../lib/scroll-input";
 
 /**
@@ -35,6 +32,15 @@ import { readScrollInputContext } from "../../lib/scroll-input";
 
 /** Pointer travel above the pan origin that counts as scrolling up. */
 export const MIDDLE_PAN_RELEASE_SLACK_PX = 8;
+
+/**
+ * Pointer travel from the press that makes the pan a drag. Chromium itself
+ * allows a few pixels of click slop before a middle press stops counting as
+ * the click that enters sticky autoscroll; without the same slop a 1–2 px
+ * jitter on release would end our tracking while Chromium's autoscroll
+ * survives, untracked.
+ */
+export const MIDDLE_PAN_DRAG_SLOP_PX = 3;
 
 /** `PointerEvent.button` of the middle button. */
 export const MIDDLE_BUTTON = 1;
@@ -101,12 +107,18 @@ export function panPointerMove(
   state: MiddlePanState,
   input: { buttons: number; clientY: number; pinned: boolean },
 ): FollowReleaseAction {
+  // Only this scroller's own pan keeps its gesture window open. A pan that
+  // belongs to a nested dock bubbles its moves up here too, and marking them
+  // would let an unrelated layout clamp release this scroller's follow.
+  if (!state.active) return NO_ACTION;
   const middleHeld = (input.buttons & MIDDLE_BUTTONS_BIT) !== 0;
-  if (!state.active && !middleHeld) return NO_ACTION;
-  if (state.active && middleHeld) state.dragged = true;
-  const movingUp =
-    state.active &&
-    input.clientY < state.anchorY - MIDDLE_PAN_RELEASE_SLACK_PX;
+  if (
+    middleHeld &&
+    Math.abs(input.clientY - state.anchorY) > MIDDLE_PAN_DRAG_SLOP_PX
+  ) {
+    state.dragged = true;
+  }
+  const movingUp = input.clientY < state.anchorY - MIDDLE_PAN_RELEASE_SLACK_PX;
   return { markGesture: true, releaseFollow: movingUp && input.pinned };
 }
 
@@ -169,61 +181,106 @@ export function ownerConsumesWheel(
   return owner.scrollTop + owner.clientHeight < owner.scrollHeight - 1;
 }
 
-export type NestedWheelOutcome =
-  | { kind: "nested-owns" }
-  | { kind: "chain"; releaseFollow: boolean };
+/** One scrollable ancestor between the wheel's target and the scroller. */
+export type WheelAncestor = {
+  /** It can still move in the wheel's direction, so the browser lets it consume. */
+  canConsume: boolean;
+  /** Its overscroll containment stops the native chain at it when it cannot. */
+  contained: boolean;
+};
+
+export type WheelChainPlan =
+  | { kind: "native" }
+  | { kind: "plain" }
+  | { kind: "chain"; compensate: boolean; releaseFollow: boolean };
 
 /**
- * What a wheel aimed into nested scroll owners means for the outer scroller.
+ * What a wheel aimed into scrollable ancestors means for the outer scroller.
  *
- * The transcript's docks are scroll containers with `overscroll-behavior-y:
- * contain`, so once a dock sits at the edge the wheel pushes against, the
- * input chains to no one: the browser consumes nothing and the reader's wheel
- * dies at the dock while the outer transcript keeps re-bottoming under the
- * stream. A wheel no owner between the target and this scroller can consume
- * is therefore this scroller's input — it releases follow exactly as a direct
- * wheel-up does, and the caller performs the scroll the contained chain never
- * delivered. While any owner can still move with the wheel, the input stays
- * nested, as the attribution rules of `scroll-input.ts` decide it.
+ * - While any ancestor can still move with the wheel, the input is native:
+ *   the browser scrolls that ancestor and this scroller must do nothing — not
+ *   release, not scroll (the unattributed `.tool-row-content`-style blocks
+ *   used to defeat this and unpin the transcript on a wheel they consumed).
+ * - When none can and every one of them is an overscroll container, the chain
+ *   died at a dock edge: the wheel is this scroller's input, so the caller
+ *   marks the gesture, releases follow on a pinned wheel-up, and performs the
+ *   scroll the contained chain never delivered.
+ * - When none can but some ancestor chains natively, the browser will move
+ *   this scroller itself: compensating would scroll it twice, so the caller
+ *   only marks the gesture and lets upstream's scroll handler read the native
+ *   movement as the reader's own.
  */
-export function nestedWheelOutcome(input: {
+export function wheelChainPlan(input: {
   deltaY: number;
   pinned: boolean;
   overflowing: boolean;
-  owners: WheelOwnerGeometry[];
-}): NestedWheelOutcome {
-  if (input.owners.some((owner) => ownerConsumesWheel(owner, input.deltaY))) {
-    return { kind: "nested-owns" };
+  ancestors: readonly WheelAncestor[];
+}): WheelChainPlan {
+  if (input.ancestors.length === 0) return { kind: "plain" };
+  if (input.ancestors.some((ancestor) => ancestor.canConsume)) {
+    return { kind: "native" };
   }
+  const compensate = input.ancestors.every((ancestor) => ancestor.contained);
   return {
     kind: "chain",
-    releaseFollow: input.deltaY < 0 && input.pinned && input.overflowing,
+    compensate,
+    releaseFollow:
+      compensate && input.deltaY < 0 && input.pinned && input.overflowing,
   };
 }
 
 /**
- * The overflowing scroll owners strictly between `target` and `scroller`,
- * nearest first. Owners without vertical overflow are invisible here, exactly
- * as Chromium's wheel latching skips them when it picks a scroller.
+ * One wheel event is one scroll, however many nested follow scrollers have
+ * this island attached. The innermost attach that compensates a dead chain
+ * marks the event here, and every outer attach then leaves it alone — its own
+ * geometry reads would otherwise see the already-clamped inner dock and
+ * double-scroll.
  */
-function overflowingOwnersBetween(
+const consumedWheelEvents = new WeakSet<object>();
+
+export function markWheelConsumed(event: object): void {
+  consumedWheelEvents.add(event);
+}
+
+export function wheelAlreadyConsumed(event: object): boolean {
+  return consumedWheelEvents.has(event);
+}
+
+/** Whether the element's computed style makes it a real vertical scroller. */
+function scrollsVertically(node: HTMLElement): boolean {
+  const overflowY = getComputedStyle(node).overflowY;
+  return overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay";
+}
+
+/**
+ * Every scrollable ancestor strictly between `target` and `scroller`, nearest
+ * first — the attributed scroll owners and the plain `overflow: auto` blocks
+ * alike, because Chromium's wheel latching consults geometry, not our
+ * attributes. Elements without vertical overflow are invisible here, exactly
+ * as latching skips them.
+ */
+function wheelAncestorsBetween(
   target: EventTarget | null,
   scroller: HTMLElement,
-): HTMLElement[] {
-  const owners: HTMLElement[] = [];
-  let node: Element | null =
-    target instanceof Element
-      ? target.closest(`[${SCROLL_OWNER_ATTRIBUTE}]`)
-      : null;
+  deltaY: number,
+): WheelAncestor[] {
+  const ancestors: WheelAncestor[] = [];
+  let node: Element | null = target instanceof Element ? target : null;
   while (
     node instanceof HTMLElement &&
     node !== scroller &&
     scroller.contains(node)
   ) {
-    if (consumesVerticalScroll(node)) owners.push(node);
-    node = node.parentElement?.closest(`[${SCROLL_OWNER_ATTRIBUTE}]`) ?? null;
+    if (consumesVerticalScroll(node) && scrollsVertically(node)) {
+      const overscroll = getComputedStyle(node).overscrollBehaviorY;
+      ancestors.push({
+        canConsume: ownerConsumesWheel(node, deltaY),
+        contained: overscroll === "contain" || overscroll === "none",
+      });
+    }
+    node = node.parentElement;
   }
-  return owners;
+  return ancestors;
 }
 
 export type FollowScrollReleaseOptions = {
@@ -275,8 +332,25 @@ export function attachFollowScrollRelease({
   const onPointerUp = () => panPointerUp(state);
   const onWheel = (event: WheelEvent) => {
     panEnd(state);
-    const owners = overflowingOwnersBetween(event.target, scroller);
-    if (owners.length === 0) {
+    // An inner attach already handled this event; reading geometry it just
+    // mutated would double-scroll.
+    if (wheelAlreadyConsumed(event)) return;
+    // A zoom or horizontal-dominant wheel is nobody's scroll input.
+    if (
+      event.ctrlKey ||
+      event.deltaY === 0 ||
+      Math.abs(event.deltaX) > Math.abs(event.deltaY)
+    ) {
+      return;
+    }
+    const plan = wheelChainPlan({
+      deltaY: event.deltaY,
+      pinned: isPinned(),
+      overflowing: consumesVerticalScroll(scroller),
+      ancestors: wheelAncestorsBetween(event.target, scroller, event.deltaY),
+    });
+    if (plan.kind === "native") return;
+    if (plan.kind === "plain") {
       const context = readScrollInputContext(event, scroller, content);
       if (
         wheelReleases({
@@ -290,35 +364,31 @@ export function attachFollowScrollRelease({
       }
       return;
     }
-    // A zoom or horizontal-dominant wheel is nobody's scroll input.
-    if (
-      event.ctrlKey ||
-      event.deltaY === 0 ||
-      Math.abs(event.deltaX) > Math.abs(event.deltaY)
-    ) {
-      return;
-    }
-    const outcome = nestedWheelOutcome({
-      deltaY: event.deltaY,
-      pinned: isPinned(),
-      overflowing: consumesVerticalScroll(scroller),
-      owners,
-    });
-    if (outcome.kind === "nested-owns") return;
-    // The owners' overscroll containment already swallowed the native chain,
-    // so no double scroll can happen: deliver the movement the chain would
-    // have, as this scroller's own gesture.
+    // The chain died among the ancestors: the wheel is this scroller's input.
     markGesture();
-    if (outcome.releaseFollow) releaseFollow();
-    scroller.scrollBy({ top: event.deltaY });
+    if (plan.releaseFollow) releaseFollow();
+    if (plan.compensate) {
+      // Their overscroll containment already swallowed the native chain, so
+      // no double scroll can happen: deliver the movement the chain would
+      // have. A non-contained ancestor instead lets the browser move this
+      // scroller natively; the marked gesture makes that movement read as the
+      // reader's own in upstream's scroll handler.
+      markWheelConsumed(event);
+      scroller.scrollBy({ top: event.deltaY });
+    }
   };
-  // A sticky pan ends on input this scroller may never see (a click in the
-  // composer, a key press elsewhere), so the end conditions listen on the
-  // document: a press outside the scroller or any key ends the pan state.
+  // A pan ends on input this scroller may never see: a drag released outside
+  // it, a click in the composer, a wheel or key press elsewhere. The end
+  // conditions therefore listen on the document — without a document-level
+  // pointerup a drag released past the scroller's edge would leave the pan
+  // state stuck, and every later hover over the scroller would act as a
+  // phantom pan.
   const onDocumentPointerDown = (event: Event) => {
     if (event.target instanceof Node && scroller.contains(event.target)) return;
     panEnd(state);
   };
+  const onDocumentPointerUp = () => panPointerUp(state);
+  const onDocumentWheel = () => panEnd(state);
   const onDocumentKeyDown = () => panEnd(state);
   scroller.addEventListener("pointerdown", onPointerDown, { passive: true });
   scroller.addEventListener("pointermove", onPointerMove, { passive: true });
@@ -327,6 +397,9 @@ export function attachFollowScrollRelease({
   document.addEventListener("pointerdown", onDocumentPointerDown, {
     passive: true,
   });
+  document.addEventListener("pointerup", onDocumentPointerUp, { passive: true });
+  document.addEventListener("pointercancel", onDocumentPointerUp, { passive: true });
+  document.addEventListener("wheel", onDocumentWheel, { passive: true });
   document.addEventListener("keydown", onDocumentKeyDown, { passive: true });
   return () => {
     scroller.removeEventListener("pointerdown", onPointerDown);
@@ -334,6 +407,9 @@ export function attachFollowScrollRelease({
     scroller.removeEventListener("pointerup", onPointerUp);
     scroller.removeEventListener("wheel", onWheel);
     document.removeEventListener("pointerdown", onDocumentPointerDown);
+    document.removeEventListener("pointerup", onDocumentPointerUp);
+    document.removeEventListener("pointercancel", onDocumentPointerUp);
+    document.removeEventListener("wheel", onDocumentWheel);
     document.removeEventListener("keydown", onDocumentKeyDown);
   };
 }

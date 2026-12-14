@@ -128,6 +128,10 @@ test("every main-view read is top-level; search keeps every row; the two open pa
   // its own bounded read, so the fork hooks are the two `selectSession` reads.
   assert.equal((sessionSlice.match(/contentLimit: 64 \* 1024,\s*topLevelOnly: true,/g) ?? []).length, 2, "open and the empty-read retry page top-level rows");
   assert.match(runtimeSource, /readSettledTail[\s\S]*?contentLimit: TRANSCRIPT_CONTENT_LIMIT,\s*topLevelOnly: true,/);
+  // The fork's one-line hook on upstream's speculative preview: its promoted
+  // window offsets must live in the same top-level space the transcript pages.
+  const previewsSource = await readStoreModule("runtime/session-previews.ts");
+  assert.match(previewsSource, /messageLimit: 30, contentLimit, topLevelOnly: true/);
   assert.match(runtimeSource, /readActionWindow[\s\S]*?messageAround: messageId,[\s\S]*?topLevelOnly: true,/);
   assert.match(readingSource, /\.\.\.\(view\.focus \? \{\} : \{ topLevelOnly: true \}\)/, "paging follows the view's space: search stays physical");
   // The search jump itself never narrows: a hit inside a delegation needs its rows.

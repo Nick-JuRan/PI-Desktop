@@ -14,6 +14,8 @@ const permissions = await import("../src/lib/pending-permissions.ts");
 const smartStop = await import("../src/lib/composer-smart-stop.ts");
 const transcriptReading = await import("../src/lib/transcript-reading.ts"); // fork
 const sessionReadBounds = await import("../electron/main/ipc/session-read-bounds.ts"); // fork
+const delegateRowsUnload = await import("../src/fork/delegate-rows/unload.ts"); // fork
+const transcriptUpdates = await import("../src/lib/session-transcript-updates.ts"); // fork
 function load(relative, imports, globals = {}) {
   const source = fs.readFileSync(new URL(relative, import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } });
@@ -35,7 +37,12 @@ function harness(overrides = {}) {
     retractPendingSessionPrompt: async (input) => { calls.push(["retract", input]); return { ok: true, retracted: true, removedCount: 1 }; },
     abort: async () => {}, ...overrides.api,
   };
-  const runtime = { loadFullSessionMessages: async () => previous, cacheSessionTranscript() {}, sessionTranscriptCache: new Map(), submittedComposerDrafts: new Map(), ...overrides.runtime };
+  const tailWindow = { messageStart: 0, hasMoreBefore: false, contentLimited: true };
+  const runtime = {
+    loadFullSessionMessages: async () => ({ messages: previous, window: tailWindow }),
+    readActionWindow: async () => ({ messages: previous, messageStart: 0, hasMoreBefore: false }),
+    readSettledTail: async () => ({ messages: previous, window: tailWindow }),
+    cacheSessionTranscript() {}, sessionTranscriptCache: new Map(), submittedComposerDrafts: new Map(), ...overrides.runtime };
   const { createTranscriptSlice } = load("../src/stores/slices/transcript-slice.ts", {
     i18next: { default: { t: (key) => key } }, "../../lib/api": { api },
     "../../lib/remote-session-safety": safety, "@pi-desktop/shared": {},
@@ -43,6 +50,8 @@ function harness(overrides = {}) {
     "../../lib/session-transcript": transcript, "../../lib/workspace-review": {},
     "../../lib/context-usage": { settleStoppedAssistantMetrics: (message) => message }, "../runtime/transcript-action": {},
     "../../lib/transcript-reading": transcriptReading, // fork
+    "../../fork/delegate-rows/unload": delegateRowsUnload, // fork
+    "../../lib/session-transcript-updates": transcriptUpdates, // fork
   });
   const actions = createTranscriptSlice({ get: () => state, set: (update) => { state = { ...state, ...(typeof update === "function" ? update(state) : update) }; }, runtime, flushPendingSessionConfiguration: async () => {} });
   return { actions, calls, runtime, state: () => state, update: (next) => { state = { ...state, ...next }; } };
@@ -64,7 +73,7 @@ for (const outcome of ["success", "exception", "reply_started"]) {
   test(`smart stop preserves durable state and drafts on ${outcome}`, async () => {
     const messages = previous.slice(0, 4);
     const submitted = { messageCountBeforeSend: 3, draft: { text: "second", fileReferences: [] } };
-    const h = harness({ state: { messages, isRunning: true }, runtime: { loadFullSessionMessages: async () => messages, submittedComposerDrafts: new Map([["s", submitted]]) }, api: outcome === "success" ? {} : { retractPendingSessionPrompt: async () => { if (outcome === "exception") throw new Error("retract failed"); return { retracted: false, reason: outcome }; } } });
+    const h = harness({ state: { messages, isRunning: true }, runtime: { loadFullSessionMessages: async () => ({ messages, window: { messageStart: 0, hasMoreBefore: false, contentLimited: true } }), submittedComposerDrafts: new Map([["s", submitted]]) }, api: outcome === "success" ? {} : { retractPendingSessionPrompt: async () => { if (outcome === "exception") throw new Error("retract failed"); return { retracted: false, reason: outcome }; } } });
     await h.actions.abort();
     if (outcome === "success") {
       assert.deepEqual(h.calls, [["retract", { sessionId: "s", userMessageId: "u2" }]]);
@@ -135,7 +144,7 @@ test("smart stop refuses a different pending user projected during its reload", 
   const submitted = { messageCountBeforeSend: 3, draft: { text: "second", fileReferences: [] } };
   let h;
   h = harness({ state: { messages, isRunning: true }, runtime: {
-    loadFullSessionMessages: async () => { const next = [...messages, row("u3", "user")]; h.update({ messages: next }); return next; },
+    loadFullSessionMessages: async () => { const next = [...messages, row("u3", "user")]; h.update({ messages: next }); return { messages: next, window: { messageStart: 0, hasMoreBefore: false, contentLimited: true } }; },
     submittedComposerDrafts: new Map([["s", submitted]]),
   } });
   await h.actions.abort();
@@ -189,7 +198,11 @@ test("the real store/API/preload/IPC path uploads bounded ids with more than 64 
     "@pi-desktop/shared/fork": shared, // fork
     "./plugin-view-api": load("../src/lib/plugin-view-api.ts", { "@pi-desktop/shared": shared }),
   }, { window: { piDesktop: bridge } });
-  const h = harness({ state: { messages: huge }, runtime: { loadFullSessionMessages: async () => huge }, api });
+  const h = harness({ state: { messages: huge }, runtime: {
+    loadFullSessionMessages: async () => ({ messages: huge, window: { messageStart: 0, hasMoreBefore: false, contentLimited: true } }),
+    readActionWindow: async () => ({ messages: huge, messageStart: 0, hasMoreBefore: false }),
+    readSettledTail: async () => ({ messages: huge, window: { messageStart: 0, hasMoreBefore: false, contentLimited: true } }),
+  }, api });
   await h.actions.deleteMessage("u2");
   assert.equal(wire.length, 1);
   assert.ok(Buffer.byteLength(wire[0]) < 256);
@@ -203,7 +216,7 @@ test("the real store/API/preload/IPC path uploads bounded ids with more than 64 
   // Agent abort is outside the transcript mutation channel under test.
   api.abort = async () => {};
   const stop = harness({ state: { messages: stopMessages, isRunning: true }, api, runtime: {
-    loadFullSessionMessages: async () => stopMessages,
+    loadFullSessionMessages: async () => ({ messages: stopMessages, window: { messageStart: 0, hasMoreBefore: false, contentLimited: true } }),
     submittedComposerDrafts: new Map([["s", submitted]]),
   } });
   await stop.actions.abort();
@@ -219,7 +232,7 @@ test("a completed smart stop updates its own cache and restores its session draf
   const cached = new Map([["s", messages]]);
   let h;
   h = harness({ state: { messages, isRunning: true }, runtime: {
-    loadFullSessionMessages: async () => messages,
+    loadFullSessionMessages: async () => ({ messages, window: { messageStart: 0, hasMoreBefore: false, contentLimited: true } }),
     submittedComposerDrafts: new Map([["s", submitted]]), sessionTranscriptCache: cached,
     cacheSessionTranscript: (id, rows) => cached.set(id, rows),
   }, api: { retractPendingSessionPrompt: async () => {
@@ -247,7 +260,7 @@ for (const firstFails of [false, true]) {
     let loads = 0;
     const calls = [];
     let h;
-    h = harness({ runtime: { loadFullSessionMessages: async () => { loads++; return [...durable]; } }, api: {
+    h = harness({ runtime: { readActionWindow: async () => { loads++; return { messages: [...durable], messageStart: 0, hasMoreBefore: false }; } }, api: {
       deleteSessionMessage: async (input) => {
         calls.push(input);
         if (input.messageId === "u1") {
@@ -283,7 +296,7 @@ test("a queued delete cannot switch to a different active session and releases i
   let durable = [...previous];
   const calls = [];
   let h;
-  h = harness({ runtime: { loadFullSessionMessages: async () => [...durable] }, api: {
+  h = harness({ runtime: { readActionWindow: async () => ({ messages: [...durable], messageStart: 0, hasMoreBefore: false }) }, api: {
     deleteSessionMessage: async (input) => {
       calls.push(input);
       if (input.messageId === "u1") { firstStarted.resolve(); await firstResponse.promise; }
@@ -309,7 +322,7 @@ test("a missing durable delete target preserves its user-turn projection and cac
   const durable = previous.filter((message) => message.id !== "u1");
   const cached = new Map();
   const h = harness({ runtime: {
-    loadFullSessionMessages: async () => durable,
+    readActionWindow: async () => ({ messages: durable, messageStart: 0, hasMoreBefore: false }),
     sessionTranscriptCache: cached,
     cacheSessionTranscript: (id, messages) => cached.set(id, messages),
   }, api: { deleteSessionMessage: async () => ({ ok: true, deleted: false, deletedCount: 0 }) } });
@@ -328,7 +341,7 @@ for (const outcome of ["no-op", "failure"]) {
       const initial = previous.map((message) => message.id === "a2"
         ? { ...message, content: "partial reply", status: "streaming" } : message);
       const h = harness({ state: { messages: initial }, runtime: {
-        loadFullSessionMessages: async () => initial,
+        readActionWindow: async () => ({ messages: initial, messageStart: 0, hasMoreBefore: false }),
         sessionTranscriptCache: cached,
         cacheSessionTranscript: (id, messages) => cached.set(id, messages),
       }, api: { deleteSessionMessage: async () => {
@@ -368,7 +381,7 @@ for (const outcome of ["no-op", "failure"]) {
       const initial = [...previous, provisional];
       const cached = new Map();
       const h = harness({ state: { messages: initial }, runtime: {
-        loadFullSessionMessages: async () => initial,
+        readActionWindow: async () => ({ messages: initial, messageStart: 0, hasMoreBefore: false }),
         sessionTranscriptCache: cached,
         cacheSessionTranscript: (id, messages) => cached.set(id, messages),
       }, api: { deleteSessionMessage: async () => {
@@ -406,7 +419,7 @@ for (const { switchSession, evictCache } of [
     const initial = [...previous, { ...row("provisional", "assistant"), status: "streaming" }];
     const cached = new Map();
     const h = harness({ state: { messages: initial, retainedTranscripts: { s: initial, other: [row("other", "user")] } }, runtime: {
-      loadFullSessionMessages: async () => initial,
+      readActionWindow: async () => ({ messages: initial, messageStart: 0, hasMoreBefore: false }),
       sessionTranscriptCache: cached,
       cacheSessionTranscript: (id, messages) => cached.set(id, messages),
     }, api: { deleteSessionMessage: async () => {

@@ -51,6 +51,8 @@ type AbortMessage = {
   command?: string;
   thinking?: string;
   steering?: boolean;
+  /** Set on a delegate's rows; such user rows are not the session's prompts. */
+  parentToolCallId?: string; // fork
 };
 
 type SubmittedDraft = {
@@ -67,6 +69,7 @@ export function resolveComposerSmartStop<T extends AbortMessage>(
   let lastUserIndex = -1;
   const userSearchFloor = submitted?.messageCountBeforeSend ?? 0;
   for (let index = messages.length - 1; index >= userSearchFloor; index -= 1) {
+    if (messages[index].parentToolCallId) continue; // fork: a delegate's internal user rows
     if (messages[index].role === "user") {
       lastUserIndex = index;
       break;

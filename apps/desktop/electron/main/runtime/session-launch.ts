@@ -229,6 +229,9 @@ export function createSessionLaunchRuntime({
     const skills = [
       ...builtinSkills({
         workspacePath: normalizedProject,
+        // The picker offers what a launch would actually grant: a switched-off
+        // builtin skill must not become a ghost selection that never resolves.
+        disabledIds: await runtimeDisabledBuiltinSkills(),
         pluginPaths: plugins.listLoaded().map((loaded) => loaded.path),
       }).map((skill) => ({
         id: skill.id,

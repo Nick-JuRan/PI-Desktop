@@ -5,6 +5,7 @@ import test from "node:test";
 register(new URL("./helpers/ts-import-hooks.mjs", import.meta.url));
 const {
   MIDDLE_PAN_RELEASE_SLACK_PX,
+  MIDDLE_PAN_DRAG_SLOP_PX,
   createMiddlePanState,
   panPointerDown,
   panPointerMove,
@@ -12,7 +13,9 @@ const {
   panEnd,
   wheelReleases,
   ownerConsumesWheel,
-  nestedWheelOutcome,
+  wheelChainPlan,
+  markWheelConsumed,
+  wheelAlreadyConsumed,
 } = await import("../src/fork/follow-scroll/release.ts");
 
 const down = (state, overrides = {}) =>
@@ -108,43 +111,63 @@ test("a wheel-up releases only a pinned, owned, overflowing scroller", () => {
   assert.equal(wheelReleases({ ...base, overflowing: false }), false);
 });
 
-test("a wheel at a contained dock edge chains to the outer scroller", () => {
-  const topped = { scrollTop: 0, scrollHeight: 800, clientHeight: 400 };
-  const scrolled = { scrollTop: 120, scrollHeight: 800, clientHeight: 400 };
-  const bottomed = { scrollTop: 400, scrollHeight: 800, clientHeight: 400 };
+test("a wheel among scrollable ancestors is native, chained, or plain", () => {
+  const consumer = { canConsume: true, contained: true };
+  const edge = { canConsume: false, contained: true };
+  const edgeLeaky = { canConsume: false, contained: false };
   const outer = { deltaY: -53, pinned: true, overflowing: true };
-  // While the dock can move with the wheel, the input stays the dock's.
-  assert.deepEqual(nestedWheelOutcome({ ...outer, owners: [scrolled] }), {
-    kind: "nested-owns",
+  // While any ancestor can move with the wheel — attributed dock or plain
+  // overflow block — the browser owns the input and this scroller does nothing.
+  assert.deepEqual(wheelChainPlan({ ...outer, ancestors: [consumer] }), { kind: "native" });
+  assert.deepEqual(wheelChainPlan({ ...outer, ancestors: [edge, consumer] }), { kind: "native" });
+  // Every ancestor at its edge and contained: the chain died, this scroller
+  // takes the input, releases on a pinned wheel-up, and compensates the scroll.
+  assert.deepEqual(wheelChainPlan({ ...outer, ancestors: [edge] }), {
+    kind: "chain", compensate: true, releaseFollow: true,
   });
-  assert.deepEqual(
-    nestedWheelOutcome({ ...outer, deltaY: 53, owners: [scrolled] }),
-    { kind: "nested-owns" },
-  );
-  // A topped-out dock cannot consume a wheel-up; its containment killed the
-  // native chain, so the outer scroller takes the input and leaves follow.
-  assert.deepEqual(nestedWheelOutcome({ ...outer, owners: [topped] }), {
-    kind: "chain",
-    releaseFollow: true,
+  assert.deepEqual(wheelChainPlan({ ...outer, pinned: false, ancestors: [edge] }), {
+    kind: "chain", compensate: true, releaseFollow: false,
   });
-  assert.deepEqual(
-    nestedWheelOutcome({ ...outer, pinned: false, owners: [topped] }),
-    { kind: "chain", releaseFollow: false },
-  );
-  assert.deepEqual(
-    nestedWheelOutcome({ ...outer, overflowing: false, owners: [topped] }),
-    { kind: "chain", releaseFollow: false },
-  );
-  // Downward at a bottomed dock chains the movement without touching follow.
-  assert.deepEqual(
-    nestedWheelOutcome({ ...outer, deltaY: 53, owners: [bottomed] }),
-    { kind: "chain", releaseFollow: false },
-  );
-  // Dock-in-dock: any owner that can still move keeps the input nested.
-  assert.deepEqual(
-    nestedWheelOutcome({ ...outer, owners: [topped, scrolled] }),
-    { kind: "nested-owns" },
-  );
+  assert.deepEqual(wheelChainPlan({ ...outer, deltaY: 53, ancestors: [edge] }), {
+    kind: "chain", compensate: true, releaseFollow: false,
+  });
+  // A leaky (non-contained) edge chains natively to this scroller: the island
+  // must not scroll it a second time nor release ahead of the native movement.
+  assert.deepEqual(wheelChainPlan({ ...outer, ancestors: [edge, edgeLeaky] }), {
+    kind: "chain", compensate: false, releaseFollow: false,
+  });
+  // No scrollable ancestors at all: the direct wheel-release path decides.
+  assert.deepEqual(wheelChainPlan({ ...outer, ancestors: [] }), { kind: "plain" });
+});
+
+test("one wheel event is consumed by at most one attach", () => {
+  const event = {};
+  assert.equal(wheelAlreadyConsumed(event), false);
+  markWheelConsumed(event);
+  assert.equal(wheelAlreadyConsumed(event), true);
+});
+
+test("click jitter within the slop still enters a sticky pan", () => {
+  const state = createMiddlePanState();
+  panPointerDown(state, { button: 1, onScrollSurface: true, clientY: 400 });
+  // 2 px of jitter with the button held is a click, not a drag.
+  panPointerMove(state, { buttons: 4, clientY: 402, pinned: true });
+  panPointerUp(state);
+  assert.equal(state.active, true, "the pan survives the release, like Chromium's autoscroll");
+  // Real travel beyond the slop is a drag, and the release ends it.
+  panPointerMove(state, { buttons: 4, clientY: 400 + MIDDLE_PAN_DRAG_SLOP_PX + 2, pinned: true });
+  panPointerUp(state);
+  assert.equal(state.active, false);
+});
+
+test("moves without a pan on this scroller mark nothing", () => {
+  const state = createMiddlePanState();
+  // A nested dock's pan bubbles middle-held moves up here; they are not this
+  // scroller's gesture and must not hold its window open.
+  assert.deepEqual(panPointerMove(state, { buttons: 4, clientY: 100, pinned: true }), {
+    markGesture: false,
+    releaseFollow: false,
+  });
 });
 
 test("wheel consumption reads the owner's geometry with edge slack", () => {
@@ -178,8 +201,8 @@ test("both follow scrollers attach the fork release path", async () => {
     assert.match(source, /attachFollowScrollRelease\(\{/);
     assert.match(
       source,
-      /markGesture: \(\) => \{ lastScrollGestureAtRef\.current = performance\.now\(\); \},/,
+      /markGesture: \(\) => \{ lastScrollGestureAtRef\.current = performance\.now\(\); releaseDisclosureAnchor\(\); \},/,
     );
-    assert.match(source, /releaseFollow,\n\s*\}\), \[releaseFollow\]\);/);
+    assert.match(source, /releaseFollow,\n\s*\}\), \[releaseDisclosureAnchor, releaseFollow\]\);/);
   }
 });
