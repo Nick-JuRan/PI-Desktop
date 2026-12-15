@@ -27,6 +27,7 @@ function loadSlice() {
     "../../lib/project-file-manager-tab": fileManagerDefaults,
     "../../lib/project-plugin-view-carry": projectPluginViewCarry,
     "../../lib/work-panel-resize": workPanelResize,
+    "../../fork/delegate-rows/unload": { delegationChainCallIds: () => [] }, // fork
   };
   const module = { exports: {} };
   new Function("require", "exports", "module", outputText)(
