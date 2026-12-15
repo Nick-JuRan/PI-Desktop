@@ -209,14 +209,14 @@ Verified fixes for the dev-build and hot-path costs that made delegate-heavy ses
 | `crates/host-core/src/sessions/usage.rs` | +7 −4 | integration point | perf: the per-recordUsage operation dedupe is indexed by a HashMap instead of a linear rescan per record (O(M²) per call under the state lock) |
 ## fork release channel (auto-update from the fork's own releases)
 
-The packaged app's electron-updater feed and the manual "open releases" link both point at `Nick-JuRan/PI-Desktop`; upstream's releases stay untouched. Per-push builds run from `.github/workflows/push-release.yml` (fork-only: keep it across sync merges; upstream's `.github/workflows/release.yml` stays unmodified to satisfy `ci-workflow.test.mjs` and requires upstream's Apple Developer Team ID `DUV63RKYTW`).
+The packaged app's electron-updater feed and the manual "open releases" link both point at `Nick-JuRan/PI-Desktop`; upstream's releases stay untouched. Per-push builds run from `.github/workflows/push-release.yml` (fork-only: keep it across sync merges). Upstream-only workflows that require upstream secrets (`release.yml` Apple Developer Team ID `DUV63RKYTW`, `pi-pr-review.yml` / `pi-triage.yml` / `pi.yml` `API_KEY`, `mirror-to-cnb.yml` `CNB_MIRROR_TOKEN`) stay unmodified in Git to preserve zero sync conflict surface and pass upstream workflow contract tests (`ci-workflow.test.mjs`, `pi-pr-review.test.mjs`), and are disabled in GitHub Actions settings on `Nick-JuRan/PI-Desktop`.
 
 | upstream file | +/− vs upstream | kind | introduced by |
 | --- | --- | --- | --- |
 | `apps/desktop/electron/main/updater.ts` | +2 −1 | hook | fix(updater): RELEASES_URL opens the fork's releases page (manual-delivery installs: macOS, Windows ZIP, Linux deb) |
 | `apps/desktop/resources/app-update.yml` | +1 −1 | hook | fix(updater): the static Windows ZIP updater config reads the fork's releases (owner `Nick-JuRan`) |
 | `apps/desktop/test/auto-update.test.mjs` | +2 −2 | hook | fix(updater): the two upstream contract assertions (publish owner, releases URL) follow the fork's channel |
-| `.github/workflows/push-release.yml` | +213 −0 (file absent upstream) | hook | chore(ci): per-push release pipeline — builds Windows NSIS/ZIP/portable and Linux AppImage/deb/rpm/ASAR (x64, arm64) and publishes a stable `MAJOR.MINOR.(1000 + run)` release the in-app updater follows; a `[skip release]` head commit opts out |
+| `.github/workflows/push-release.yml` | +216 −0 (file absent upstream) | hook | chore(ci): per-push release pipeline — builds Windows NSIS/ZIP/portable and Linux AppImage/deb/rpm/ASAR (x64, arm64) and publishes a stable `MAJOR.MINOR.(1000 + run)` release the in-app updater follows; docs-only pushes (`docs/**`, `**/*.md`) and `[skip release]` commits opt out while `workflow_dispatch` always runs |
 
 ## repository housekeeping
 
