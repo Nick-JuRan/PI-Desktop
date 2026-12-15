@@ -466,9 +466,9 @@ export function createTranscriptSlice({
       const calls = [...new Set(callIds.map((id) => id.trim()).filter(Boolean))].sort();
       if (!sessionId || calls.length === 0) return;
       const key = `${sessionId}\u0000${calls.join("\u0000")}`;
-      const active = delegateRowLoads.get(key);
-      if (active) return active;
-      const request = (async () => {
+      if (delegateRowLoads.has(key)) return delegateRowLoads.get(key);
+      let request: Promise<void> | undefined;
+      request = (async () => {
         // The delegate's rows are a bounded window of their own space; the
         // newest page of a very long delegation is enough to open its run.
         const detail = await api.getSession(sessionId, {
@@ -729,7 +729,7 @@ export function createTranscriptSlice({
       if (smartStop.kind === "restore") {
         const settledRead = await runtime.loadFullSessionMessages(sessionId);
         const fullMessages = settledRead?.messages ?? null;
-        if (!fullMessages || get().activeSessionId !== sessionId) {
+        if (!settledRead || !fullMessages || get().activeSessionId !== sessionId) {
           submittedDraft?.resolveAbort?.(false);
           if (runtime.submittedComposerDrafts.get(sessionId) === submittedDraft) {
             runtime.submittedComposerDrafts.delete(sessionId);
