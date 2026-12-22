@@ -33,6 +33,8 @@ import { readSessionCollaboration } from "../services/session-collaboration";
 import { localNativeProjectPaths, searchSessionsAcrossSources } from "../services/session-search";
 import type { IpcRegistrar } from "./types";
 import { getActiveRemoteHostsBoot } from "../bootstrap/remote-hosts.js";
+import type { ExpertServices } from "../experts";
+import { validateSessionBaseModeSwitch, validateSessionCreateExpert } from "../experts/expert-launch";
 
 type RuntimeSession = {
   id?: string;
@@ -117,8 +119,10 @@ export type SessionIpcDependencies = {
   stripWinLongPrefix: (path: string) => string;
   /** Resolves the definition snapshot attached to a mode selection. */
   modeCatalog: Pick<ModeCatalogService, "snapshotFor">;
+  getExpertServices?: () => ExpertServices | null;
   /** Release what other surfaces keep for a deleted session (plugin view pages). */
   onSessionDeleted?: (sessionId: string) => void;
+  onSessionMoved?: (sessionId: string) => void;
 };
 
 export function registerSessionIpc({
@@ -138,7 +142,9 @@ export function registerSessionIpc({
   forgetTranscriptRewriteHistory,
   stripWinLongPrefix,
   modeCatalog,
+  getExpertServices,
   onSessionDeleted,
+  onSessionMoved,
 }: SessionIpcDependencies): void {
   let host: HostProcess | null = null;
   let sidecar: AgentSidecar | null = null;
@@ -151,8 +157,8 @@ export function registerSessionIpc({
   };
 
   /**
-   * The shared gate for transcript-rewrite entrances — replacement, bounded
-   * mutations and revision activation all rewrite the host-side transcript.
+   * The shared gate for transcript-rewrite entrances — replacement and
+   * bounded mutations all rewrite the host-side transcript.
    * Each entrance uses this boundary rather than remembering its own
    * (#1612, #1613): refuse while a turn is running (consistent with fork and
    * move), serialize overlapping operations per session, and drain the
@@ -264,12 +270,10 @@ export function registerSessionIpc({
     }
     const currentHost = host;
     const mode = input.mode ?? "agent";
+    validateSessionCreateExpert({ expert: input.expert, projectPath: typeof input.projectPath === "string" ? input.projectPath : null, mode, registry: getExpertServices?.()?.registry });
     const modeSnapshot = await modeCatalog.snapshotFor(mode);
     const { providers, defaults } = await sessionCapabilityContext();
-    const res = await currentHost.call<{ session?: (RuntimeSession & { id?: string }) | null }>(
-      "session.create",
-      { ...input, mode, modeSnapshot },
-    );
+    const res = await currentHost.call<{ session?: (RuntimeSession & { id?: string }) | null }>("session.create", { ...input, mode, modeSnapshot });
     logger.app("session", "info", "session created", { sessionId: res.session?.id });
     if (!res.session) return res;
     return { ...res, session: enrichSession(res.session, providers, defaults) };
@@ -281,28 +285,18 @@ export function registerSessionIpc({
     ) => {
       const sessionId = String(input.sessionId ?? "").trim();
       if (sessionId.startsWith("native-pi:")) {
-        // Native forks read the canonical JSONL and publish a new child file in
-        // the sidecar; the Rust host and the Desktop queue are never involved.
+        // Native forks read the canonical JSONL and publish a new child file in the sidecar.
         if (!sidecar) throw new Error("sidecar unavailable");
         const title = typeof input.title === "string" ? input.title.trim().replace(/\s+/g, " ").slice(0, 200) : "";
-        const throughMessageId =
-          typeof input.throughMessageId === "string" ? input.throughMessageId.trim() : "";
+        const throughMessageId = typeof input.throughMessageId === "string" ? input.throughMessageId.trim() : "";
         if (throughMessageId.length > 256) {
-          throw Object.assign(new Error("throughMessageId is too long"), {
-            errorCode: ErrorCodes.INVALID_ARGUMENT,
-          });
+          throw Object.assign(new Error("throughMessageId is too long"), { errorCode: ErrorCodes.INVALID_ARGUMENT });
         }
-        const result = await sidecar.call<{ session?: RuntimeSession | null }>(
-          "native.session.fork",
-          {
-            id: sessionId,
-            ...(title ? { title } : {}),
-            ...(throughMessageId ? { throughMessageId } : {}),
-          },
-        );
+        const result = await sidecar.call<{ session?: RuntimeSession | null }>("native.session.fork", {
+          id: sessionId, ...(title ? { title } : {}), ...(throughMessageId ? { throughMessageId } : {}),
+        });
         logger.app("session", "info", "native session forked", {
-          sessionId: (result.session as { id?: string } | null)?.id,
-          data: { sourceSessionId: sessionId },
+          sessionId: (result.session as { id?: string } | null)?.id, data: { sourceSessionId: sessionId },
         });
         return result;
       }
@@ -451,8 +445,7 @@ export function registerSessionIpc({
       const res = await host.call("session.delete", { id });
       await persistenceOutbox.dropSession(id);
       forgetTranscriptRewriteHistory(id);
-      // Drop the session's pi-agent so a later session with the same id (or a
-      // stale runtime) can't answer with this session's context.
+      // Retire the runtime before releasing this session identity.
       if (sidecar) {
         sidecar.clearProjectInstructionRoot(id);
         sidecar.clearVendorAuthBindings(id);
@@ -528,10 +521,9 @@ export function registerSessionIpc({
       }
       if (!result.session) return result;
       const movedProjectPath = result.session.projectPath?.trim() || null;
+      onSessionMoved?.(sessionId);
       sessionProjects.set(sessionId, movedProjectPath);
-      // The live pi-agent caches the project instruction root and vendor auth
-      // bindings. Drop it after a successful move so the next turn is rebuilt
-      // from the moved session's own project instead of the previous one.
+      // Drop cached instruction roots and vendor bindings when the project changes.
       if (sidecar) {
         sidecar.clearProjectInstructionRoot(sessionId);
         sidecar.clearVendorAuthBindings(sessionId);
@@ -614,73 +606,6 @@ export function registerSessionIpc({
       );
     },
   );
-  handle(
-    IPC.invoke.sessionSaveRevision,
-    async (input: {
-      sessionId: string;
-      rootUserId: string;
-      messages: unknown[];
-      makeActive?: boolean;
-    }) => {
-      if (!host) throw new Error("host unavailable");
-      rejectNativeMutation(input?.sessionId, "revision save");
-      return host.call("session.saveRevision", {
-        sessionId: String(input?.sessionId || ""),
-        rootUserId: String(input?.rootUserId || ""),
-        messages: input?.messages ?? [],
-        makeActive: input?.makeActive === true,
-      });
-    },
-  );
-  handle(
-    IPC.invoke.sessionListRevisions,
-    async (input: { sessionId: string; rootUserId: string }) => {
-      if (!host) throw new Error("host unavailable");
-      rejectNativeMutation(input?.sessionId, "revision listing");
-      return host.call("session.listRevisions", {
-        sessionId: String(input?.sessionId || ""),
-        rootUserId: String(input?.rootUserId || ""),
-      });
-    },
-  );
-  handle(
-    IPC.invoke.sessionActivateRevision,
-    async (input: {
-      sessionId: string;
-      rootUserId: string;
-      revisionIndex: number;
-      prefix?: unknown[];
-      requireCanonicalPrefix?: boolean;
-    }) => {
-      if (!host) throw new Error("host unavailable");
-      const sessionId = String(input?.sessionId || "");
-      if (!sessionId) throw new Error("sessionId required");
-      const currentHost = host;
-      const result = await runTranscriptRewrite(
-        sessionId,
-        "revision activation",
-        currentHost,
-        () =>
-          currentHost.call("session.activateRevision", {
-            sessionId,
-            rootUserId: String(input?.rootUserId || ""),
-            revisionIndex: Number(input?.revisionIndex || 0),
-            ...(input?.requireCanonicalPrefix === true
-              ? { requireCanonicalPrefix: true }
-              : { prefix: input?.prefix ?? [] }),
-          }),
-        { strictDrain: input?.requireCanonicalPrefix === true },
-      );
-      // Fork: the rebuilt transcript stays on this side of the IPC. The
-      // renderer re-reads a bounded, display-capped window instead — one
-      // uncapped structured clone of a delegate-heavy session is the OOM this
-      // feature exists to prevent (90-fork/07 §1).
-      if (result && typeof result === "object" && "messages" in result) {
-        return { ...(result as Record<string, unknown>), messages: [] };
-      }
-      return result;
-    },
-  );
   handle(IPC.invoke.sessionGetScratchPath, async (input: { sessionId: string }) => {
     rejectNativeMutation(input?.sessionId, "scratch access");
     if (!host) throw new Error("host unavailable");
@@ -723,13 +648,17 @@ export function registerSessionIpc({
     ) => {
       rejectNativeMutation(id, "configuration");
       if (!host) throw new Error("host unavailable");
-      // Every mode other than the builtin Agent and Plan carries the parsed
-      // definition; the Host persists it as the session's policy snapshot.
-      const modeSnapshot = await modeCatalog.snapshotFor(config.mode);
-      const result = await host.call<{ session?: RuntimeSession | null }>(
-        "session.configure",
-        { id, ...config, ...(modeSnapshot ? { modeSnapshot } : {}) },
-      );
+      const releaseOp = await acquireSessionOperation(id);
+      let result: { session?: RuntimeSession | null };
+      try {
+        await validateSessionBaseModeSwitch({
+          host, registry: getExpertServices?.()?.registry, sessionId: id, nextMode: config.mode, isTurnRunning: activeTurns.has(id),
+        });
+        const modeSnapshot = await modeCatalog.snapshotFor(config.mode);
+        result = await host.call<{ session?: RuntimeSession | null }>("session.configure", { id, ...config, ...(modeSnapshot ? { modeSnapshot } : {}) });
+      } finally {
+        releaseOp();
+      }
       if (!result.session) return result;
       await sidecar?.call("agent.invalidateCacheWarming", { sessionId: id }).catch(() => undefined);
       const { providers, defaults } = await sessionCapabilityContext();

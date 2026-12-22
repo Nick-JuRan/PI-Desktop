@@ -4,6 +4,8 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import {
+  CODEX_CONTEXT_STRATEGY,
+  DEFAULT_CONTEXT_STRATEGY,
   ErrorCodes,
   OAUTH_AUTH_KIND,
   isActiveInProject,
@@ -213,6 +215,13 @@ export function createHeadlessLaunchResolver(options: HeadlessLaunchResolverOpti
     overrides: LaunchOverrides = {},
   ): Promise<ResolvedLaunch> {
     const host = requireHost();
+    const { contextStrategy } = settings;
+    if (contextStrategy !== undefined && contextStrategy !== DEFAULT_CONTEXT_STRATEGY && contextStrategy !== CODEX_CONTEXT_STRATEGY) {
+      throw launchError(
+        "The selected context strategy is unavailable on a headless host; choose a built-in strategy in Conversation settings",
+        ErrorCodes.CONTEXT_COMPACTION_FAILED,
+      );
+    }
     const commandShell = (await resolveEffectiveCommandShell()).effective!;
     const providers = await host.call<{ providers: HostProviderRecord[] }>("providers.list", {
       includeDisabled: false,
@@ -379,6 +388,7 @@ export function createHeadlessLaunchResolver(options: HeadlessLaunchResolverOpti
         thinkingLevel,
         maxSubagentDepth: normalizeSubagentMaxDepth(settings.maxSubagentDepth),
         infiniteProviderRetry: settings.infiniteProviderRetry === true,
+        contextStrategy,
         commandShell,
         scratchDir: join(dataDir, "scratch", sessionId),
         attachmentsDir: join(dataDir, "attachments"),

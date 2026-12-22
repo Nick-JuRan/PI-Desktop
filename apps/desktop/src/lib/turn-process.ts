@@ -47,7 +47,7 @@ export function processContainsMessage(
       if (item.message.id === messageId) return true;
       return (
         item.kind === "tool" &&
-        Boolean(item.delegate && runContainsMessage(item.delegate))
+        Boolean(item.nested?.some(row => row.id === messageId) || (item.delegate && runContainsMessage(item.delegate)))
       );
     });
   });
@@ -150,9 +150,7 @@ function coalesceProcessActivityParts(
  *
  * `fully-folded` keeps the released v0.20.0 layout: contiguous activity parts
  * are coalesced into one rendered group, including Bash/run rows, and progress
- * text remains the only boundary. `flat` returns the original parts so the
- * renderer can suppress activity-group wrappers while keeping every row in
- * order. `command-first` pulls every Bash/run row out as its own segment and
+ * text remains the only boundary. `command-first` pulls every Bash/run row out as its own segment and
  * leaves the remaining activity in chronological process chunks.
  *
  * Every mode renders one top-level disclosure. Segment parts keep their source
@@ -168,11 +166,6 @@ export function segmentTurnProcess(
     first.kind === "activity" ? first.items[0].message.id : first.message.id;
   if (mode === "fully-folded") {
     return [{ kind: "process", key, parts: coalesceProcessActivityParts(parts) }];
-  }
-  if (mode === "flat") {
-    // One outer process; the flat renderer suppresses every activity-group
-    // wrapper, so keep the original part order and message boundaries.
-    return [{ kind: "process", key, parts: [...parts] }];
   }
   const segments: TurnProcessSegment[] = [];
   let pending: AssistantTurnPart[] = [];
@@ -298,7 +291,10 @@ export function liveHistoryTurnId(
     const entry = index === entries.length ? (tailEntry ?? undefined) : entries[index];
     if (!entry) continue;
     if (entry.kind === "assistant-turn") {
-      return turnHasStreamingRows(entry.parts) ? entry.id : undefined;
+      return turnHasStreamingRows(entry.parts) ||
+        Boolean(entry.modelMessages?.some((message) => message.status === "streaming"))
+        ? entry.id
+        : undefined;
     }
     if (entry.kind === "message") {
       const { message } = entry;
