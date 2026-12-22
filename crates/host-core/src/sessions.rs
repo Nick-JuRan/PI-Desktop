@@ -3616,6 +3616,7 @@ pub fn import_session(
     if exists > 0 {
         return Ok(false);
     }
+    let (records, texts) = records_and_texts(messages);
     transcripts::write_transcript(db.data_dir(), &summary.id, &summary.created_at, &records)?;
     let indexed = (|| -> Result<()> {
         let tx = conn.unchecked_transaction()?;

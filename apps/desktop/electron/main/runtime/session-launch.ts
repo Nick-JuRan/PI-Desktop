@@ -6,7 +6,7 @@ import {
   type SubagentPluginToolOption,
   type SubagentToolCatalog,
 } from "@pi-desktop/shared/fork";
-import type { TrustedExtensionLoadReport, TrustedExtensionSpec } from "@pi-desktop/shared";
+import { isActiveInProject, type TrustedExtensionLoadReport, type TrustedExtensionSpec } from "@pi-desktop/shared";
 import type { AgentExtensionBridge } from "../agent-extensions";
 import { runtimeToolDefinitions } from "./tool-binding";
 import { instructionRuntimeId } from "./context-providers";
