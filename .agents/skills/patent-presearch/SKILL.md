@@ -14,6 +14,6 @@ description: "仅单独执行“分类+关键词扩展”阶段（SQLite WAL 版
 
 ## 固定编排（串行）
 
-1. 启动 `patent-classifier`，传入 `case_id` 和 `claim_no`。`TaskWait` 验收：`status` 为 `completed`（`partial` 时保留说明并向用户报告），`elements_classified = elements_total`。若失败，保留回执并终止，不提前调用关键词代理。
-2. 分类完成后启动 `patent-keyworder`，传入 `case_id` 和 `claim_no`。`TaskWait` 验收：`status` 为 `completed`（`partial` 时保留 `unresolved` 说明并向用户报告），`elements_completed = elements_total`。
+1. 启动 `patent-classifier`，传入 `case_id` 和 `claim_no`，随后结束本轮等待后台自动回传回执（不要轮询 `TaskList`）。收到回执后验收：`status` 为 `completed`（`partial` 时保留说明并向用户报告），`elements_classified = elements_total`。若失败，保留回执并终止，不提前调用关键词代理。
+2. 分类完成后启动 `patent-keyworder`，传入 `case_id` 和 `claim_no`，随后结束本轮等待后台自动回传回执。收到回执后验收：`status` 为 `completed`（`partial` 时保留 `unresolved` 说明并向用户报告），`elements_completed = elements_total`。
 3. 向用户简明汇总 `case_id`、`claim_no`、两阶段状态及未完成项（若有）。

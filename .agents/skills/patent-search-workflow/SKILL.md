@@ -19,23 +19,23 @@ description: 主代理用：对一份专利申请执行完整的现有技术检�
 若已有 `case_id`，先调用 `pw_summary({ action: "get_workflow_status", case_id, claim_no })`，跳过已完成（`done: true`）的前置阶段（对于数组 `stages.libraries`，跳过 `library_status === "done" && !preliminary && stop_reason !== "error"` 的库）。
 
 ### 第 1 步　整理申请文件（每份申请一次）
-`Task(patent-splitter)` + `TaskWait`。验收：返回有效 `case_id`、`claim_count >= 1`；`missing` 记下。
+`Task(patent-splitter)` 启动后结束本轮，等待后台自动回传回执（不要轮询 `TaskList`）。验收：返回有效 `case_id`、`claim_count >= 1`；`missing` 记下。
 
-### 第 2 步　理解发明 + 公知一级分流（每个目标权项组一次，串行）
+### 第 2 步　理解发明 + 公知一级分流（每个目标权项组一次，串行；每步启动后结束本轮等待后台自动回传回执，验收通过再启动下一步）
 1. `Task(patent-analyst)`（传入 `case_id`、`claim_no`、`target_claims` 及用户检索范围要求，让其站位本领域技术人员拆解 `algorithm_flow`，将独权核心 + 从权实质发明点一并入库 `elements`，仅把 100% 绝对确定的公知常识放入 `pre_search_ck`）→ 验收：`elements_total >= 1`。
 2. `Task(patent-classifier)` → 验收：`elements_classified = elements_total`（跨要素叶分类号去重已由工具硬校验）。
 3. `Task(patent-keyworder)` → 验收：`elements_completed = elements_total`（最小单元与数量已由工具硬校验）。
 
 ### 第 3 步　特征基准 + 一级公知绑定（每份申请一次）
-`stages.charter.done` 为 `false` 时，或 `pw_analysis(get_analysis)` 返回的 `pre_search_ck` 非空且 `ck_assessments.pre_search` 尚未为当前主独权 `claim_no` 完成绑定时：`Task(patent-claim-charter)`（传入 `case_id` 和主独权 `claim_no`）+ `TaskWait`。验收：`status` 为 `completed` 或 `skipped`（原文逐字匹配、洁净要点与 `pre_search_ck` 绑定 `certain_ck` 已完成）。
+`stages.charter.done` 为 `false` 时，或 `pw_analysis(get_analysis)` 返回的 `pre_search_ck` 非空且 `ck_assessments.pre_search` 尚未为当前主独权 `claim_no` 完成绑定时：`Task(patent-claim-charter)`（传入 `case_id` 和主独权 `claim_no`），随后结束本轮等待后台自动回传回执。验收：`status` 为 `completed` 或 `skipped`（原文逐字匹配、洁净要点与 `pre_search_ck` 绑定 `certain_ck` 已完成）。
 
 ### 第 4a 步　语义基准（每个目标权项组一次，并行之前）
 `stages.baseline.done` 为 `false` 时：
-`Task(agent: "patent-searcher", task: "任务模式：仅建立语义基准。case_id: <case_id>；claim_no: <claim_no>；database: CNTXT。")` + `TaskWait`。
+`Task(agent: "patent-searcher", task: "任务模式：仅建立语义基准。case_id: <case_id>；claim_no: <claim_no>；database: CNTXT。")`，随后结束本轮等待后台自动回传回执。
 验收：返回 `library_status: baseline_ready` 且 `pw_summary(get_workflow_status)` 显示 `stages.baseline.done: true`。未建好不得进入 4b。
 
 ### 第 4b 步　五库并行联合检索（同一条消息全部发出）
-为每个目标库启动一个 `patent-searcher`（传入 `case_id`、`claim_no`、`database`、`max_rounds`（默认 6）），然后 `TaskWait(timeoutSeconds: 900)` 循环等待直到全部回执到达。
+在同一条消息里为每个目标库各启动一个 `patent-searcher`（传入 `case_id`、`claim_no`、`database`、`max_rounds`（默认 6）），发完后直接结束本轮等待后台自动回传（不要轮询 `TaskList`）。各库回执可能错开到达：若收到部分库回执时同批仍有其他 `patent-searcher` 在运行，仅简短记录已到达的回执并直接结束本轮继续等待，不得提前调用 `pw_summary(get_case_summary)` 或进入第 5a/5b 步，直到全部目标库回执齐备后再推进。
 - 不得自己委派 `patent-screener` 或 `patent-reader`；不要用 `TaskStop` 提前打断某个库；拒绝任何子代理要求主代理代做选词或 X/Y 判定的请求。
 - 每篇对比文件全文都会一次性评估 `target_claims` 全部特征；`dependent_substantive` 实质从权特征也会直接参与联合检索与缺口补检。
 - 若阶段二（`requires_search_features` 非空）需针对某库补派 `patent-searcher`，必须传入抬高的 `max_rounds = existing_rounds + 4`（勿固定填 `10`）。
@@ -48,7 +48,7 @@ description: 主代理用：对一份专利申请执行完整的现有技术检�
 
 ### 第 5b 步　检后公知二级再评估闭环（当仍有文献未覆盖缺口时）
 若 `common_knowledge.needs_ck_reassessment === true`：
-1. 启动 `Task(agent: "patent-analyst", task: "任务模式：检后公知再评估。case_id: <case_id>；claim_no: <claim_no>。")` + `TaskWait`（站位本领域技术人员，针对已检出最接近现有技术对每个残余缺口给出实际技术问题 + `ck_refutable` 或 `requires_search` 严格判定）。
+1. 启动 `Task(agent: "patent-analyst", task: "任务模式：检后公知再评估。case_id: <case_id>；claim_no: <claim_no>。")`，随后结束本轮等待后台自动回传回执（站位本领域技术人员，针对已检出最接近现有技术对每个残余缺口给出实际技术问题 + `ck_refutable` 或 `requires_search` 严格判定）。
 2. 验收完成后，再次调用 `pw_summary({ action: "get_case_summary", case_id, claim_no })` 获取最终合并结论（需要补检的特定文献可用 `get_document_evidence` 下钻；若 `common_knowledge.requires_search_features` 非空需回派 `patent-searcher` 执行阶段二补检，按第 4b 步传入 `max_rounds = existing_rounds + 4`）。
 
 ### 报告输出
