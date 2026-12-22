@@ -1,0 +1,479 @@
+import { computeClaimGroupVerdicts, computeEffectiveCover, loadClaimScope } from "./claim-scope.mjs";
+import { plainRow, plainRows } from "./db.mjs";
+import { resolveDocKey } from "./doc-clusters.mjs";
+import { fail } from "./errors.mjs";
+
+function parseJsonArray(text) {
+  try {
+    const val = JSON.parse(text || "[]");
+    return Array.isArray(val) ? val : [];
+  } catch {
+    return [];
+  }
+}
+
+const evalSignature = (row) => `${row.status}|${[...new Set(parseJsonArray(row.paragraphs_json))].sort().join(",")}`;
+const normalizeLookupKey = (value) => String(value ?? "").trim().replace(/[\s,\-/]+/gu, "").toUpperCase();
+const compareStringsAsc = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+function groupByDocKey(rows) {
+  const map = new Map();
+  for (const row of rows) {
+    let list = map.get(row.doc_key);
+    if (!list) map.set(row.doc_key, (list = []));
+    list.push(row);
+  }
+  return map;
+}
+
+function truncateText(text, maxChars = 240) {
+  const str = String(text ?? "");
+  if (str.length <= maxChars) return str;
+  const code = str.charCodeAt(maxChars - 1);
+  return `${str.slice(0, code >= 0xd800 && code <= 0xdbff ? maxChars - 1 : maxChars)}…`;
+}
+
+function formatCompactCell(cell, maxTextLen = 0) {
+  const trim = (val) => (maxTextLen > 0 ? truncateText(val, maxTextLen) : val);
+  return {
+    database: cell.database,
+    status: cell.status,
+    paragraphs: cell.paragraphs,
+    ...(cell.summary ? { summary: trim(cell.summary) } : {}),
+    ...(cell.common_knowledge ? { common_knowledge: trim(cell.common_knowledge) } : {}),
+  };
+}
+
+function compactFeatureCells(featureCells, { includeNotDisclosed = false, maxTextLen = 0 } = {}) {
+  const out = {};
+  for (const [fid, cell] of Object.entries(featureCells)) {
+    const hasDisagreements = Array.isArray(cell.disagreements) && cell.disagreements.length > 0;
+    if (!includeNotDisclosed && cell.status === "not_disclosed" && !hasDisagreements) continue;
+    const entry = formatCompactCell(cell, maxTextLen);
+    if (hasDisagreements) entry.disagreements = cell.disagreements.map((d) => formatCompactCell(d, maxTextLen));
+    out[fid] = entry;
+  }
+  return out;
+}
+
+function buildFeatureCells(doc, docEvals) {
+  const byFeature = new Map();
+  for (const ev of docEvals) {
+    let list = byFeature.get(ev.feature_id);
+    if (!list) byFeature.set(ev.feature_id, (list = []));
+    list.push(ev);
+  }
+  const featureCells = {};
+  const docConflicts = [];
+  for (const [fid, entries] of byFeature.entries()) {
+    // Anchor on evaluated_database so citations and verdict_type stay consistent.
+    const primary = entries.find((e) => e.database === doc.evaluated_database) ?? entries[0];
+    const primarySig = evalSignature(primary);
+    const disagreements = entries
+      .filter((other) => other !== primary && evalSignature(other) !== primarySig)
+      .map((other) => ({
+        database: other.database,
+        status: other.status,
+        paragraphs: parseJsonArray(other.paragraphs_json),
+        summary: other.summary,
+        common_knowledge: other.common_knowledge,
+      }));
+    featureCells[fid] = {
+      database: primary.database,
+      status: primary.status,
+      paragraphs: parseJsonArray(primary.paragraphs_json),
+      summary: primary.summary,
+      common_knowledge: primary.common_knowledge,
+      ...(disagreements.length > 0 ? { disagreements } : {}),
+    };
+    if (disagreements.length > 0) {
+      docConflicts.push({ feature_id: fid, primary_database: primary.database, disagreements });
+    }
+  }
+  return { featureCells, docConflicts };
+}
+
+function selectDocuments({ mergedMatrix, xDocuments, independentXDocKeys, cover, targetFeatures, maxCandidateDocs, maxTextLen = 0 }) {
+  const rowByDocKey = new Map(mergedMatrix.map((row) => [row.doc_key, row]));
+  const mandatoryKeys = [];
+  const mandatorySet = new Set();
+  const addMandatory = (docKey) => {
+    if (!docKey || mandatorySet.has(docKey) || !rowByDocKey.has(docKey)) return;
+    mandatorySet.add(docKey);
+    mandatoryKeys.push(docKey);
+  };
+  for (const xd of xDocuments) addMandatory(xd.doc_key);
+  for (const dk of independentXDocKeys) addMandatory(dk);
+  for (const combo of cover.best_combinations) {
+    for (const dk of combo.doc_keys ?? []) addMandatory(dk);
+  }
+
+  const uncoveredInvSet = new Set((cover.uncovered_inventive_points ?? []).map(String));
+  const rawInv = targetFeatures.filter((f) => f.is_inventive_point === 1);
+  const activeInvSet = new Set((rawInv.length > 0 ? rawInv : targetFeatures).map((f) => String(f.feature_id)));
+  const overlap = (ids, set) => ids.reduce((n, id) => n + (set.has(String(id)) ? 1 : 0), 0);
+
+  const supplementalRows = mergedMatrix
+    .filter((row) => row.verdict_type === "Y" && !mandatorySet.has(row.doc_key))
+    .map((row) => ({
+      row,
+      unc: overlap(row.disclosed_features, uncoveredInvSet),
+      act: overlap(row.disclosed_features, activeInvSet),
+      tot: row.disclosed_features.length,
+    }))
+    .sort((a, b) => b.unc - a.unc || b.act - a.act || b.tot - a.tot || compareStringsAsc(a.row.doc_key, b.row.doc_key))
+    .slice(0, maxCandidateDocs)
+    .map((entry) => entry.row);
+
+  return [...mandatoryKeys.map((dk) => rowByDocKey.get(dk)), ...supplementalRows].map((row) => ({
+    doc_key: row.doc_key,
+    display_pn: row.display_pn,
+    title: maxTextLen > 0 ? truncateText(row.title, maxTextLen) : row.title,
+    verdict_type: row.verdict_type,
+    primary_database: row.primary_database,
+    libraries_hit: row.libraries_hit,
+    disclosed_features: row.disclosed_features,
+    missing_features: row.missing_features,
+    disclosed_evidence: compactFeatureCells(row.features, { includeNotDisclosed: false, maxTextLen }),
+  }));
+}
+
+function handleGetDocumentEvidence(db, caseId, claimNo, args) {
+  if (!Array.isArray(args?.doc_keys) || args.doc_keys.length === 0 || args.doc_keys.length > 20) {
+    fail("INVALID_INPUT", "doc_keys must be a non-empty array of 1 to 20 strings.");
+  }
+  const requestedKeys = args.doc_keys.map((raw) => {
+    const trimmed = typeof raw === "string" ? raw.trim() : "";
+    if (!trimmed) fail("INVALID_INPUT", "Each entry in doc_keys must be a non-empty string.");
+    return trimmed;
+  });
+  const includeNotDisclosed = args?.include_not_disclosed === true;
+
+  const docs = plainRows(
+    db.prepare("SELECT * FROM patent_documents WHERE case_id = ? AND claim_no = ? AND status = 'evaluated' ORDER BY doc_key ASC").all(caseId, claimNo),
+  );
+  const aliases = plainRows(
+    db.prepare(`
+      SELECT alias_type, alias_value, doc_key FROM patent_doc_aliases
+      WHERE case_id = ? AND claim_no = ?
+      ORDER BY CASE alias_type WHEN 'pn' THEN 0 WHEN 'pn_stem' THEN 1 ELSE 2 END ASC, doc_key ASC
+    `).all(caseId, claimNo),
+  );
+
+  const byExactDocKey = new Map();
+  const byExactPn = new Map();
+  const byNormDocKey = new Map();
+  const byNormPn = new Map();
+  const byExactAlias = new Map();
+  const byNormAlias = new Map();
+  const setOnce = (map, key, val) => { if (key && !map.has(key)) map.set(key, val); };
+
+  for (const doc of docs) {
+    byExactDocKey.set(doc.doc_key, doc);
+    setOnce(byExactPn, doc.primary_pn, doc);
+    setOnce(byNormDocKey, normalizeLookupKey(doc.doc_key), doc);
+    setOnce(byNormPn, normalizeLookupKey(doc.primary_pn), doc);
+  }
+  for (const alias of aliases) {
+    const doc = byExactDocKey.get(alias.doc_key);
+    if (!doc) continue;
+    setOnce(byExactAlias, alias.alias_value, doc);
+    setOnce(byNormAlias, normalizeLookupKey(alias.alias_value), doc);
+  }
+
+  const matchedDocs = [];
+  const seenDocKeys = new Set();
+  const notFound = [];
+  for (const req of requestedKeys) {
+    const redirected = resolveDocKey(db, caseId, claimNo, req);
+    const normReq = normalizeLookupKey(req);
+    const doc = byExactDocKey.get(redirected) ?? byExactDocKey.get(req) ?? byExactPn.get(req)
+      ?? byNormDocKey.get(normReq) ?? byNormPn.get(normReq) ?? byExactAlias.get(req) ?? byNormAlias.get(normReq) ?? null;
+    if (!doc) notFound.push(req);
+    else if (!seenDocKeys.has(doc.doc_key)) {
+      seenDocKeys.add(doc.doc_key);
+      matchedDocs.push(doc);
+    }
+  }
+
+  let hitsByDoc = new Map();
+  let evalsByDoc = new Map();
+  if (matchedDocs.length > 0) {
+    const placeholders = matchedDocs.map(() => "?").join(", ");
+    const keys = matchedDocs.map((d) => d.doc_key);
+    hitsByDoc = groupByDocKey(plainRows(
+      db.prepare(`SELECT doc_key, database, round FROM document_library_hits WHERE case_id = ? AND claim_no = ? AND doc_key IN (${placeholders}) ORDER BY database ASC, round ASC`).all(caseId, claimNo, ...keys),
+    ));
+    evalsByDoc = groupByDocKey(plainRows(
+      db.prepare(`SELECT * FROM feature_evaluations WHERE case_id = ? AND claim_no = ? AND doc_key IN (${placeholders}) ORDER BY doc_key ASC, database ASC, feature_id ASC`).all(caseId, claimNo, ...keys),
+    ));
+  }
+
+  const documents = matchedDocs.map((doc) => {
+    const libLabels = [...new Set((hitsByDoc.get(doc.doc_key) ?? []).map((h) => `${h.database} R${h.round}`))];
+    const { featureCells } = buildFeatureCells(doc, evalsByDoc.get(doc.doc_key) ?? []);
+    return {
+      doc_key: doc.doc_key,
+      display_pn: doc.primary_pn,
+      raw_pn_id: doc.raw_pn_id,
+      title: doc.title,
+      verdict_type: doc.verdict_type,
+      primary_database: doc.evaluated_database,
+      libraries_hit: libLabels,
+      disclosed_features: parseJsonArray(doc.disclosed_features_json),
+      missing_features: parseJsonArray(doc.missing_features_json),
+      features: compactFeatureCells(featureCells, { includeNotDisclosed }),
+    };
+  });
+
+  return { ok: true, case_id: caseId, claim_no: claimNo, documents, not_found: notFound };
+}
+
+export function handleSummary(db, args) {
+  const action = args?.action;
+  const caseId = String(args?.case_id ?? "").trim();
+  const claimNo = Number(args?.claim_no ?? 1);
+  if (!caseId) fail("INVALID_INPUT", "case_id is required.");
+  if (!Number.isSafeInteger(claimNo) || claimNo < 1) fail("INVALID_INPUT", "claim_no must be a positive integer.");
+
+  const caseRow = plainRow(db.prepare("SELECT * FROM cases WHERE case_id = ?").get(caseId));
+  if (!caseRow) fail("CASE_NOT_FOUND", `Case '${caseId}' not found.`);
+
+  if (action === "get_workflow_status") {
+    const claimCount = plainRow(db.prepare("SELECT COUNT(*) AS cnt FROM case_claims WHERE case_id = ?").get(caseId)).cnt;
+    const analysis = plainRow(db.prepare("SELECT status, technical_field FROM claim_analyses WHERE case_id = ? AND claim_no = ?").get(caseId, claimNo));
+    const elements = plainRows(db.prepare("SELECT classified_at, keywords_at FROM search_elements WHERE case_id = ? AND claim_no = ?").all(caseId, claimNo));
+    const scope = loadClaimScope(db, caseId, claimNo);
+    const baseline = plainRow(db.prepare("SELECT element_id FROM semantic_baselines WHERE case_id = ? AND claim_no = ?").get(caseId, claimNo));
+    const libs = plainRows(db.prepare("SELECT database, library_status, stop_reason, preliminary FROM library_runs WHERE case_id = ? AND claim_no = ? ORDER BY database ASC").all(caseId, claimNo));
+    const docsForStatus = plainRows(db.prepare("SELECT doc_key, primary_pn, status, verdict_type, evaluated_database, disclosed_features_json FROM patent_documents WHERE case_id = ? AND claim_no = ? AND status = 'evaluated'").all(caseId, claimNo));
+    const evalsByDocForStatus = groupByDocKey(plainRows(db.prepare("SELECT doc_key, database, feature_id, status FROM feature_evaluations WHERE case_id = ? AND claim_no = ?").all(caseId, claimNo)));
+    const statusGroupVerdicts = computeClaimGroupVerdicts({ scope, docs: docsForStatus, evalsByDoc: evalsByDocForStatus });
+    return {
+      ok: true,
+      case_id: caseId,
+      claim_no: claimNo,
+      target_claims: scope.target_claims,
+      title: caseRow.title,
+      cutoff_date: caseRow.cutoff_date,
+      stages: {
+        application: { done: claimCount > 0, claim_count: claimCount, status: caseRow.status },
+        analysis: { done: Boolean(analysis), status: analysis?.status ?? "pending", elements_total: elements.length },
+        classifications: {
+          done: elements.length > 0 && elements.every((e) => e.classified_at !== null),
+          classified: elements.filter((e) => e.classified_at !== null).length,
+          total: elements.length,
+        },
+        keywords: {
+          done: elements.length > 0 && elements.every((e) => e.keywords_at !== null),
+          completed: elements.filter((e) => e.keywords_at !== null).length,
+          total: elements.length,
+        },
+        charter: {
+          done: scope.all_features.some((f) => Number(f.claim_no) === claimNo),
+          features_total: scope.evaluation_features.length,
+        },
+        baseline: { done: Boolean(baseline), element_id: baseline?.element_id ?? null },
+        libraries: libs.map((l) => ({
+          database: l.database,
+          library_status: l.library_status,
+          stop_reason: l.stop_reason,
+          preliminary: l.preliminary === 1,
+        })),
+        ck_reassessment: {
+          needed: statusGroupVerdicts.needs_ck_reassessment,
+          unassessed_gaps: statusGroupVerdicts.unassessed_gaps.length,
+          requires_search_features: statusGroupVerdicts.requires_search_features,
+          assessed_count: scope.post_search_ck_list.length,
+        },
+      },
+    };
+  }
+
+  if (action === "get_document_evidence") return handleGetDocumentEvidence(db, caseId, claimNo, args);
+
+  if (action === "get_case_summary") {
+    const detail = args?.detail === "full" ? "full" : "compact";
+    const maxCandidateDocs = Number.isSafeInteger(args?.max_candidate_docs) && args.max_candidate_docs >= 0 ? Math.min(args.max_candidate_docs, 30) : 5;
+    const maxAttentionItems = Number.isSafeInteger(args?.max_attention_items) && args.max_attention_items >= 1 ? Math.min(args.max_attention_items, 100) : 20;
+
+    const scope = loadClaimScope(db, caseId, claimNo);
+    const analysisRow = plainRow(db.prepare("SELECT algorithm_flow FROM claim_analyses WHERE case_id = ? AND claim_no = ?").get(caseId, claimNo));
+    const targetFeatures = scope.active_target_features;
+    const docs = plainRows(db.prepare("SELECT * FROM patent_documents WHERE case_id = ? AND claim_no = ? ORDER BY doc_key ASC").all(caseId, claimNo));
+    const hits = plainRows(db.prepare("SELECT * FROM document_library_hits WHERE case_id = ? AND claim_no = ? ORDER BY database ASC, round ASC").all(caseId, claimNo));
+    const evals = plainRows(db.prepare("SELECT * FROM feature_evaluations WHERE case_id = ? AND claim_no = ? ORDER BY doc_key ASC, database ASC, feature_id ASC").all(caseId, claimNo));
+    const libRuns = plainRows(db.prepare("SELECT * FROM library_runs WHERE case_id = ? AND claim_no = ? ORDER BY database ASC").all(caseId, claimNo));
+    const rounds = plainRows(db.prepare("SELECT database, round, session_id, total_hits FROM search_rounds WHERE case_id = ? AND claim_no = ? ORDER BY database ASC, round ASC").all(caseId, claimNo));
+
+    const hitsByDoc = groupByDocKey(hits);
+    const evalsByDoc = groupByDocKey(evals);
+    const mergedMatrix = [];
+    const conflicts = [];
+    const xDocuments = [];
+    const yDocuments = [];
+    const unavailableDocs = [];
+    const verdictCounts = { X: 0, Y: 0, A: 0 };
+
+    for (const doc of docs) {
+      const libLabels = [...new Set((hitsByDoc.get(doc.doc_key) ?? []).map((h) => `${h.database} R${h.round}`))];
+      if (doc.status === "unavailable") {
+        unavailableDocs.push({ doc_key: doc.doc_key, display_pn: doc.primary_pn, title: doc.title, sim_val: doc.sim_val, reason: doc.unavailable_reason, libraries: libLabels });
+        continue;
+      }
+      if (doc.status !== "evaluated") continue;
+
+      const { featureCells, docConflicts } = buildFeatureCells(doc, evalsByDoc.get(doc.doc_key) ?? []);
+      if (docConflicts.length > 0) conflicts.push({ doc_key: doc.doc_key, display_pn: doc.primary_pn, features: docConflicts });
+      if (doc.verdict_type === "X" || doc.verdict_type === "Y" || doc.verdict_type === "A") verdictCounts[doc.verdict_type] += 1;
+
+      const row = {
+        doc_key: doc.doc_key,
+        display_pn: doc.primary_pn,
+        raw_pn_id: doc.raw_pn_id,
+        title: doc.title,
+        verdict_type: doc.verdict_type,
+        primary_database: doc.evaluated_database,
+        libraries_hit: libLabels,
+        disclosed_features: parseJsonArray(doc.disclosed_features_json),
+        missing_features: parseJsonArray(doc.missing_features_json),
+        features: featureCells,
+      };
+      mergedMatrix.push(row);
+
+      if (doc.verdict_type === "X") {
+        xDocuments.push({
+          doc_key: doc.doc_key,
+          display_pn: doc.primary_pn,
+          primary_database: doc.evaluated_database,
+          libraries_hit: libLabels,
+          disclosed_features: row.disclosed_features,
+          citations: Object.fromEntries(row.disclosed_features.map((fid) => [fid, featureCells[fid]?.paragraphs ?? []])),
+        });
+      } else if (doc.verdict_type === "Y") {
+        yDocuments.push({
+          doc_key: doc.doc_key,
+          display_pn: doc.primary_pn,
+          primary_database: doc.evaluated_database,
+          libraries_hit: libLabels,
+          disclosed_feature_ids: row.disclosed_features,
+          missing_feature_ids: row.missing_features,
+        });
+      }
+    }
+
+    const cover = computeEffectiveCover(targetFeatures, xDocuments, yDocuments);
+    const groupVerdicts = computeClaimGroupVerdicts({ scope, docs, evalsByDoc });
+    const isCompact = detail === "compact";
+    const compactTextCap = isCompact ? 240 : 0;
+    const selectedDocuments = selectDocuments({
+      mergedMatrix,
+      xDocuments,
+      independentXDocKeys: groupVerdicts.independent_x_doc_keys,
+      cover,
+      targetFeatures,
+      maxCandidateDocs,
+      maxTextLen: compactTextCap,
+    });
+
+    const libStatsMap = new Map();
+    for (const h of hits) {
+      let st = libStatsMap.get(h.database);
+      if (!st) libStatsMap.set(h.database, (st = { full_text_read: 0, reused_evaluated: 0, reused_irrelevant: 0, reused_unavailable: 0, skipped_locked: 0 }));
+      if (h.action === "evaluated" || h.action === "irrelevant") st.full_text_read += 1;
+      else if (h.action === "reused_evaluated" || h.action === "reused_irrelevant" || h.action === "reused_unavailable" || h.action === "skipped_locked") st[h.action] += 1;
+    }
+
+    const libraries = libRuns.map((l) => {
+      const libRounds = rounds.filter((r) => r.database === l.database);
+      return {
+        database: l.database,
+        library_status: l.library_status,
+        stop_reason: l.stop_reason,
+        preliminary: l.preliminary === 1,
+        notes: isCompact ? truncateText(l.notes, 240) : l.notes,
+        rounds: libRounds.length,
+        sessions: libRounds.map((r) => r.session_id),
+        stats: libStatsMap.get(l.database) ?? { full_text_read: 0, reused_evaluated: 0, reused_irrelevant: 0, reused_unavailable: 0, skipped_locked: 0 },
+      };
+    });
+
+    const verdictByDocKey = new Map(mergedMatrix.map((row) => [row.doc_key, row.verdict_type]));
+    const conflictRank = (dk) => {
+      const v = verdictByDocKey.get(dk);
+      return v === "X" ? 0 : v === "Y" ? 1 : v === "A" ? 2 : 3;
+    };
+    const outConflicts = isCompact
+      ? [...conflicts]
+        .sort((a, b) => conflictRank(a.doc_key) - conflictRank(b.doc_key))
+        .slice(0, maxAttentionItems)
+        .map((c) => ({
+          doc_key: c.doc_key,
+          display_pn: c.display_pn,
+          features: c.features.map((f) => ({
+            feature_id: f.feature_id,
+            primary_database: f.primary_database,
+            disagreements: f.disagreements.map((d) => formatCompactCell(d, 240)),
+          })),
+        }))
+      : conflicts;
+    const outUnavailable = isCompact ? unavailableDocs.slice(0, maxAttentionItems) : unavailableDocs;
+    const totalReused = hits.filter((h) => h.action === "reused_evaluated" || h.action === "reused_irrelevant" || h.action === "reused_unavailable").length;
+    const totalFullTextRead = hits.filter((h) => h.action === "evaluated" || h.action === "irrelevant").length;
+
+    return {
+      ok: true,
+      case_id: caseId,
+      claim_no: claimNo,
+      target_claims: scope.target_claims,
+      summary_detail: detail,
+      algorithm_flow: analysisRow?.algorithm_flow || "",
+      title: caseRow.title,
+      cutoff_date: caseRow.cutoff_date,
+      libraries,
+      x_documents: xDocuments,
+      independent_x_documents: groupVerdicts.independent_x_documents,
+      y_combinations: cover.best_combinations,
+      complete_inventive_cover: cover.complete_inventive_cover,
+      uncovered_inventive_points: cover.uncovered_inventive_points,
+      independent_gaps: groupVerdicts.independent_gaps,
+      dependent_gaps: groupVerdicts.dependent_gaps,
+      uncovered_all_features: cover.uncovered_all_features,
+      common_knowledge: {
+        pre_search_certain_ck: scope.pre_search_ck_list,
+        post_search_reassessments: scope.post_search_ck_list,
+        needs_ck_reassessment: groupVerdicts.needs_ck_reassessment,
+        unassessed_gaps: groupVerdicts.unassessed_gaps,
+        requires_search_features: groupVerdicts.requires_search_features,
+      },
+      effective_verdict: {
+        all_target_claims_refuted: groupVerdicts.all_target_claims_refuted,
+        remaining_unclosed_features: groupVerdicts.remaining_unclosed_features,
+        per_claim_verdicts: groupVerdicts.per_claim_verdicts,
+      },
+      manual_attention: {
+        unavailable_documents: outUnavailable,
+        unavailable_documents_total: unavailableDocs.length,
+        max_rounds_libraries: libraries.filter((l) => l.stop_reason === "max_rounds").map((l) => l.database),
+        preliminary_libraries: libraries.filter((l) => l.preliminary).map((l) => l.database),
+        conflicts: outConflicts,
+        conflicts_total: conflicts.length,
+      },
+      dedup_stats: {
+        unique_documents: docs.length,
+        evaluated_documents: mergedMatrix.length,
+        verdict_counts: verdictCounts,
+        irrelevant_documents: docs.filter((d) => d.status === "irrelevant").length,
+        unavailable_documents: unavailableDocs.length,
+        reading_documents: docs.filter((d) => d.status === "reading").length,
+        total_full_text_reads: totalFullTextRead,
+        duplicate_reads_prevented: totalReused,
+      },
+      selected_documents: selectedDocuments,
+      omitted_matrix_documents: isCompact ? Math.max(0, mergedMatrix.length - selectedDocuments.length) : 0,
+      ...(isCompact ? {} : { merged_matrix: mergedMatrix }),
+    };
+  }
+
+  fail("INVALID_INPUT", `Unsupported pw_summary action: '${action}'.`);
+}

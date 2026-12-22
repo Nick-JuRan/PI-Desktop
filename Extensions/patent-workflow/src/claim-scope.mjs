@@ -1,0 +1,458 @@
+/**
+ * Claim-group scope resolution, two-stage PHOSITA common-knowledge (CK)
+ * assessment persistence, and per-claim effective verdict calculation.
+ *
+ * Keeps backward compatibility with single-claim workflows: when
+ * `claim_analyses.target_claims_json` is empty, the scope collapses to
+ * `[primaryClaimNo]`.
+ */
+import { plainRow, plainRows, withImmediateTransaction } from "./db.mjs";
+import { fail } from "./errors.mjs";
+import { resolveTargetClaimFeatures, solveOptimalYCombinations } from "./set-cover.mjs";
+
+const CK_STAGES = new Set(["pre_search", "post_search"]);
+const POST_SEARCH_VERDICTS = new Set(["ck_refutable", "requires_search"]);
+
+function parseJsonArray(text) {
+  try {
+    const val = JSON.parse(text || "[]");
+    return Array.isArray(val) ? val : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Normalize a target-claims array, always including `primaryClaimNo`. */
+export function normalizeTargetClaims(rawClaims, primaryClaimNo) {
+  const set = new Set([Number(primaryClaimNo)]);
+  if (Array.isArray(rawClaims)) {
+    for (const raw of rawClaims) {
+      const n = Number(raw);
+      if (Number.isSafeInteger(n) && n >= 1) set.add(n);
+    }
+  }
+  return [...set].sort((a, b) => a - b);
+}
+
+/** Read target claims stored on `claim_analyses` for `(caseId, primaryClaimNo)`. */
+export function resolveScopeTargetClaims(db, caseId, primaryClaimNo) {
+  const row = plainRow(
+    db.prepare("SELECT target_claims_json FROM claim_analyses WHERE case_id = ? AND claim_no = ?")
+      .get(caseId, primaryClaimNo),
+  );
+  if (!row) return [Number(primaryClaimNo)];
+  return normalizeTargetClaims(parseJsonArray(row.target_claims_json), primaryClaimNo);
+}
+
+/**
+ * Resolve the ordered deduplicated union of features across `targetClaims`.
+ * Preserves the primary claim's `x.0` preamble while skipping dependent claims'
+ * reference-only `k.0` rows (matching `resolveTargetClaimFeatures` semantics).
+ */
+export function resolveScopeFeatures(allFeatures, primaryClaimNo, targetClaims) {
+  const primaryFeats = resolveTargetClaimFeatures(allFeatures, primaryClaimNo);
+  const primaryFeatureIds = new Set(primaryFeats.map((f) => String(f.feature_id)));
+  const perClaimFeatures = new Map();
+  const seenIds = new Set();
+  const union = [];
+
+  for (const feat of primaryFeats) {
+    const fid = String(feat.feature_id);
+    if (seenIds.has(fid)) continue;
+    seenIds.add(fid);
+    union.push(feat);
+  }
+  perClaimFeatures.set(Number(primaryClaimNo), primaryFeats);
+
+  for (const c of targetClaims) {
+    const cNo = Number(c);
+    const feats = resolveTargetClaimFeatures(allFeatures, cNo);
+    perClaimFeatures.set(cNo, feats);
+    if (cNo === Number(primaryClaimNo)) continue;
+    for (const feat of feats) {
+      const fid = String(feat.feature_id);
+      const isDependentPreamble = feat.parent_claim_no !== null && feat.parent_claim_no !== undefined;
+      if (fid.endsWith(".0") && isDependentPreamble && !primaryFeatureIds.has(fid)) continue;
+      if (seenIds.has(fid)) continue;
+      seenIds.add(fid);
+      union.push(feat);
+    }
+  }
+
+  const dependentFeatureIds = new Set(
+    union.map((f) => String(f.feature_id)).filter((fid) => !primaryFeatureIds.has(fid)),
+  );
+  return {
+    primaryFeatureIds,
+    dependentFeatureIds,
+    perClaimFeatures,
+    union,
+  };
+}
+
+/** Load Stage-1 and Stage-2 CK assessments keyed by `feature_id`. */
+export function loadFeatureCkAssessments(db, caseId, claimNo) {
+  const rows = plainRows(
+    db.prepare(`
+      SELECT feature_id, stage, verdict, technical_problem, rationale, supporting_docs_json, updated_at
+      FROM feature_ck_assessments
+      WHERE case_id = ? AND claim_no = ?
+      ORDER BY stage ASC, feature_id ASC
+    `).all(caseId, claimNo),
+  );
+  const preSearchCkMap = new Map();
+  const postSearchCkMap = new Map();
+  const preSearchCkList = [];
+  const postSearchCkList = [];
+
+  for (const r of rows) {
+    const item = {
+      feature_id: String(r.feature_id),
+      stage: String(r.stage),
+      verdict: String(r.verdict),
+      technical_problem: r.technical_problem || "",
+      rationale: r.rationale || "",
+      supporting_docs: parseJsonArray(r.supporting_docs_json),
+      updated_at: Number(r.updated_at ?? 0),
+    };
+    if (r.stage === "pre_search" && r.verdict === "certain_ck") {
+      preSearchCkMap.set(item.feature_id, item);
+      preSearchCkList.push(item);
+    } else if (r.stage === "post_search") {
+      postSearchCkMap.set(item.feature_id, item);
+      postSearchCkList.push(item);
+    }
+  }
+  return { preSearchCkMap, postSearchCkMap, preSearchCkList, postSearchCkList };
+}
+
+/** Load full claim-group scope, CK masks, and annotated evaluation/active targets. */
+export function loadClaimScope(db, caseId, primaryClaimNo) {
+  const allFeatures = plainRows(
+    db.prepare("SELECT * FROM claim_features WHERE case_id = ? ORDER BY claim_no ASC, feature_order ASC").all(caseId),
+  );
+  const targetClaims = resolveScopeTargetClaims(db, caseId, primaryClaimNo);
+  const { primaryFeatureIds, dependentFeatureIds, perClaimFeatures, union } = resolveScopeFeatures(
+    allFeatures,
+    primaryClaimNo,
+    targetClaims,
+  );
+  const { preSearchCkMap, postSearchCkMap, preSearchCkList, postSearchCkList } = loadFeatureCkAssessments(
+    db,
+    caseId,
+    primaryClaimNo,
+  );
+  const preSearchCkIds = new Set(preSearchCkMap.keys());
+
+  const evaluationFeatures = union.map((f) => {
+    const fid = String(f.feature_id);
+    const isPreCk = preSearchCkIds.has(fid);
+    return {
+      ...f,
+      is_primary_claim: primaryFeatureIds.has(fid),
+      ck_stage: isPreCk ? "certain_ck" : null,
+      is_active_search_target: !isPreCk,
+    };
+  });
+  const activeTargetFeatures = evaluationFeatures.filter((f) => f.is_active_search_target);
+
+  return {
+    primary_claim_no: Number(primaryClaimNo),
+    target_claims: targetClaims,
+    all_features: allFeatures,
+    primary_feature_ids: primaryFeatureIds,
+    dependent_feature_ids: dependentFeatureIds,
+    per_claim_features: perClaimFeatures,
+    evaluation_features: evaluationFeatures,
+    active_target_features: activeTargetFeatures,
+    pre_search_ck_ids: preSearchCkIds,
+    pre_search_ck_map: preSearchCkMap,
+    post_search_ck_map: postSearchCkMap,
+    pre_search_ck_list: preSearchCkList,
+    post_search_ck_list: postSearchCkList,
+  };
+}
+
+/** Validate and persist Stage-1 (`pre_search`) or Stage-2 (`post_search`) PHOSITA CK assessments. */
+export function handleSaveFeatureCkAssessments(db, { caseId, claimNo, stage, assessments, replace = false }) {
+  const cleanStage = String(stage ?? "").trim();
+  if (!CK_STAGES.has(cleanStage)) {
+    fail("INVALID_INPUT", `stage must be 'pre_search' or 'post_search', got '${stage}'.`);
+  }
+  if (!Array.isArray(assessments) || (assessments.length === 0 && !replace)) {
+    fail("INVALID_INPUT", "assessments must be a non-empty array.");
+  }
+
+  return withImmediateTransaction(db, () => {
+    const scope = loadClaimScope(db, caseId, claimNo);
+    if (scope.all_features.length === 0) {
+      fail("CHARTER_NOT_FOUND", `No feature charter found for case '${caseId}'. Run patent-claim-charter first.`);
+    }
+    if (!scope.all_features.some((f) => Number(f.claim_no) === Number(claimNo))) {
+      fail("INVALID_INPUT", `claim_no ${claimNo} does not exist in feature charter for case '${caseId}'.`);
+    }
+    const scopeFeatureIds = new Set(scope.evaluation_features.map((f) => String(f.feature_id)));
+
+    if (cleanStage === "pre_search") {
+      const evalCount = Number(plainRow(
+        db.prepare("SELECT COUNT(*) AS cnt FROM feature_evaluations WHERE case_id = ? AND claim_no = ?").get(caseId, claimNo),
+      ).cnt);
+      if (evalCount > 0) {
+        fail("CASE_LOCKED", `Case '${caseId}' claim ${claimNo} already has feature evaluations; pre_search CK assessments cannot be changed.`);
+      }
+    }
+
+    const seen = new Set();
+    const normalized = [];
+    for (const entry of assessments) {
+      const fid = String(entry?.feature_id ?? "").trim();
+      if (!fid || !scopeFeatureIds.has(fid)) {
+        fail("INVALID_INPUT", `feature_id '${fid}' is not in target_claims scope for case '${caseId}' claim ${claimNo}.`);
+      }
+      if (seen.has(fid)) {
+        fail("INVALID_INPUT", `Duplicate feature_id '${fid}' in assessments.`);
+      }
+      seen.add(fid);
+
+      const verdict = String(entry?.verdict ?? "").trim();
+      const rationale = String(entry?.rationale ?? "").trim();
+      const technicalProblem = String(entry?.technical_problem ?? "").trim();
+      const supportingDocs = Array.isArray(entry?.supporting_docs)
+        ? [...new Set(entry.supporting_docs.map((d) => String(d ?? "").trim()).filter(Boolean))]
+        : [];
+
+      if (!rationale) {
+        fail("INVALID_INPUT", `Assessment for feature '${fid}' requires a non-empty rationale.`);
+      }
+      if (cleanStage === "pre_search") {
+        if (verdict !== "certain_ck") {
+          fail("INVALID_INPUT", `pre_search assessment for '${fid}' must have verdict='certain_ck', got '${verdict}'.`);
+        }
+      } else {
+        if (!POST_SEARCH_VERDICTS.has(verdict)) {
+          fail("INVALID_INPUT", `post_search assessment for '${fid}' must have verdict 'ck_refutable' or 'requires_search', got '${verdict}'.`);
+        }
+        if (!technicalProblem) {
+          fail("INVALID_INPUT", `post_search assessment for '${fid}' requires a non-empty technical_problem.`);
+        }
+      }
+      normalized.push({ feature_id: fid, verdict, technical_problem: technicalProblem, rationale, supporting_docs: supportingDocs });
+    }
+
+    if (cleanStage === "pre_search") {
+      const nextPreCk = replace ? new Set() : new Set(scope.pre_search_ck_ids);
+      for (const row of normalized) nextPreCk.add(row.feature_id);
+      const remainingActive = scope.evaluation_features.filter((f) => !nextPreCk.has(String(f.feature_id))).length;
+      const remainingPrimary = [...scope.primary_feature_ids].filter((fid) => !nextPreCk.has(fid)).length;
+      if (remainingActive === 0 || (scope.primary_feature_ids.size > 0 && remainingPrimary === 0)) {
+        fail("INVALID_INPUT", "At least one active search target feature in the primary claim must remain after pre_search certain_ck exclusions.");
+      }
+    }
+
+    const now = Date.now();
+    if (replace) {
+      db.prepare("DELETE FROM feature_ck_assessments WHERE case_id = ? AND claim_no = ? AND stage = ?")
+        .run(caseId, claimNo, cleanStage);
+    }
+    const upsert = db.prepare(`
+      INSERT INTO feature_ck_assessments (
+        case_id, claim_no, feature_id, stage, verdict,
+        technical_problem, rationale, supporting_docs_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(case_id, claim_no, feature_id, stage) DO UPDATE SET
+        verdict = excluded.verdict,
+        technical_problem = excluded.technical_problem,
+        rationale = excluded.rationale,
+        supporting_docs_json = excluded.supporting_docs_json,
+        updated_at = excluded.updated_at
+    `);
+    for (const row of normalized) {
+      upsert.run(
+        caseId, claimNo, row.feature_id, cleanStage, row.verdict,
+        row.technical_problem, row.rationale, JSON.stringify(row.supporting_docs), now,
+      );
+    }
+
+    const verdictsSummary = {};
+    for (const row of normalized) {
+      verdictsSummary[row.verdict] = (verdictsSummary[row.verdict] ?? 0) + 1;
+    }
+    return {
+      ok: true,
+      case_id: caseId,
+      claim_no: claimNo,
+      stage: cleanStage,
+      saved_count: normalized.length,
+      verdicts_summary: verdictsSummary,
+    };
+  });
+}
+
+/** Project a feature row from `scope.evaluation_features` for tool responses. */
+export function formatScopeFeature(f) {
+  return {
+    feature_id: f.feature_id,
+    claim_no: f.claim_no,
+    is_inventive_point: f.is_inventive_point === 1,
+    is_primary_claim: Boolean(f.is_primary_claim),
+    ck_stage: f.ck_stage ?? null,
+    is_active_search_target: f.is_active_search_target !== false,
+    verbatim_text: f.verbatim_text,
+    gist: f.gist,
+  };
+}
+
+/** Split uncovered inventive points into primary independent claim vs dependent claims. */
+export function splitGapsByClaimScope(uncoveredIds, primaryFeatureIds) {
+  const independentGaps = [];
+  const dependentGaps = [];
+  for (const fid of uncoveredIds ?? []) {
+    const id = String(fid);
+    if (primaryFeatureIds.has(id)) independentGaps.push(id);
+    else dependentGaps.push(id);
+  }
+  return { independent_gaps: independentGaps, dependent_gaps: dependentGaps };
+}
+
+/**
+ * Solve optimal Y combinations while letting any X document satisfy the full
+ * active inventive/feature coverage (preserving `best_combinations` from Y docs).
+ */
+export function computeEffectiveCover(activeTargetFeatures, xDocs, yDocs) {
+  const cover = solveOptimalYCombinations({ targetFeatures: activeTargetFeatures, yDocuments: yDocs });
+  if (Array.isArray(xDocs) && xDocs.length > 0) {
+    return {
+      ...cover,
+      complete_inventive_cover: true,
+      uncovered_inventive_points: [],
+      uncovered_all_features: [],
+    };
+  }
+  return cover;
+}
+
+/**
+ * Compute per-claim effective verdicts combining literature disclosures,
+ * Stage-1 certain CK exclusions, and Stage-2 post-search CK reassessments.
+ */
+export function computeClaimGroupVerdicts({ scope, docs, evalsByDoc }) {
+  // Map feature_id -> display_pns of X/Y prior-art docs disclosing it (never A-only background docs).
+  const disclosedByFeature = new Map();
+  for (const doc of docs) {
+    if (doc.status !== "evaluated" || (doc.verdict_type !== "X" && doc.verdict_type !== "Y")) continue;
+    const docEvals = evalsByDoc.get(doc.doc_key) ?? [];
+    for (const ev of docEvals) {
+      if (ev.database !== doc.evaluated_database) continue;
+      if (ev.status !== "disclosed" && ev.status !== "disclosed_ck") continue;
+      const fid = String(ev.feature_id);
+      if (!disclosedByFeature.has(fid)) disclosedByFeature.set(fid, []);
+      const list = disclosedByFeature.get(fid);
+      if (!list.includes(doc.primary_pn)) list.push(doc.primary_pn);
+    }
+  }
+
+  // Match set-cover.mjs: if no active inventive points remain, treat all active features as inventive.
+  const rawInvFeatures = scope.active_target_features.filter((f) => f.is_inventive_point === 1);
+  const invPool = rawInvFeatures.length > 0 ? rawInvFeatures : scope.active_target_features;
+  const effectiveUncoveredInventive = invPool
+    .filter((f) => !disclosedByFeature.has(String(f.feature_id)))
+    .map((f) => String(f.feature_id));
+  const { independent_gaps: independentGaps, dependent_gaps: dependentGaps } = splitGapsByClaimScope(
+    effectiveUncoveredInventive,
+    scope.primary_feature_ids,
+  );
+
+  // Primary independent claim X docs: evaluated docs disclosing all active primary features.
+  const primaryActiveIds = [...scope.primary_feature_ids].filter((fid) => !scope.pre_search_ck_ids.has(fid));
+  const independentXDocs = [];
+  const independentXDocKeys = [];
+  for (const doc of docs) {
+    if (doc.status !== "evaluated") continue;
+    const docEvals = (evalsByDoc.get(doc.doc_key) ?? []).filter((ev) => ev.database === doc.evaluated_database);
+    const disclosedSet = new Set(
+      docEvals.filter((ev) => ev.status === "disclosed" || ev.status === "disclosed_ck").map((ev) => String(ev.feature_id)),
+    );
+    if (primaryActiveIds.length > 0 && primaryActiveIds.every((fid) => disclosedSet.has(fid))) {
+      independentXDocs.push(doc.primary_pn);
+      independentXDocKeys.push(doc.doc_key);
+    }
+  }
+
+  const hasLiteraturePriorArt = docs.some(
+    (d) => d.status === "evaluated" && (d.verdict_type === "X" || d.verdict_type === "Y"),
+  );
+  const activeTargetIdSet = new Set(scope.active_target_features.map((f) => String(f.feature_id)));
+  const unassessedGaps = [...activeTargetIdSet]
+    .filter((fid) => !disclosedByFeature.has(fid) && !scope.post_search_ck_map.has(fid));
+  const requiresSearchFeatures = scope.post_search_ck_list
+    .filter((item) => item.verdict === "requires_search" && activeTargetIdSet.has(item.feature_id) && !disclosedByFeature.has(item.feature_id))
+    .map((item) => item.feature_id);
+  const needsCkReassessment = hasLiteraturePriorArt && unassessedGaps.length > 0;
+
+  const perClaimVerdicts = [];
+  const remainingUnclosedSet = new Set();
+
+  for (const claimNo of scope.target_claims) {
+    const claimFeats = scope.per_claim_features.get(claimNo) ?? [];
+    const reqFeats = claimFeats.filter((f) => {
+      const fid = String(f.feature_id);
+      const isDependentPreamble = f.parent_claim_no !== null && f.parent_claim_no !== undefined;
+      if (Number(claimNo) !== scope.primary_claim_no && fid.endsWith(".0") && isDependentPreamble && !scope.primary_feature_ids.has(fid)) {
+        return false;
+      }
+      return true;
+    });
+
+    const disclosedFeatures = [];
+    const ckCertainFeatures = [];
+    const ckRefutableFeatures = [];
+    const unclosedFeatures = [];
+
+    for (const f of reqFeats) {
+      const fid = String(f.feature_id);
+      const pns = disclosedByFeature.get(fid) ?? [];
+      if (pns.length > 0) {
+        disclosedFeatures.push({ feature_id: fid, docs: pns });
+      } else if (scope.pre_search_ck_ids.has(fid)) {
+        ckCertainFeatures.push(fid);
+      } else if (scope.post_search_ck_map.get(fid)?.verdict === "ck_refutable") {
+        ckRefutableFeatures.push(fid);
+      } else {
+        unclosedFeatures.push(fid);
+        remainingUnclosedSet.add(fid);
+      }
+    }
+
+    let verdict = "not_refuted";
+    if (reqFeats.length > 0 && unclosedFeatures.length === 0) {
+      if (ckCertainFeatures.length === 0 && ckRefutableFeatures.length === 0) {
+        verdict = "refuted_by_literature";
+      } else if (disclosedFeatures.length > 0) {
+        verdict = "refuted_with_ck";
+      }
+    }
+
+    perClaimVerdicts.push({
+      claim_no: claimNo,
+      is_primary: Number(claimNo) === scope.primary_claim_no,
+      verdict,
+      disclosed_features: disclosedFeatures.map((x) => x.feature_id),
+      certain_ck_features: ckCertainFeatures,
+      ck_refutable_features: ckRefutableFeatures,
+      unclosed_features: unclosedFeatures,
+    });
+  }
+
+  return {
+    independent_gaps: independentGaps,
+    dependent_gaps: dependentGaps,
+    independent_x_documents: independentXDocs,
+    independent_x_doc_keys: independentXDocKeys,
+    needs_ck_reassessment: needsCkReassessment,
+    unassessed_gaps: unassessedGaps,
+    requires_search_features: requiresSearchFeatures,
+    all_target_claims_refuted: perClaimVerdicts.length > 0 && perClaimVerdicts.every((v) => v.verdict !== "not_refuted"),
+    remaining_unclosed_features: [...remainingUnclosedSet],
+    per_claim_verdicts: perClaimVerdicts,
+  };
+}

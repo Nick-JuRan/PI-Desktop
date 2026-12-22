@@ -1,6 +1,6 @@
 # AGENTS.md — fork-owned directory
 
-Scope: fork-owned plugins and trusted extensions (`fusion-search`, `classification-queryer`, and any future extension). This directory is an **island** of the fork
+Scope: fork-owned plugins and trusted extensions (`fusion-search`, `classification-queryer`, `non-patent-search`, `patent-workflow`, and any future extension). This directory is an **island** of the fork
 `Nick-JuRan/PI-Desktop`; upstream (`vastsa/PI-Desktop`) does not have it.
 The root `AGENTS.md` still governs code quality, architecture boundaries, and
 testing here. This file tightens the rules that decide where things go, per
@@ -32,8 +32,8 @@ on placement questions (root `AGENTS.md` §1 "Workflow policy precedence").
 ## Documentation
 
 - Specification and E2E scenarios for this directory's features go to
-  `docs/spec/90-fork/` with a `docs/zh-CN/spec/90-fork/` mirror and a `NAV.md`
-  row in both trees — **not** into `docs/spec/06-delivery/04-e2e-test-plan.md`
+  `docs/spec/90-fork/` with a `docs/zh-CN/spec/90-fork/` mirror and a
+  `docs/spec/NAV.md` row — **not** into `docs/spec/06-delivery/04-e2e-test-plan.md`
   or any other upstream page. Where an upstream page contradicts fork
   behavior, add at most one note line pointing at the fork page.
 - Fork ADRs use slug file names (`docs/adr/<slug>.md`, H1 `# ADR: …`), never a

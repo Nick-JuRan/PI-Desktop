@@ -42,9 +42,23 @@ Upstream forbids nested `Task`; this feature allows it up to a configured depth.
   to the main agent, and a second-level delegate has no user or main-agent
   communication path. A main-agent wait never consumes a second-level report
   directly.
-- A parent must `TaskWait` for child reports before it finishes; terminal
-  parent settlement aborts any remaining descendants rather than leaving an
-  orphaned run.
+- A parent must `TaskWait` for child reports before it finishes. For nested
+  parents (`canDelegate === true`), a fork convergence guard
+  (`packages/agent-runtime/src/fork/nested-delegation-convergence.ts`) prevents
+  premature `completed` settlement while direct children are still running or
+  have undelivered reports: `SubagentRun.run()` awaits those children, feeds
+  their reports back into the parent run (bounded by
+  `MAX_NESTED_CONVERGENCE_RESUMES = 8`), and fails visibly with
+  `SUBAGENT_UNFINISHED_CHILDREN` if the parent still exits without converging.
+  Only terminal parent settlement (after convergence, error, or abort) aborts
+  remaining descendants rather than leaving an orphaned run.
+- When `TaskWait` times out inside a nested scope (`scope.ownerDelegationId`
+  defined), `withNestedTaskWaitTimeoutNote` replaces the root-only
+  auto-delivery note with explicit guidance to call `TaskWait` again before
+  advancing or finishing; root `TaskWait` keeps upstream's exact wording.
+- Nested `Task` settlement updates `child.taskMessage` using the live tool row
+  id (`event.toolCallId`) instead of emitting a duplicate `delegate-tool-<id>`
+  row, keeping inline/topology status aligned with the original card.
 - Resumable chains are bounded per **direct parent and delegate name**, not
   per delegate name alone. Upstream keeps the two most recently settled chains
   of each delegate name for the whole session, which is right for one parent;
@@ -129,15 +143,19 @@ retaining the linked child process.
   selecting it opens its own live process and repeated child rounds. A replayed
   `Task` snapshot with the same `delegationId` does not create a second visual
   child card; the latest snapshot remains connected to the existing process.
-  Depth `0` withholds `Task`/`TaskSend` while the job controls stay. A parent that
-  finishes without waiting aborts unfinished descendants, so no orphaned child
-  remains.
+  Depth `0` withholds `Task`/`TaskSend` while the job controls stay. A nested
+  parent that tries to finish without waiting is converged by
+  `awaitPendingChildren` (up to `MAX_NESTED_CONVERGENCE_RESUMES = 8`, failing
+  with `SUBAGENT_UNFINISHED_CHILDREN` if still unconverged), and terminal
+  settlement aborts any remaining descendants so no orphaned child remains.
 - **Specs linked**: this page; `03-runtime/02-agent-runtime.md` §5f;
   `04-ux/06-settings-ia.md` Agent capability destinations
 - **Acceptance**: C (conversation), Quality (bounded delegation and lifecycle)
 - **Status**: Runtime and prompt boundaries are covered by
-  `packages/agent-runtime/src/runtime.test.ts` and
-  `packages/agent-runtime/src/subagent.test.ts`; the normalizer by
+  `packages/agent-runtime/src/runtime.test.ts`,
+  `packages/agent-runtime/src/subagent.test.ts`, and
+  `packages/agent-runtime/src/fork/nested-delegation-convergence.test.ts`; the
+  normalizer by
   `packages/shared/src/fork/subagent-depth.test.ts`; settings persistence is
   covered by the host-core RPC test. The topology rendering and tab selection
   steps run in a real hidden Electron window through the fork-owned runner

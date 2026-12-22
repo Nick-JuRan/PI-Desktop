@@ -36,6 +36,9 @@ of it is what makes `Sync fork` merge cleanly.
   reads bounded windows of top-level rows, mutations run on the host, and a
   delegation's rows are read when it is opened. See
   `07-transcript-reads-and-history-pages.md`.
+- **Patent workflow SQLite engine** — `Extensions/patent-workflow`, a
+  `node:sqlite` WAL plugin replacing shared Markdown state in the patent
+  search skills. See `10-patent-workflow.md`.
 
 ## 3. How fork pages relate to upstream pages
 

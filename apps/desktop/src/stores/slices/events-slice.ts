@@ -1,4 +1,6 @@
 // Fork-only imports (separate statement so upstream import edits never conflict).
+import { applyBatchedStreamEvents } from "../../fork/delegate-rows/batch-flush";
+import { shouldIngestLiveDelegateEvent } from "../../fork/delegate-rows/live-gate";
 import { capToolResultForDisplay } from "../../lib/tool-result-display";
 import { projectPlanHistory } from "../../lib/plan-history";
 import i18n from "i18next";
@@ -117,12 +119,62 @@ export function createEventsSlice({
   AppState,
   "handlePlansChanged" | "handleAgentEvent" | "applyTodosChanged"
 > {
+  const clearToolCallPrompts = (sessionId: string, toolCallId: string) => {
+    set((state) => {
+      const pendingPermissions = removePermissionForToolCall(
+        state.pendingPermissions,
+        sessionId,
+        toolCallId,
+      );
+      const pendingAsks = removeAskForToolCall(
+        state.pendingAsks,
+        sessionId,
+        toolCallId,
+      );
+      const askDrafts = dropToolCallAskDrafts(
+        state.askDrafts,
+        state.pendingAsks,
+        sessionId,
+        toolCallId,
+      );
+      // Returning the state object itself skips the publication: `{}`
+      // still notified every subscriber on each tool settle even when no
+      // permission or ask was pending.
+      return pendingPermissions === state.pendingPermissions &&
+        pendingAsks === state.pendingAsks &&
+        askDrafts === state.askDrafts
+        ? state
+        : { pendingPermissions, pendingAsks, askDrafts };
+    });
+  };
   let flushingStreamUpdates = false;
   const streamUpdates = createFrameBatcher<AgentEventEnvelope>((envelopes) => {
     flushingStreamUpdates = true;
     try {
+      const state = get();
+      const getToolStart = (id: string) => runtime.getToolStart(id);
+      const activeBatch: AgentEventEnvelope[] = [];
+      const backgroundBatch: AgentEventEnvelope[] = [];
       for (const envelope of envelopes) {
-        get().handleAgentEvent(envelope);
+        if (!shouldIngestLiveDelegateEvent(envelope, state, getToolStart)) continue;
+        if (envelope.sessionId === state.activeSessionId) {
+          activeBatch.push(envelope);
+        } else {
+          backgroundBatch.push(envelope);
+        }
+      }
+      const activeSessionId = state.activeSessionId;
+      if (activeSessionId && activeBatch.length > 0) {
+        runtime.liveSessionTranscripts.add(activeSessionId);
+        set((current) => {
+          if (current.activeSessionId !== activeSessionId) return current;
+          const next = applyBatchedStreamEvents(current.messages, activeBatch, capToolResultForDisplay);
+          return next === current.messages ? current : { messages: next };
+        });
+      }
+      for (const envelope of backgroundBatch) {
+        runtime.liveSessionTranscripts.add(envelope.sessionId);
+        runtime.cacheBackgroundTranscriptEvent(envelope);
       }
     } finally {
       flushingStreamUpdates = false;
@@ -249,6 +301,13 @@ export function createEventsSlice({
       const event = envelope.event;
       if (event.type === "agent_end" || event.type === "error") {
         runtime.submittedComposerDrafts.delete(envelope.sessionId);
+      }
+      if (!shouldIngestLiveDelegateEvent(envelope, get(), (id) => runtime.getToolStart(id))) {
+        if (event.type === "tool_end") {
+          clearToolCallPrompts(envelope.sessionId, event.toolCallId);
+          runtime.removeToolStart(event.toolCallId);
+        }
+        return;
       }
       if (!flushingStreamUpdates) {
         if (event.type === "message_update") {
@@ -462,32 +521,7 @@ export function createEventsSlice({
         // A tool result never opens or activates a work-panel tab: Review is a
         // user-opened surface (panel toggle or New launcher), so an agent edit
         // cannot reveal the panel even in its own session.
-        set((state) => {
-          const pendingPermissions = removePermissionForToolCall(
-            state.pendingPermissions,
-            envelope.sessionId,
-            event.toolCallId,
-          );
-          const pendingAsks = removeAskForToolCall(
-            state.pendingAsks,
-            envelope.sessionId,
-            event.toolCallId,
-          );
-          const askDrafts = dropToolCallAskDrafts(
-            state.askDrafts,
-            state.pendingAsks,
-            envelope.sessionId,
-            event.toolCallId,
-          );
-          // Returning the state object itself skips the publication: `{}`
-          // still notified every subscriber on each tool settle even when no
-          // permission or ask was pending.
-          return pendingPermissions === state.pendingPermissions &&
-            pendingAsks === state.pendingAsks &&
-            askDrafts === state.askDrafts
-            ? state
-            : { pendingPermissions, pendingAsks, askDrafts };
-        });
+        clearToolCallPrompts(envelope.sessionId, event.toolCallId);
       }
 
       if (event.type === "compaction_end" && event.ok && event.mark) {

@@ -1,5 +1,5 @@
 // Fork-only imports (separate statement so upstream import edits never conflict).
-import { capReplayMessageForDisplay } from "../fork/replay-display-cap";
+import { capLiveEventForDisplay, capReplayMessageForDisplay } from "../fork/replay-display-cap";
 import { IPC, type AgentEventEnvelope, type ComputerGrantView, type UiMessage } from "@pi-desktop/shared";
 import {
   findSubagentProviderSource,
@@ -270,7 +270,8 @@ export function createSidecarRuntime({
           },
         );
       }
-      emitAgentEvent(envelope);
+      // Fork: cap display payloads before emit while keeping persistAgentEvent uncapped.
+      emitAgentEvent(capLiveEventForDisplay(envelope));
       const persistedMessage = persistAgentEvent(envelope);
       if (persistedMessage) {
         // The renderer may have reloaded while a long-running tool was open.

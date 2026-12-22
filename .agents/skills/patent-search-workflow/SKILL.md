@@ -1,144 +1,71 @@
 ---
 name: patent-search-workflow
-description: 主代理用：对一份专利申请执行完整的现有技术检索工作流——申请文件整理、理解发明、分类、关键词、特征基准、语义基准、五库并行检索与全文阅读对比、汇总报告。主代理只委派和验收，不检索、不阅读。用户要求"检索这份申请/找对比文件/做新颖性创造性检索"时加载。
+description: 主代理用：对一份专利申请执行完整的现有技术检索工作流（SQLite WAL 版）——申请整理、目标权项组理解发明与检前公知一级分流、分类、关键词、特征基准、语义基准、五库并行联合检索（patent-searcher → patent-screener → 并发 <=3 篇 patent-reader）、确定性归约汇总与检后公知二级再评估闭环。主代理只委派和验收，不检索、不阅读。
 ---
 
-# 专利检索工作流（主代理）
+# 专利检索工作流（主代理，SQLite WAL 版）
 
-你是调度者和验收者。所有实际工作由 7 个子代理完成；你不调用检索、翻页、全文工具，不读对比文件，不自己拆特征。你只做三件事：按顺序委派、按清单验收、最后汇总。
+你是调度者和验收者。不调用检索、翻页或全文工具，不读对比文件，不自己拆特征。全部中间状态由 `local.patent-workflow` 插件的 SQLite（WAL 模式）托管，**不再使用共享 Markdown 文件，也不再运行第 4c 步 `patent-claim-charter` 合并总表**。
 
 ## 输入
 
-- 申请材料：工作区内的文件路径或用户内联的全文。
-- 目标权利要求 x：用户未指定时为 1。
-- 库：默认 `CNTXT、ENTXT、ENTXTC、DWPI、VEN` 五库；用户可缩减。
-- 每库轮次上限：默认 6。
-
-## 产物目录
-
-```text
-reports/<发明名称>/
-├── 申请文件/        基本信息.md  权利要求书.md  说明书.md
-├── 理解发明/        权x.md
-└── 检索/
-    ├── 特征基准.md            全部权利要求的特征编号 x.n（冻结）
-    ├── 特征对比表.md          全申请唯一一张总表（charter 建表头，阅读者只向末尾追加行，五库结束后 charter 整理合并）
-    └── 日志/                  全部过程文件；检索/ 下直接存放的只有上面两个最终文件
-        ├── 语义基准-权x.md        element_id，五库共用，并行前建好
-        ├── 检索日志-权x-<库>.md   每库一份
-        └── 阅读日志-权x-<库>-R<轮次>-<k>.md   每库每轮每个阅读者切片一份
-```
+- 申请材料（文件路径或内联全文），或已有的 `case_id`。
+- 目标权利要求：支持单个主权 `claim_no`（默认 1），或**权利要求组 `target_claims`**（如用户要求“否定全部方法权利要求”时传入全部方法权项 `[1, 2, ..., k]`，`claim_no` 为该组主独立权利要求）。
+- 数据库：默认 `CNTXT、ENTXT、ENTXTC、DWPI、VEN` 五库；用户可缩减。
+- 每库轮次上限：默认 6（若某库尚无可用 X/Y 文献，插件自动放宽至 `hard_max_rounds` 默认 10 并强制依据 screener/reader 反馈换角，`finish_library` 会硬拦截提前停库）。
 
 ## 流程
 
-第 1–4a 步串行：每步 `Task` + `TaskWait`，通过验收再进行下一步。第 4b 步五库并行，第 4c 步整理总表。
+若已有 `case_id`，先调用 `pw_summary({ action: "get_workflow_status", case_id, claim_no })`，跳过已完成（`done: true`）的前置阶段（对于数组 `stages.libraries`，跳过 `library_status === "done" && !preliminary && stop_reason !== "error"` 的库）。
 
 ### 第 1 步　整理申请文件（每份申请一次）
+`Task(patent-splitter)` + `TaskWait`。验收：返回有效 `case_id`、`claim_count >= 1`；`missing` 记下。
 
-`Task(patent-splitter)`，简报：工作区、申请材料路径或内联全文。
-验收：`status` 为 completed/partial；三个文件存在；`missing` 为空或已向用户说明。
+### 第 2 步　理解发明 + 公知一级分流（每个目标权项组一次，串行）
+1. `Task(patent-analyst)`（传入 `case_id`、`claim_no`、`target_claims` 及用户检索范围要求，让其站位本领域技术人员拆解 `algorithm_flow`，将独权核心 + 从权实质发明点一并入库 `elements`，仅把 100% 绝对确定的公知常识放入 `pre_search_ck`）→ 验收：`elements_total >= 1`。
+2. `Task(patent-classifier)` → 验收：`elements_classified = elements_total`（跨要素叶分类号去重已由工具硬校验）。
+3. `Task(patent-keyworder)` → 验收：`elements_completed = elements_total`（最小单元与数量已由工具硬校验）。
 
-### 第 2 步　理解发明（每个目标权x 一次）
+### 第 3 步　特征基准 + 一级公知绑定（每份申请一次）
+`stages.charter.done` 为 `false` 时，或 `pw_analysis(get_analysis)` 返回的 `pre_search_ck` 非空且 `ck_assessments.pre_search` 尚未为当前主独权 `claim_no` 完成绑定时：`Task(patent-claim-charter)`（传入 `case_id` 和主独权 `claim_no`）+ `TaskWait`。验收：`status` 为 `completed` 或 `skipped`（原文逐字匹配、洁净要点与 `pre_search_ck` 绑定 `certain_ck` 已完成）。
 
-依次：
-1. `Task(patent-analyst)`，简报：报告目录、申请文件目录、权x。验收：`理解发明/权x.md` 存在，要素树已填要素名。
-2. `Task(patent-classifier)`，简报：`说明书.md`、`权x.md` 路径。验收：`elements_classified = elements_total`。
-3. `Task(patent-keyworder)`，简报：同上。验收：`elements_completed = elements_total`。
+### 第 4a 步　语义基准（每个目标权项组一次，并行之前）
+`stages.baseline.done` 为 `false` 时：
+`Task(agent: "patent-searcher", task: "任务模式：仅建立语义基准。case_id: <case_id>；claim_no: <claim_no>；database: CNTXT。")` + `TaskWait`。
+验收：返回 `library_status: baseline_ready` 且 `pw_summary(get_workflow_status)` 显示 `stages.baseline.done: true`。未建好不得进入 4b。
 
-### 第 3 步　特征基准与空总表（每份申请一次）
+### 第 4b 步　五库并行联合检索（同一条消息全部发出）
+为每个目标库启动一个 `patent-searcher`（传入 `case_id`、`claim_no`、`database`、`max_rounds`（默认 6）），然后 `TaskWait(timeoutSeconds: 900)` 循环等待直到全部回执到达。
+- 不得自己委派 `patent-screener` 或 `patent-reader`；不要用 `TaskStop` 提前打断某个库；拒绝任何子代理要求主代理代做选词或 X/Y 判定的请求。
+- 每篇对比文件全文都会一次性评估 `target_claims` 全部特征；`dependent_substantive` 实质从权特征也会直接参与联合检索与缺口补检。
+- 若阶段二（`requires_search_features` 非空）需针对某库补派 `patent-searcher`，必须传入抬高的 `max_rounds = existing_rounds + 4`（勿固定填 `10`）。
+- 若某个库回执 `status: failed`，待其余库结束后最多单独重派一次，仍失败则如实汇报停滞原因。
 
-`检索/特征基准.md` 不存在时 `Task(patent-claim-charter)`，简报：报告目录。
-验收：各权利要求都有一节；编号连续；抽查 3 条原文能在 `权利要求书.md` 逐字找到；★ 标在发明点特征上；表头为"编号 | 发明点 | 原文 | 要点"，要点列只有简短的特征性表述、没有来源和引用；文件开头除标题和发明名称外没有冻结时间、编号规则等流程性文字；`检索/特征对比表.md` 已建好表头和特征原文行，且文件以特征原文行结尾。已存在则跳过。
+### 第 5a 步　确定性汇总（五库回执齐全后）
+**无需再启动 `patent-claim-charter` 合并总表。** 直接调用：
+`pw_summary({ action: "get_case_summary", case_id, claim_no })`
+默认返回紧凑视图（省略全量 `merged_matrix` 以防上下文膨胀），包含 `selected_documents`（全部 X / 独权 X / Y 最优组合及限量候选 Y 的 `disclosed_evidence`）、`dedup_stats.verdict_counts`（精确 `{ X, Y, A }` 计数）以及限量且 X/Y 优先排序的 `manual_attention`（附 `*_total` 总数）。如需深挖特定文献证据，按需调用 `pw_summary({ action: "get_document_evidence", case_id, claim_no, doc_keys })`（最多 20 篇，默认省略 `not_disclosed`）。
 
-### 第 4a 步　语义基准（每个权x 一次，并行之前）
+### 第 5b 步　检后公知二级再评估闭环（当仍有文献未覆盖缺口时）
+若 `common_knowledge.needs_ck_reassessment === true`：
+1. 启动 `Task(agent: "patent-analyst", task: "任务模式：检后公知再评估。case_id: <case_id>；claim_no: <claim_no>。")` + `TaskWait`（站位本领域技术人员，针对已检出最接近现有技术对每个残余缺口给出实际技术问题 + `ck_refutable` 或 `requires_search` 严格判定）。
+2. 验收完成后，再次调用 `pw_summary({ action: "get_case_summary", case_id, claim_no })` 获取最终合并结论（需要补检的特定文献可用 `get_document_evidence` 下钻；若 `common_knowledge.requires_search_features` 非空需回派 `patent-searcher` 执行阶段二补检，按第 4b 步传入 `max_rounds = existing_rounds + 4`）。
 
-`检索/日志/语义基准-权x.md` 不存在时：
+### 报告输出
+依据最终 JSON 简明报告（同时展示“严格文献覆盖”与“结合公知常识的有效结论”）：
+- `case_id`、`claim_no`、`target_claims`、已完成库列表、`algorithm_flow`
+- **严格文献结论**：`x_documents`（覆盖全部活跃目标权项）、`independent_x_documents`（覆盖主独权）、最优 `y_combinations`、`independent_gaps` / `dependent_gaps`、`selected_documents` 关键引证
+- **两级公知常识与有效结论**：`common_knowledge.pre_search_certain_ck`、`common_knowledge.post_search_reassessments`、`common_knowledge.requires_search_features`（明确判定非公知、仍需补检项）、`effective_verdict.all_target_claims_refuted`、逐条权项状态表（`effective_verdict.per_claim_verdicts`：`refuted_by_literature` / `refuted_with_ck` / `not_refuted`）与 `effective_verdict.remaining_unclosed_features`
+- 需人工处理项（`manual_attention`：`unavailable_documents` / `unavailable_documents_total`、`max_rounds_libraries`、`preliminary_libraries`、`conflicts` / `conflicts_total`）与去重收益（`dedup_stats` 含 `verdict_counts`）
 
-```text
-Task(agent: "patent-searcher", description: "建立语义基准 权x", task: "任务模式：仅建立语义基准。报告目录：reports/<发明名称>；目标权利要求：权x；数据库：CNTXT。建好并写入 检索/日志/语义基准-权x.md 后立即回执，不检索、不委派阅读者。")
-TaskWait
-```
+## 多独立权利要求组
 
-验收：文件存在且含 `element_id`。没有这个文件不得进入 4b。
+如需再评另一组无关独立权利要求（如装置权与方法权无从属关系），`application` 与 `charter` 已冻结复用；针对新的主权 `claim_no` / `target_claims` 重复第 2、4a、4b、5a、5b 步，若第 2 步产出了非空 `pre_search_ck`，须在 4a 之前补跑第 3 步 `patent-claim-charter`（会以 `skipped` 复用已冻结特征并完成该主权的 `certain_ck` 绑定）。
 
-### 第 4b 步　五库并行检索（每个权x）
+## 前提（首次运行确认）
 
-**在同一条消息里**发出全部 Task，一库一个，然后等待：
-
-```text
-Task(agent: "patent-searcher", description: "检索 权x CNTXT",  task: <简报(CNTXT)>)
-Task(agent: "patent-searcher", description: "检索 权x ENTXT",  task: <简报(ENTXT)>)
-Task(agent: "patent-searcher", description: "检索 权x ENTXTC", task: <简报(ENTXTC)>)
-Task(agent: "patent-searcher", description: "检索 权x DWPI",   task: <简报(DWPI)>)
-Task(agent: "patent-searcher", description: "检索 权x VEN",    task: <简报(VEN)>)
-TaskWait(timeoutSeconds: 900)   # 超时不是失败；重复等待直到五份回执都到
-```
-
-检索者简报固定写法（只换库名）：
-
-```text
-报告目录：reports/<发明名称>
-目标权利要求：权x
-数据库：<库>          ← 只此一个库，不得换库
-轮次上限：6
-已有文件：检索/特征基准.md、检索/日志/语义基准-权x.md、检索/特征对比表.md
-要求：语义基准已存在，不得再 prepare；命中数 <400 即按页交错分片委派最多 5 个 patent-reader（每轮新开，不 resume）；汇总各切片回执的 gaps 和 search_direction 多轮调整，直到本库 done；结束时用 <patent-searcher-result> 回执。
-```
-
-并行期间：某个库的回执先到，先按下面清单验收它，再继续等其余库；不要用 `TaskStop` 打断某个库，除非用户要求。
-
-每份 `<patent-searcher-result>` 的验收：
-- `library_status: done`；`stop_reason` 为 library_done 或 max_rounds（max_rounds 时把 `gaps` 记下，汇总时说明）；
-- 每轮的阅读日志 `检索/日志/阅读日志-权x-<库>-R<轮次>-<k>.md` 齐全，k 覆盖该轮的全部切片；各切片读过的页号互不重叠；`检索/` 下除 `特征基准.md`、`特征对比表.md` 外没有新文件；
-- `特征对比表.md` 中标注该库的行：每个"公开 / 公开（公知）"单元格只以说明书段落号 `[NNNN]` 加一句概括为内容，没有权利要求、附图出处和多余文字；未公开的单元格只有 `✗`；没有"部分公开"；"类型"列与单元格一致；
-- `x_list`、`y_list` 与总表"类型"列一致。
-并发期间同一公开号在表中出现多行（各库各一行）是预期行为，不算不通过；第 4c 步会合并。
-不通过 → 等其余库全部结束后，用同一库再派一次 `patent-searcher`（简报写明不通过的原因），单独等待。
-
-不要自己委派 `patent-reader`：它只接受 `patent-searcher` 的委派。
-
-### 第 4c 步　整理总表（五库回执齐全后）
-
-```text
-Task(agent: "patent-claim-charter", description: "整理总表 权x", task: "任务模式：整理总表。报告目录：reports/<发明名称>。")
-TaskWait
-```
-
-验收：同一公开号只剩一行；行数等于去重后的公开号数；回执 `notes` 列出的分歧公开号在表中带有"〔… 判定：…〕"标注；表头与特征原文行未变。第 5 步只依据整理后的表。
-
-### 第 5 步　汇总（整理完成后）
-
-只依据整理后的 `检索/特征对比表.md`，不重读文献：
-
-1. X 文献：类型为 X 的行，列公开号、库、每个特征的出处所在列。
-2. Y 组合：类型为 Y 的行中，挑能互补覆盖权x 全部 ★ 发明点特征的组合（通常两篇），写明各覆盖哪些特征编号。
-3. 缺口：任何 X/Y 组合都未覆盖的特征编号；附各库回执的 `gaps`。
-4. 全文不可用的高相似度文献（各库 `notes`），建议人工取全文。
-
-报告结构：
-
-```text
-目标：权x　库：<已完成的库>　总表：reports/<发明名称>/检索/特征对比表.md
-X 文献：<公开号列表或"未找到">
-Y 组合：<公开号A + 公开号B：A 公开 …，B 公开 …> 或 "无可用组合"
-仍未覆盖：<特征编号或 none>
-需人工处理：<全文不可用的文献、max_rounds 的库；没有则 none>
-```
-
-## 多个权利要求
-
-`特征基准.md` 和总表已含全部权利要求，不重建。对新的权y：重复第 2 步（生成 `权y.md`）、第 4a 步（权y 的语义基准）、第 4b 步和第 4c 步。
-
-## 异常
-
-- 子代理回执 `status: failed`：读 `notes`，修正简报后同一角色重派一次；再失败停止并报告用户。
-- 4a 失败（prepare 报错）：检查 `fusion-search` 插件凭据；不要自己准备基准，不要带着缺失的基准进入 4b。
-- 某库阅读者全文大量不可用（该库 `notes`）：该库结论标"初判"，汇总时单列。
-- 任何子代理要求你做判断（选词、判 X/Y）：拒绝，让它按自己的提示词决定；你只验收结果。
-
-## 前提（首次运行前确认一次）
-
-- Settings → Agent → Subagents：Maximum subagent depth = 2；7 个代理 `patent-splitter / patent-analyst / patent-classifier / patent-keyworder / patent-claim-charter / patent-searcher / patent-reader` 均启用。
-- `local.fusion-search` 插件 ≥0.6.0 已加载并配置凭据（0.6.0 起检索时冻结结果集，五库并行才不会串号）；`classification-queryer` 已授权。
-- PI-Desktop 已包含 PR #45（`MAX_SUBAGENT_CONCURRENCY = 50`：五库并行最多 5 × (1 + 5) = 30 个运行中的子代理）和 PR #47（可续链按父级限额）。
-- 会话权限 auto（或各代理定义里的 `permission: auto`）。
+- Settings → Agent → Subagents：Maximum subagent depth = 3；启用 8 个专利子代理（三层架构：`patent-searcher` → `patent-screener`（≤200 篇 1 个，201–399 篇最多 2 个） → 每批最多 3 篇并发 `patent-reader`）。
+- `local.patent-workflow >= 0.2.0` 已加载（无需任何网络或文件权限）。
+- `local.fusion-search >= 0.7.2` 已加载并配置凭据（内置语法防火墙、64 会话快照、`dbAll` 缓存、只读超时重试与缺标题容错）。
+- `local.classification-queryer` 已授权。
+- `MAX_SUBAGENT_CONCURRENCY >= 50`（本仓库为 50）。

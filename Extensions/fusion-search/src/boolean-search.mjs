@@ -1,10 +1,71 @@
+import { createHash } from "node:crypto";
 import { fail, toErrorResult } from "./errors.mjs";
 import { buildResultSnapshot } from "./result-snapshot.mjs";
+import { isValidDotDate, lintBooleanQuery } from "./query-linter.mjs";
 
 export const FUSION_BOOLEAN_SEARCH_BASE_URL = "http://10.160.28.16/api";
-export const FUSION_BOOLEAN_SEARCH_TIMEOUT_MS = 25_000;
+export const FUSION_BOOLEAN_SEARCH_TIMEOUT_MS = 50_000;
+export const FUSION_PREFLIGHT_TIMEOUT_MS = 20_000;
+export const FUSION_TOOL_DEADLINE_MS = 100_000;
 export const FUSION_BOOLEAN_SEARCH_MAX_QUERY_LENGTH = 25_000;
 export const FUSION_BOOLEAN_SEARCH_RESULT_LIMIT = 400;
+export const FUSION_CATALOG_CACHE_TTL_MS = 10 * 60 * 1000;
+
+const TIMEOUT_ERROR_CODES = new Set([
+  "TIMEOUT",
+  "ETIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+]);
+
+/** Return true when a transport failure looks like a request timeout. */
+export function isTimeoutError(error) {
+  if (!error) return false;
+  if (TIMEOUT_ERROR_CODES.has(String(error.code ?? "")) || error.name === "TimeoutError") return true;
+  return /\btimed?\s*out\b/i.test(String(error.message ?? error));
+}
+
+/** Bounded in-memory cache for `/dbAll` catalog responses keyed by hashed auth token. */
+export function createCatalogCache({ ttlMs = FUSION_CATALOG_CACHE_TTL_MS, maxEntries = 16, nowMs = () => Date.now() } = {}) {
+  const entries = new Map();
+  const keyOf = (auth) => createHash("sha256").update(String(auth ?? ""), "utf8").digest("hex");
+  const sweepExpired = (now) => {
+    for (const [k, v] of entries) {
+      if (now - v.storedAt >= ttlMs) entries.delete(k);
+    }
+  };
+  return {
+    get(authorization) {
+      if (!String(authorization ?? "").trim()) return null;
+      const key = keyOf(authorization);
+      const hit = entries.get(key);
+      if (!hit) return null;
+      if (nowMs() - hit.storedAt >= ttlMs) {
+        entries.delete(key);
+        return null;
+      }
+      return hit.catalog;
+    },
+    set(authorization, catalog) {
+      if (!Number.isSafeInteger(maxEntries) || maxEntries < 1) return;
+      if (!String(authorization ?? "").trim()) return;
+      if (catalog === undefined || catalog === null || catalogRows(catalog).length === 0) return;
+      const now = nowMs();
+      sweepExpired(now);
+      const key = keyOf(authorization);
+      if (entries.has(key)) entries.delete(key);
+      while (entries.size >= maxEntries) {
+        const oldestKey = entries.keys().next().value;
+        entries.delete(oldestKey);
+      }
+      entries.set(key, { catalog, storedAt: now });
+    },
+    clear() {
+      entries.clear();
+    },
+  };
+}
 
 const ENDPOINTS = Object.freeze({
   databases: "/neusipo-app-search/dbAll",
@@ -15,6 +76,7 @@ const ENDPOINTS = Object.freeze({
 });
 
 const SUPPORTED_DATABASES = new Set(["CNTXT", "ENTXT", "ENTXTC", "VEN", "DWPI"]);
+const ZERO_HIT_MESSAGE_RE = /结果为空|结果集为空|没有检索到|未检索到|无检索结果|无相关(?:专利|文献|结果|数据)|无结果|检索结果为\s*0|暂无数据|没有符合|no\s+(?:matching\s+)?results?|empty\s+result|0\s+hits?/iu;
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -22,8 +84,8 @@ function isObject(value) {
 
 function normalizeInput(args) {
   if (!isObject(args)) fail("INVALID_INPUT", "tool arguments must be an object");
-  if (Object.keys(args).some((key) => !["database", "query"].includes(key))) {
-    fail("INVALID_INPUT", "only database and query are accepted");
+  if (Object.keys(args).some((key) => !["database", "query", "element_id", "cutoff_date"].includes(key))) {
+    fail("INVALID_INPUT", "only database, query, element_id, and cutoff_date are accepted");
   }
 
   if (typeof args.database !== "string") {
@@ -43,7 +105,42 @@ function normalizeInput(args) {
   if (query.length > FUSION_BOOLEAN_SEARCH_MAX_QUERY_LENGTH) {
     fail("INVALID_INPUT", `query must not exceed ${FUSION_BOOLEAN_SEARCH_MAX_QUERY_LENGTH} characters`);
   }
-  return { database, query };
+
+  let elementId = "";
+  if (args.element_id !== undefined && args.element_id !== null) {
+    if (typeof args.element_id === "boolean" || (typeof args.element_id !== "string" && typeof args.element_id !== "number")) {
+      fail("INVALID_INPUT", "element_id must be a string or integer");
+    }
+    if (typeof args.element_id === "number" && !Number.isSafeInteger(args.element_id)) {
+      fail("INVALID_INPUT", "element_id must be a string or safe integer");
+    }
+    elementId = String(args.element_id).trim();
+    if (!elementId || elementId.length > 128) {
+      fail("INVALID_INPUT", "element_id must contain 1 to 128 characters");
+    }
+  }
+
+  let cutoffDate = "";
+  if (args.cutoff_date !== undefined && args.cutoff_date !== null) {
+    if (typeof args.cutoff_date !== "string") {
+      fail("INVALID_INPUT", "cutoff_date must be a YYYY.MM.DD string");
+    }
+    cutoffDate = args.cutoff_date.trim();
+    if (!isValidDotDate(cutoffDate)) {
+      fail("INVALID_INPUT", `cutoff_date must be a valid YYYY.MM.DD calendar date, got '${cutoffDate}'`);
+    }
+  }
+
+  const lint = lintBooleanQuery({ database, query, cutoffDate });
+  if (!lint.ok) {
+    fail(
+      "QUERY_LINT_FAILED",
+      `Boolean query failed ${lint.violations.length} local syntax rule(s). Fix all violations and retry; nothing was sent to the server.`,
+      { violations: lint.violations },
+    );
+  }
+
+  return { database, query, elementId, cutoffDate };
 }
 
 export function validateBooleanSearchInput(args) {
@@ -66,7 +163,7 @@ function throwCancelled(path, submitted) {
   fail("CANCELLED", "The Fusion Search request was cancelled before search execution.", { endpoint: path });
 }
 
-function statusError(path, responseStatus, envelope) {
+function statusError(path, responseStatus, envelope, { submitted = false } = {}) {
   if (responseStatus === 401 || responseStatus === 403) {
     fail("REMOTE_AUTH_REJECTED", `Fusion Search rejected the current token (HTTP ${responseStatus})`, {
       endpoint: path,
@@ -78,16 +175,18 @@ function statusError(path, responseStatus, envelope) {
   }
   if (Number(envelope.status) !== 200) {
     const businessStatus = envelope.status;
-    if (businessStatus !== undefined && Number(businessStatus) >= 500) {
+    const remoteMessage = typeof envelope.message === "string" ? envelope.message.trim() : "";
+    if (submitted && businessStatus !== undefined && Number(businessStatus) >= 500) {
       fail(
         "REMOTE_OUTCOME_UNKNOWN",
         "The Boolean search may have been recorded remotely. Check search history before submitting it again.",
-        { endpoint: path, status: businessStatus },
+        { endpoint: path, status: businessStatus, ...(remoteMessage ? { remote_message: remoteMessage } : {}) },
       );
     }
-    fail("REMOTE_API_ERROR", String(envelope.message ?? `${path} failed`), {
+    fail("REMOTE_API_ERROR", remoteMessage || `${path} failed (status ${businessStatus})`, {
       endpoint: path,
       status: businessStatus,
+      ...(remoteMessage ? { remote_message: remoteMessage } : {}),
     });
   }
 }
@@ -142,7 +241,7 @@ function parseEnvelope(path, response, { submitted = false } = {}) {
       status: response.status,
     });
   }
-  statusError(path, response.status, envelope);
+  statusError(path, response.status, envelope, { submitted });
   return envelope.t;
 }
 
@@ -198,7 +297,7 @@ function readInteger(value) {
   return null;
 }
 
-function requestPayload({ databaseId, query, sessionId = "", semanticElementId, size = 1, showAbstracts = false }) {
+function requestPayload({ databaseId, query, sessionId = "", semanticElementId, size = 1, showAbstracts = false, searchType }) {
   const shared = {
     dbs: [databaseId],
     start: 0,
@@ -221,9 +320,10 @@ function requestPayload({ databaseId, query, sessionId = "", semanticElementId, 
       eid: semanticElementId,
     },
   };
-  return sessionId
-    ? { ...shared, searchType: "boolean-semantic", semanticParam: { ...shared.semanticParam, stxt: "" } }
-    : { ...shared, searchType: "boolean", fromSource: "boolean" };
+  const resolvedType = searchType ?? (sessionId ? "boolean-semantic" : "boolean");
+  return resolvedType === "boolean-semantic"
+    ? { ...shared, searchType: resolvedType, semanticParam: { ...shared.semanticParam, stxt: "" } }
+    : { ...shared, searchType: resolvedType, fromSource: "boolean" };
 }
 
 function normalizeSemanticElementId(value) {
@@ -251,33 +351,39 @@ export function createFusionBooleanSearchApi({
   let executionSubmitted = false;
 
   return {
-    async post(path, payload, { createsSearch = false } = {}) {
+    async post(path, payload, { createsSearch = false, retryOnTimeout = false, timeoutMs: reqTimeoutMs } = {}) {
       if (signal?.aborted) throwCancelled(path, executionSubmitted);
       if (createsSearch) executionSubmitted = true;
+      const maxAttempts = retryOnTimeout && !createsSearch ? 2 : 1;
+      const effectiveTimeoutMs = reqTimeoutMs ?? timeoutMs;
       let response;
-      try {
-        response = await fetchImpl({
-          url: `${normalizedBase}${path}`,
-          method: "POST",
-          headers: {
-            Accept: "application/json",
-            "Content-Type": "application/json",
-            Authorization: authorization,
-            "User-Agent": "fusion-search-plugin/0.4",
-          },
-          body: JSON.stringify(payload),
-          timeoutMs,
-        });
-      } catch (error) {
-        if (signal?.aborted) throwCancelled(path, executionSubmitted);
-        if (createsSearch) {
-          fail(
-            "REMOTE_OUTCOME_UNKNOWN",
-            "The Boolean search may have been recorded remotely. Check search history before submitting it again.",
-            { endpoint: path },
-          );
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        try {
+          response = await fetchImpl({
+            url: `${normalizedBase}${path}`,
+            method: "POST",
+            headers: {
+              Accept: "application/json",
+              "Content-Type": "application/json",
+              Authorization: authorization,
+              "User-Agent": "fusion-search-plugin/0.4",
+            },
+            body: JSON.stringify(payload),
+            timeoutMs: effectiveTimeoutMs,
+          });
+          break;
+        } catch (error) {
+          if (signal?.aborted) throwCancelled(path, executionSubmitted);
+          if (createsSearch) {
+            fail(
+              "REMOTE_OUTCOME_UNKNOWN",
+              "The Boolean search may have been recorded remotely. Check search history before submitting it again.",
+              { endpoint: path },
+            );
+          }
+          if (attempt < maxAttempts && isTimeoutError(error)) continue;
+          throw error;
         }
-        throw error;
       }
       if (signal?.aborted) throwCancelled(path, executionSubmitted);
       if (!isObject(response) || typeof response.status !== "number") {
@@ -303,19 +409,44 @@ export function createFusionBooleanSearchApi({
 }
 
 async function executeSearch(api, input, signal, onSessionCreated, preferredSemanticElementId, {
+  authorization,
+  catalogCache,
   searchLock,
   snapshots,
   registry,
+  deadlineMs = Date.now() + FUSION_TOOL_DEADLINE_MS,
 } = {}) {
+  const remainingMs = () => deadlineMs - Date.now();
+  const clampedTimeout = (baseMs) => Math.max(1_000, Math.min(baseMs, remainingMs()));
+
   if (signal?.aborted) fail("CANCELLED", "Fusion Search request was cancelled");
-  const catalog = await api.post(ENDPOINTS.databases, {});
-  const databaseId = resolveDatabaseId(catalog, input.database);
+  let catalog = catalogCache?.get(authorization) ?? null;
+  let fetchedCatalog = false;
+  if (catalog === null) {
+    catalog = await api.post(ENDPOINTS.databases, {}, { retryOnTimeout: true, timeoutMs: clampedTimeout(FUSION_PREFLIGHT_TIMEOUT_MS) });
+    fetchedCatalog = true;
+  }
+  let databaseId;
+  try {
+    databaseId = resolveDatabaseId(catalog, input.database);
+  } catch (err) {
+    if (!fetchedCatalog && err?.code === "DATABASE_NOT_FOUND") {
+      // A cached partial catalog must not poison other databases for the full TTL.
+      const fresh = await api.post(ENDPOINTS.databases, {}, { retryOnTimeout: true, timeoutMs: clampedTimeout(FUSION_PREFLIGHT_TIMEOUT_MS) });
+      databaseId = resolveDatabaseId(fresh, input.database);
+      catalog = fresh;
+      fetchedCatalog = true;
+    } else {
+      throw err;
+    }
+  }
+  if (fetchedCatalog) catalogCache?.set(authorization, catalog);
 
   if (signal?.aborted) fail("CANCELLED", "Fusion Search request was cancelled");
   const validation = await api.post(ENDPOINTS.validate, {
     dbIds: [databaseId],
     boolterm: input.query,
-  });
+  }, { retryOnTimeout: true, timeoutMs: clampedTimeout(FUSION_PREFLIGHT_TIMEOUT_MS) });
   if (validation !== true) {
     fail("QUERY_VALIDATION_FAILED", "The Fusion Search service rejected the Boolean query.", {
       endpoint: ENDPOINTS.validate,
@@ -324,7 +455,7 @@ async function executeSearch(api, input, signal, onSessionCreated, preferredSema
 
   let semanticElementId = normalizeSemanticElementId(preferredSemanticElementId);
   if (!semanticElementId) {
-    const selected = await api.post(ENDPOINTS.selectSemanticElement, {});
+    const selected = await api.post(ENDPOINTS.selectSemanticElement, {}, { retryOnTimeout: true, timeoutMs: clampedTimeout(FUSION_PREFLIGHT_TIMEOUT_MS) });
     semanticElementId = readSemanticElementId(selected);
   }
   if (!semanticElementId) {
@@ -341,17 +472,31 @@ async function executeSearch(api, input, signal, onSessionCreated, preferredSema
   // has been sent when the lock times out, so SEARCH_BUSY is safe to retry.
   const releaseLock = searchLock ? await searchLock.acquire({ signal }) : () => {};
   try {
-    return await executeAndFreeze(api, input, signal, onSessionCreated, databaseId, semanticElementId, { snapshots, registry });
+    if (remainingMs() < 25_000) {
+      fail(
+        "SEARCH_BUSY",
+        "Insufficient time budget remaining to safely submit the Boolean search. Nothing was sent; retry this exact search shortly.",
+      );
+    }
+    return await executeAndFreeze(api, input, signal, onSessionCreated, databaseId, semanticElementId, {
+      snapshots,
+      registry,
+      clampedTimeout,
+    });
   } finally {
     releaseLock();
   }
 }
 
-async function executeAndFreeze(api, input, signal, onSessionCreated, databaseId, semanticElementId, { snapshots, registry }) {
+async function executeAndFreeze(api, input, signal, onSessionCreated, databaseId, semanticElementId, {
+  snapshots,
+  registry,
+  clampedTimeout = (baseMs) => baseMs,
+}) {
   const executed = await api.post(
     ENDPOINTS.execute,
     requestPayload({ databaseId, query: input.query, semanticElementId }),
-    { createsSearch: true },
+    { createsSearch: true, timeoutMs: clampedTimeout(FUSION_BOOLEAN_SEARCH_TIMEOUT_MS) },
   );
   const sessionId = readSessionId(executed);
   if (!sessionId) {
@@ -378,15 +523,80 @@ async function executeAndFreeze(api, input, signal, onSessionCreated, databaseId
         size: FUSION_BOOLEAN_SEARCH_RESULT_LIMIT,
         showAbstracts: true,
       }),
+      { timeoutMs: clampedTimeout(FUSION_BOOLEAN_SEARCH_TIMEOUT_MS) },
     );
   } catch (error) {
-    if (error?.code === "REMOTE_AUTH_REJECTED" || error?.code === "REMOTE_OUTCOME_UNKNOWN") {
+    if (
+      error?.code === "REMOTE_AUTH_REJECTED"
+      || error?.code === "REMOTE_OUTCOME_UNKNOWN"
+      || error?.code === "CANCELLED"
+    ) {
       throw error;
+    }
+    const remoteMsg = String(error?.remote_message ?? "").trim();
+    if ((error?.code === "REMOTE_API_ERROR" || error?.code === "REMOTE_HTTP_ERROR") && Number(error?.status) >= 500) {
+      let confirmedZeroHits = ZERO_HIT_MESSAGE_RE.test(remoteMsg);
+      try {
+        const probe = await api.post(
+          ENDPOINTS.overview,
+          requestPayload({
+            databaseId,
+            query: input.query,
+            sessionId,
+            semanticElementId,
+            size: 1,
+            showAbstracts: false,
+            searchType: "boolean",
+          }),
+          { timeoutMs: clampedTimeout(FUSION_PREFLIGHT_TIMEOUT_MS) },
+        );
+        if (isObject(probe)) {
+          const probeSessionId = readSessionId(probe);
+          if (!probeSessionId || probeSessionId === sessionId) {
+            const probeHits = readInteger(probe.hitCounts);
+            const probeEmpty = !Array.isArray(probe.resultList) || probe.resultList.length === 0;
+            if (probeHits === 0 && probeEmpty) confirmedZeroHits = true;
+            else if ((probeHits !== null && probeHits > 0) || !probeEmpty) confirmedZeroHits = false;
+          }
+        }
+      } catch (probeError) {
+        if (
+          probeError?.code === "REMOTE_AUTH_REJECTED"
+          || probeError?.code === "REMOTE_OUTCOME_UNKNOWN"
+          || probeError?.code === "CANCELLED"
+        ) {
+          throw probeError;
+        }
+        const probeMsg = String(probeError?.remote_message ?? "").trim();
+        if (ZERO_HIT_MESSAGE_RE.test(probeMsg)) confirmedZeroHits = true;
+      }
+      if (confirmedZeroHits) {
+        if (snapshots) {
+          snapshots.freeze(buildResultSnapshot({ sessionId, rows: [], endpoint: ENDPOINTS.overview }));
+          registry?.rememberSession(sessionId, input.database);
+        }
+        return { ok: true, database: input.database, total_hits: 0, session_id: sessionId };
+      }
+      fail(
+        "RESULT_SESSION_READ_FAILED",
+        `The search session was created, but its overview returned status ${error.status}${remoteMsg ? `: ${remoteMsg}` : ""}. Retry with the returned session_id instead of rerunning the query.`,
+        {
+          endpoint: ENDPOINTS.overview,
+          session_id: sessionId,
+          status: error.status,
+          ...(remoteMsg ? { remote_message: remoteMsg } : {}),
+        },
+      );
     }
     fail(
       "RESULT_SESSION_READ_FAILED",
       "The search session was created, but its total hit count could not be read. Retry with the returned session_id instead of rerunning the query.",
-      { endpoint: ENDPOINTS.overview, session_id: sessionId },
+      {
+        endpoint: ENDPOINTS.overview,
+        session_id: sessionId,
+        ...(error?.status !== undefined ? { status: error.status } : {}),
+        ...(remoteMsg ? { remote_message: remoteMsg } : {}),
+      },
     );
   }
   if (!isObject(overview)) {
@@ -402,19 +612,20 @@ async function executeAndFreeze(api, input, signal, onSessionCreated, databaseId
       session_id: sessionId,
     });
   }
+  const totalHits = readInteger(overview.hitCounts);
+  const isEmptyZeroHit = totalHits === 0 && (!Array.isArray(overview.resultList) || overview.resultList.length === 0);
   const isSemanticSorted =
     String(overview.fromSource ?? "").trim().toLowerCase() === "boolean-semantic"
     || overview.semSortCounts !== undefined
     || (Array.isArray(overview.resultList)
       && overview.resultList.some((record) => isObject(record) && record.semanticSort !== undefined));
-  if (!isSemanticSorted) {
+  if (!isSemanticSorted && !isEmptyZeroHit) {
     fail(
       "SEMANTIC_SORT_UNAVAILABLE",
       "The service did not confirm semantic sorting for this session; no unranked session was returned.",
       { endpoint: ENDPOINTS.overview, session_id: sessionId },
     );
   }
-  const totalHits = readInteger(overview.hitCounts);
   if (totalHits === null) {
     fail("REMOTE_RESPONSE_INVALID", "The search overview did not return a valid total hit count", {
       endpoint: ENDPOINTS.overview,
@@ -422,9 +633,10 @@ async function executeAndFreeze(api, input, signal, onSessionCreated, databaseId
     });
   }
   if (snapshots) {
+    const rows = isEmptyZeroHit ? [] : (overview.resultList ?? []);
     let snapshot;
     try {
-      snapshot = buildResultSnapshot({ sessionId, rows: overview.resultList ?? [], endpoint: ENDPOINTS.overview });
+      snapshot = buildResultSnapshot({ sessionId, rows, endpoint: ENDPOINTS.overview });
     } catch (error) {
       if (error?.code) error.session_id = sessionId;
       throw error;
@@ -433,7 +645,7 @@ async function executeAndFreeze(api, input, signal, onSessionCreated, databaseId
     // The raw rows carry what fusion_full_text needs (ssId, anId, dbName, ti);
     // registering them here lets a reader open any listed record without paging.
     registry?.rememberSession(sessionId, input.database);
-    registry?.rememberRecords(sessionId, overview.resultList ?? []);
+    registry?.rememberRecords(sessionId, rows);
   }
   return { ok: true, database: input.database, total_hits: totalHits, session_id: sessionId };
 }
@@ -446,6 +658,7 @@ export async function executeBooleanSearch({
   api,
   signal,
   semanticElementId,
+  catalogCache,
   searchLock,
   snapshots,
   registry,
@@ -459,8 +672,8 @@ export async function executeBooleanSearch({
       input,
       signal,
       (createdSessionId) => { sessionId = createdSessionId; },
-      semanticElementId,
-      { searchLock, snapshots, registry },
+      input.elementId || semanticElementId,
+      { authorization, catalogCache, searchLock, snapshots, registry },
     );
   } catch (error) {
     const result = toErrorResult(error);

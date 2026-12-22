@@ -16,8 +16,10 @@
  * request and lets the provider decide.
  */
 
-export const RECORD_REGISTRY_MAX_RECORDS = 2000;
-export const RECORD_REGISTRY_MAX_SESSIONS = 200;
+import { cleanMarkup, firstDetailText } from "./semantic-result-page.mjs";
+
+export const RECORD_REGISTRY_MAX_RECORDS = 40_000;
+export const RECORD_REGISTRY_MAX_SESSIONS = 500;
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -55,7 +57,8 @@ export function createRecordRegistry({
     /** Remember which database a Boolean search session was run against. */
     rememberSession(sessionId, database) {
       const id = text(sessionId);
-      const db = text(database).toUpperCase();
+      const rawDb = text(database).toUpperCase();
+      const db = rawDb === "CTTXT" ? "CNTXT" : rawDb;
       if (!id || !db) return;
       sessions.delete(id);
       sessions.set(id, db);
@@ -66,21 +69,40 @@ export function createRecordRegistry({
     rememberRecords(sessionId, rows) {
       const session = text(sessionId);
       if (!Array.isArray(rows)) return;
+      const isBlankTitle = (t) => !t || t === "(untitled)";
       for (const row of rows) {
         if (!isObject(row)) continue;
         const pnId = text(row.pnId);
         const members = publicationMembers(pnId);
         if (members.length === 0) continue;
+        const rawDb = text(row.dbName).toUpperCase() || sessions.get(session) || "";
+        const rawTitle = typeof row.ti === "string" ? cleanMarkup(row.ti).trim() : firstDetailText(row.ti);
         const record = {
           pnId,
           anId: text(row.anId),
-          database: text(row.dbName).toUpperCase() || sessions.get(session) || "",
+          database: rawDb === "CTTXT" ? "CNTXT" : rawDb,
           sessionId: text(row.ssId) || session,
-          title: text(row.ti),
+          title: isBlankTitle(rawTitle) ? "" : rawTitle,
         };
         for (const member of members) {
+          const existing = records.get(member);
           records.delete(member);
-          records.set(member, record);
+          if (existing && existing.database === "CNTXT" && record.database !== "CNTXT") {
+            // Preserve the CNTXT entry (most reliable full-text session) while backfilling missing metadata.
+            records.set(member, {
+              ...existing,
+              anId: existing.anId || record.anId,
+              title: isBlankTitle(existing.title) ? record.title : existing.title,
+            });
+          } else if (existing) {
+            records.set(member, {
+              ...record,
+              anId: record.anId || existing.anId,
+              title: isBlankTitle(record.title) ? existing.title : record.title,
+            });
+          } else {
+            records.set(member, record);
+          }
         }
       }
       evictOldest(records, maxRecords);

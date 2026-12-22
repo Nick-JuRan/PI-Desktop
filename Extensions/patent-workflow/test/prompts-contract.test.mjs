@@ -1,0 +1,192 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+
+const repoRoot = join(import.meta.dirname, "..", "..", "..");
+const pwManifest = JSON.parse(readFileSync(join(repoRoot, "Extensions", "patent-workflow", "manifest.json"), "utf8"));
+const fsManifest = JSON.parse(readFileSync(join(repoRoot, "Extensions", "fusion-search", "manifest.json"), "utf8"));
+
+const validPluginTools = new Set([
+  ...pwManifest.contributes.agentTools.map((t) => `plugin_local_patent_workflow_${t.name}`),
+  ...fsManifest.contributes.agentTools.map((t) => `plugin_local_fusion_search_${t.name}`),
+]);
+
+const SUBAGENTS = [
+  "patent-splitter.md",
+  "patent-analyst.md",
+  "patent-classifier.md",
+  "patent-keyworder.md",
+  "patent-claim-charter.md",
+  "patent-searcher.md",
+  "patent-screener.md",
+  "patent-reader.md",
+];
+
+const SKILLS = [
+  "patent-analyse/SKILL.md",
+  "patent-presearch/SKILL.md",
+  "patent-search-workflow/SKILL.md",
+];
+
+test("all 8 patent subagents declare valid plugin tool names, stay under 64 KiB, and drop shared Markdown state", () => {
+  for (const file of SUBAGENTS) {
+    const content = readFileSync(join(repoRoot, ".agents", "subagents", file), "utf8");
+    const bytes = Buffer.byteLength(content, "utf8");
+    assert.ok(bytes < 64 * 1024, `${file} exceeds 64 KiB (${bytes})`);
+
+    const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content);
+    assert.ok(fm, `${file} missing frontmatter`);
+    const toolsMatch = /^tools:\s*\[(.*?)\]/m.exec(fm[1]);
+    assert.ok(toolsMatch, `${file} missing tools list`);
+    const tools = toolsMatch[1].split(",").map((s) => s.trim()).filter(Boolean);
+    for (const tool of tools) {
+      if (tool.startsWith("plugin_local_")) {
+        assert.ok(validPluginTools.has(tool), `${file} references unknown plugin tool '${tool}'`);
+      }
+    }
+
+    assert.equal(content.includes("特征对比表.md"), false, `${file} still references 特征对比表.md`);
+    assert.equal(content.includes("PUT >$:"), false, `${file} still uses Edit PUT >$:`);
+    assert.equal(content.includes("语义基准-权"), false, `${file} still references markdown baseline file`);
+  }
+
+  // Verify patent-classifier uses nested batch interface, respects 40-item cap, and omits claim_no on get_application
+  const classifier = readFileSync(join(repoRoot, ".agents", "subagents", "patent-classifier.md"), "utf8");
+  assert.match(classifier, /keywords:\s*\[/);
+  assert.match(classifier, /codes:\s*\[/);
+  assert.match(classifier, /40/);
+  assert.match(classifier, /pw_application\(\{\s*action:\s*"get_application",(?![^}]*\bclaim_no\b)/);
+
+  // Verify patent-keyworder omits claim_no on get_application and avoids contradictory vibrat+ example
+  const keyworder = readFileSync(join(repoRoot, ".agents", "subagents", "patent-keyworder.md"), "utf8");
+  assert.match(keyworder, /pw_application\(\{\s*action:\s*"get_application",(?![^}]*\bclaim_no\b)/);
+  assert.equal(keyworder.includes("vibrat+"), false, "patent-keyworder must not contain contradictory vibrat+ example");
+
+  // Verify patent-analyst supports claim-group Mode 1 + Stage-2 post-search CK reassessment Mode 2
+  const analyst = readFileSync(join(repoRoot, ".agents", "subagents", "patent-analyst.md"), "utf8");
+  assert.equal(analyst.includes("skill:patent-analyse"), false, "patent-analyst must not declare skill:patent-analyse");
+  assert.match(analyst, /^permission:\s*auto$/m);
+  assert.match(analyst, /target_claims/);
+  assert.match(analyst, /algorithm_flow/);
+  assert.match(analyst, /effect_improvements/);
+  assert.match(analyst, /pre_search_ck/);
+  assert.match(analyst, /dependent_substantive/);
+  assert.match(analyst, /save_feature_ck_assessments/);
+  assert.match(analyst, /ck_refutable/);
+  assert.match(analyst, /requires_search/);
+
+  // Verify patent-searcher delegates to patent-screener (without pasting session_id), keeps permission: auto, and absorbs claim-group gaps + two-layer feedback
+  const searcher = readFileSync(join(repoRoot, ".agents", "subagents", "patent-searcher.md"), "utf8");
+  assert.equal(searcher.includes("1✓ 2✓"), false);
+  assert.equal(searcher.includes("plugin_local_patent_workflow_pw_summary"), false);
+  assert.match(searcher, /^permission:\s*auto$/m);
+  assert.match(searcher, /cutoff_date/);
+  assert.match(searcher, /element_id/);
+  assert.match(searcher, /get_search_context/);
+  assert.match(searcher, /Task\(agent:\s*"patent-screener"\)/);
+  assert.equal(searcher.includes('Task(agent: "patent-reader")'), false, "patent-searcher must not dispatch patent-reader directly");
+  assert.match(searcher, /batch_feedback/);
+  assert.match(searcher, /effective_max_rounds/);
+  assert.match(searcher, /previous_reader_feedback/);
+  assert.match(searcher, /independent_gaps/);
+  assert.match(searcher, /dependent_gaps/);
+  assert.match(searcher, /不要在简报文本里手抄 `session_id`/);
+
+  // Verify patent-screener (Layer 2) has result_page + pw_reader_coord, NO full_text, high-recall rule, parallel reader dispatch, and 0-child concurrency-cap recovery
+  const screener = readFileSync(join(repoRoot, ".agents", "subagents", "patent-screener.md"), "utf8");
+  assert.match(screener, /^permission:\s*auto$/m);
+  assert.match(screener, /plugin_local_fusion_search_fusion_semantic_result_page/);
+  assert.match(screener, /plugin_local_patent_workflow_pw_reader_coord/);
+  assert.equal(screener.includes("plugin_local_fusion_search_fusion_full_text"), false, "patent-screener must not declare fusion_full_text");
+  assert.equal(screener.includes("pw_search_coord"), false, "patent-screener must not declare pw_search_coord");
+  assert.match(screener, /禁止.*get_reader_batch|绝不调用 `get_reader_batch`/);
+  assert.match(screener, /唯一可信来源/);
+  assert.match(screener, /include_anid:\s*true/);
+  assert.match(screener, /扫完页面后一次性批量/);
+  assert.match(screener, /dispatched_batch_ids/);
+  assert.match(screener, /claim_documents/);
+  assert.match(screener, /reader_batches/);
+  assert.match(screener, /Task\(agent:\s*"patent-reader"\)/);
+  assert.match(screener, /finish_shard/);
+  assert.match(screener, /严禁.*60%\/70%/);
+  assert.match(screener, /already running for this session/);
+  assert.match(screener, /0 个直属 `patent-reader` 启动/);
+  assert.match(screener, /TaskWait\(mode:\s*"any",\s*minCompleted:\s*1/);
+  assert.match(screener, /重新扫读 `assigned_pages`/);
+  assert.match(screener, /不要把已关闭的 `batch_id` 当作可复用批次传回/);
+  assert.match(screener, /R1-S1-B1/);
+  assert.equal(/`B[12]`/.test(screener), false, "patent-screener must not cite bare B1/B2 batch IDs");
+
+  // Verify patent-reader (Layer 3) has full_text + pw_reader_coord, NO result_page, hard-capped <=3 full texts, and evaluates whole target_claims group
+  const reader = readFileSync(join(repoRoot, ".agents", "subagents", "patent-reader.md"), "utf8");
+  assert.match(reader, /^permission:\s*auto$/m);
+  assert.match(reader, /plugin_local_fusion_search_fusion_full_text/);
+  assert.match(reader, /plugin_local_patent_workflow_pw_reader_coord/);
+  assert.equal(reader.includes("plugin_local_fusion_search_fusion_semantic_result_page"), false, "patent-reader must not declare fusion_semantic_result_page");
+  assert.equal(reader.includes("pw_search_coord"), false, "patent-reader must not declare pw_search_coord");
+  assert.match(reader, /禁止调用 `get_shard_brief` \/ `claim_documents` \/ `finish_shard`/);
+  assert.match(reader, /get_reader_batch/);
+  assert.match(reader, /batch_id/);
+  assert.match(reader, /BATCH_ID_REQUIRED/);
+  assert.match(reader, /record_evaluation/);
+  assert.match(reader, /valuable/);
+  assert.match(reader, /irrelevant/);
+  assert.match(reader, /finish_reader_batch/);
+  assert.match(reader, /LEASE_LOST/);
+  assert.match(reader, /最多只精读 3 篇全文/);
+  assert.match(reader, /target_claims/);
+
+  // Verify patent-claim-charter dropped 4c table merge mode and binds Stage-1 pre_search CK
+  const charter = readFileSync(join(repoRoot, ".agents", "subagents", "patent-claim-charter.md"), "utf8");
+  assert.equal(charter.includes("任务模式：整理总表"), false);
+  assert.match(charter, /save_feature_ck_assessments/);
+  assert.match(charter, /certain_ck/);
+});
+
+test("all 3 patent skills use SQLite workflow tools and drop shared Markdown orchestration", () => {
+  for (const rel of SKILLS) {
+    const content = readFileSync(join(repoRoot, ".agents", "skills", rel), "utf8");
+    assert.equal(content.includes("特征对比表.md"), false, `${rel} still references 特征对比表.md`);
+    assert.equal(content.includes("特征基准.md"), false, `${rel} still references 特征基准.md`);
+    assert.equal(content.includes("语义基准-权"), false, `${rel} still references markdown baseline`);
+    assert.equal(content.includes("阅读日志-权"), false, `${rel} still references markdown reader log`);
+    assert.equal(content.includes("检索日志-权"), false, `${rel} still references markdown search log`);
+  }
+
+  const wf = readFileSync(join(repoRoot, ".agents", "skills", "patent-search-workflow", "SKILL.md"), "utf8");
+  assert.match(wf, /get_workflow_status/);
+  assert.match(wf, /get_case_summary/);
+  assert.match(wf, /Maximum subagent depth = 3/);
+  assert.match(wf, /8 个专利子代理/);
+  assert.match(wf, /patent-screener/);
+  assert.match(wf, /target_claims/);
+  assert.match(wf, /needs_ck_reassessment/);
+  assert.match(wf, /requires_search_features/);
+  assert.match(wf, /effective_verdict/);
+  assert.ok(wf.includes(`local.patent-workflow >= ${pwManifest.version}`), `workflow skill must require local.patent-workflow >= ${pwManifest.version}`);
+  assert.ok(wf.includes(`local.fusion-search >= ${fsManifest.version}`), `workflow skill must require local.fusion-search >= ${fsManifest.version}`);
+
+  const forkMd = readFileSync(join(repoRoot, "FORK.md"), "utf8");
+  assert.equal(/`\.agents\/`,/.test(forkMd), false, "FORK.md must not list bare .agents/ as fork-only");
+  assert.match(forkMd, /`\.agents\/subagents\/`/);
+
+  const analyseSkill = readFileSync(join(repoRoot, ".agents", "skills", "patent-analyse", "SKILL.md"), "utf8");
+  assert.match(analyseSkill, /target_claims/);
+
+  const fsReadme = readFileSync(join(repoRoot, "Extensions", "fusion-search", "README.md"), "utf8");
+  const fsEnSpec = readFileSync(join(repoRoot, "docs", "spec", "90-fork", "03-fusion-search.md"), "utf8");
+  const fsZhSpec = readFileSync(join(repoRoot, "docs", "zh-CN", "spec", "90-fork", "03-fusion-search.md"), "utf8");
+  for (const [label, doc] of [["fusion-search README", fsReadme], ["EN 03-fusion-search", fsEnSpec], ["ZH 03-fusion-search", fsZhSpec]]) {
+    assert.ok(doc.includes(`v${fsManifest.version}`), `${label} must reference v${fsManifest.version}`);
+    assert.equal(/60 s/.test(doc), false, `${label} must not contain stale 60 s SEARCH_BUSY wait`);
+    assert.match(doc, /90 s/);
+  }
+
+  const enSpec = readFileSync(join(repoRoot, "docs", "spec", "90-fork", "10-patent-workflow.md"), "utf8");
+  const zhSpec = readFileSync(join(repoRoot, "docs", "zh-CN", "spec", "90-fork", "10-patent-workflow.md"), "utf8");
+  for (const token of [`v${pwManifest.version}`, "target_claims", "feature_ck_assessments", "effective_verdict", "MAX_SHARDS = 2", "R1-S1-B1", "PREMATURE_LIBRARY_STOP"]) {
+    assert.ok(enSpec.includes(token), `EN spec must reference ${token}`);
+    assert.ok(zhSpec.includes(token), `ZH spec must reference ${token}`);
+  }
+});

@@ -254,3 +254,76 @@ test("cancellation before result retrieval is reported", async () => {
   assert.equal(result.error.code, "CANCELLED");
   assert.equal(calls, 0);
 });
+
+test("include_anid exposes raw anId only when explicitly requested", async () => {
+  const fetchImpl = async () => envelope({
+    ssId: "SESSION-1",
+    listCounts: 1,
+    page: 1,
+    resultList: [{ ...makeRecord(), anId: "CN202210001234.5" }],
+  });
+  const omitted = await executeSemanticResultPage({
+    args: { session_id: "SESSION-1", page: 1 },
+    authorization: "Bearer TOKEN",
+    fetchImpl,
+  });
+  assert.equal(Object.hasOwn(omitted.records[0], "anId"), false);
+
+  const included = await executeSemanticResultPage({
+    args: { session_id: "SESSION-1", page: 1, include_anid: true },
+    authorization: "Bearer TOKEN",
+    fetchImpl,
+  });
+  assert.equal(included.records[0].anId, "CN202210001234.5");
+
+  const invalid = await executeSemanticResultPage({
+    args: { session_id: "SESSION-1", page: 1, include_anid: "yes" },
+    authorization: "Bearer TOKEN",
+    fetchImpl,
+  });
+  assert.equal(invalid.ok, false);
+  assert.equal(invalid.error.code, "INVALID_INPUT");
+});
+
+test("cleanMarkup preserves entity-encoded comparisons like &lt;T1...&gt; while stripping real tags", async () => {
+  const record = makeRecord();
+  record.abview = [{ indexCnName: "摘要", value: "<p>温度&lt;T1且压力&gt;P1时启动。</p>" }];
+  const result = await executeSemanticResultPage({
+    args: { session_id: "SESSION-1", page: 1 },
+    authorization: "Bearer TOKEN",
+    fetchImpl: async () => envelope({ ssId: "SESSION-1", listCounts: 1, resultList: [record] }),
+  });
+  assert.equal(result.records[0].abview, "温度<T1且压力>P1时启动。");
+});
+
+test("missing or blank title falls back to (untitled) while missing pnId still fails", async () => {
+  const record = makeRecord({ ti: "" });
+  const ok = await executeSemanticResultPage({
+    args: { session_id: "SESSION-1", page: 1 },
+    authorization: "Bearer TOKEN",
+    fetchImpl: async () => envelope({ ssId: "SESSION-1", listCounts: 1, resultList: [record] }),
+  });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.records[0].ti, "(untitled)");
+
+  const bad = await executeSemanticResultPage({
+    args: { session_id: "SESSION-1", page: 1 },
+    authorization: "Bearer TOKEN",
+    fetchImpl: async () => envelope({ ssId: "SESSION-1", listCounts: 1, resultList: [{ ssId: "SESSION-1", ti: "No pnId", simVal: 90, semanticSort: 1 }] }),
+  });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.error.code, "REMOTE_RESPONSE_INVALID");
+});
+
+test("cleanMarkup strips entity-encoded HTML/XML markup while preserving <T1...> comparisons", async () => {
+  const record = makeRecord();
+  record.abview = [{ indexCnName: "摘要", value: "&lt;p&gt;温度&lt;T1且压力&gt;P1时启动。&lt;/p&gt;" }];
+  record.clms = [{ indexCnName: "主权", value: "&lt;business:ClaimText&gt;1.一种装置。&lt;/business:ClaimText&gt;" }];
+  const result = await executeSemanticResultPage({
+    args: { session_id: "SESSION-1", page: 1 },
+    authorization: "Bearer TOKEN",
+    fetchImpl: async () => envelope({ ssId: "SESSION-1", listCounts: 1, resultList: [record] }),
+  });
+  assert.equal(result.records[0].abview, "温度<T1且压力>P1时启动。");
+  assert.equal(result.records[0].clms, "1.一种装置。");
+});

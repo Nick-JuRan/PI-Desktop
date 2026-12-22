@@ -127,6 +127,7 @@
 - [07-transcript-reads-and-history-pages.md](90-fork/07-transcript-reads-and-history-pages.md)
 - [08-follow-scroll-release.md](90-fork/08-follow-scroll-release.md)
 - [09-no-builtin-subagents.md](90-fork/09-no-builtin-subagents.md)
+- [10-patent-workflow.md](90-fork/10-patent-workflow.md)
 
 ## ADR
 - [../adr/README.md](../adr/README.md)

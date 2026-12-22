@@ -23,6 +23,9 @@ export function toErrorResult(error) {
         message: error instanceof Error ? error.message : String(error),
         ...(error.endpoint ? { endpoint: error.endpoint } : {}),
         ...(error.status !== undefined ? { status: error.status } : {}),
+        ...(error.session_id ? { session_id: error.session_id } : {}),
+        ...(error.remote_message ? { remote_message: error.remote_message } : {}),
+        ...(Array.isArray(error.violations) ? { violations: error.violations } : {}),
       },
     };
   }

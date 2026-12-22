@@ -6,6 +6,7 @@ let activeSemanticElementId = null;
 let tokenManager = null;
 let recordRegistry = null;
 let resultSnapshots = null;
+let catalogCache = null;
 let searchLock = null;
 let implementations = null;
 let toErrorResult = (error) => ({
@@ -21,13 +22,14 @@ function getContribution(name) {
 
 async function loadImplementations() {
   if (!implementations) {
-    const [toolExecutor, tokenManagerModule, recordRegistryModule, resultSnapshotModule] = await Promise.all([
+    const [toolExecutor, tokenManagerModule, recordRegistryModule, resultSnapshotModule, booleanSearchModule] = await Promise.all([
       import("./src/tool-executor.mjs"),
       import("./src/token-manager.mjs"),
       import("./src/record-registry.mjs"),
       import("./src/result-snapshot.mjs"),
+      import("./src/boolean-search.mjs"),
     ]);
-    implementations = { toolExecutor, tokenManagerModule, recordRegistryModule, resultSnapshotModule };
+    implementations = { toolExecutor, tokenManagerModule, recordRegistryModule, resultSnapshotModule, booleanSearchModule };
   }
   return implementations;
 }
@@ -54,6 +56,14 @@ function getResultSnapshots() {
   return resultSnapshots;
 }
 
+/** In-memory `/dbAll` catalog cache cleared on token refresh. */
+function getCatalogCache() {
+  if (!catalogCache) {
+    catalogCache = implementations.booleanSearchModule.createCatalogCache();
+  }
+  return catalogCache;
+}
+
 /** Serializes session creation + overview across concurrent Boolean searches. */
 function getSearchLock() {
   if (!searchLock) {
@@ -73,6 +83,7 @@ async function onToolExecute(name, args, context) {
     return implementations.toolExecutor.executeFusionBooleanTool({
       ...common,
       ...(activeSemanticElementId ? { semanticElementId: activeSemanticElementId } : {}),
+      catalogCache: getCatalogCache(),
       searchLock: getSearchLock(),
       snapshots: getResultSnapshots(),
       registry: getRecordRegistry(),
@@ -142,6 +153,7 @@ async function onUnload() {
     tokenManager = null;
     recordRegistry = null;
     resultSnapshots = null;
+    catalogCache = null;
     searchLock = null;
     activeSemanticElementId = null;
     implementations = null;

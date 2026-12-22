@@ -1,5 +1,5 @@
 // Fork-only imports (separate statement so upstream import edits never conflict).
-import { dedupeSessionMessages } from "../../lib/session-transcript";
+import { clearDelegateCallsNeedHydration, markDelegateCallsNeedHydration, mergeFetchedDelegateRows } from "../../fork/delegate-rows/live-gate";
 import { TRANSCRIPT_CONTENT_LIMIT, TRANSCRIPT_DELEGATE_ROW_LIMIT } from "../../lib/transcript-reading";
 import { delegateCallClosure, delegateLoadKeysToDrop, openInlineDockCalls, openSubagentTabCalls, removableDelegateCalls, withoutDelegateRows } from "../../fork/delegate-rows/unload";
 import { registerSessionMessageRewrite } from "../../lib/session-transcript-updates";
@@ -480,10 +480,11 @@ export function createTranscriptSlice({
         // Fork: an unload while this read was in flight dropped the key, so
         // the rows it fetched are no longer wanted (90-fork/07 §2).
         if (delegateRowLoads.get(key) !== request) return;
+        clearDelegateCallsNeedHydration(sessionId, calls);
         if (rows.length === 0) return;
         const current = get();
         if (current.activeSessionId === sessionId) {
-          const messages = dedupeSessionMessages([...current.messages, ...rows]);
+          const messages = mergeFetchedDelegateRows(current.messages, rows);
           runtime.cacheSessionTranscript(sessionId, messages, current.sessionHistory[sessionId]);
           set((state) =>
             state.activeSessionId === sessionId && state.messages === current.messages
@@ -494,7 +495,7 @@ export function createTranscriptSlice({
         }
         const retained = current.retainedTranscripts[sessionId];
         if (retained) {
-          const messages = dedupeSessionMessages([...retained, ...rows]);
+          const messages = mergeFetchedDelegateRows(retained, rows);
           runtime.cacheSessionTranscript(sessionId, messages, current.sessionHistory[sessionId]);
           set((state) => ({
             retainedTranscripts: { ...state.retainedTranscripts, [sessionId]: messages },
@@ -529,16 +530,25 @@ export function createTranscriptSlice({
           : current.retainedTranscripts[sessionId];
       if (!base) return;
       const closure = delegateCallClosure(base, callIds);
+      const openTabs =
+        current.activeSessionId === sessionId
+          ? current.workPanelOpen
+            ? current.workPanelTabs
+            : []
+          : current.workPanelContexts?.[sessionId]?.open
+            ? (current.workPanelContexts[sessionId].tabs ?? [])
+            : [];
       const removable = removableDelegateCalls(base, closure, {
         parentRunning: current.runningSessions[sessionId] ?? false,
         pinnedCalls: new Set([
-          ...openSubagentTabCalls(base, current.workPanelTabs.map((tab) => tab.id)),
+          ...openSubagentTabCalls(base, openTabs.map((tab) => tab.id)),
           ...openInlineDockCalls(sessionId),
         ]),
       });
       for (const key of delegateLoadKeysToDrop(delegateRowLoads.keys(), sessionId, removable)) {
         delegateRowLoads.delete(key);
       }
+      markDelegateCallsNeedHydration(sessionId, removable);
       const filtered = withoutDelegateRows(base, removable);
       if (filtered === base) return;
       // Register the rewrite so projections treat it as a snapshot of the same

@@ -525,6 +525,15 @@ export function createSessionRuntime({ get, set }: StoreAccess): SessionRuntime 
           toolCallId: event.toolCallId,
           ...(toolStart?.toolName ? { toolName: toolStart.toolName } : {}),
           ...(toolStart ? { toolArgs: toolStart.args } : {}),
+          ...((toolStart?.parentToolCallId ?? envelope.parentToolCallId)
+            ? { parentToolCallId: toolStart?.parentToolCallId ?? envelope.parentToolCallId }
+            : {}),
+          ...((toolStart?.nestedParentToolCallId ?? envelope.nestedParentToolCallId)
+            ? { nestedParentToolCallId: toolStart?.nestedParentToolCallId ?? envelope.nestedParentToolCallId }
+            : {}),
+          ...((toolStart?.agentName ?? envelope.agentName)
+            ? { agentName: toolStart?.agentName ?? envelope.agentName }
+            : {}),
           toolCompletedAt: completedAt,
           toolDurationMs: toolStart
             ? Math.max(0, envelope.ts - Date.parse(toolStart.createdAt))

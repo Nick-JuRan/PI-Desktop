@@ -67,3 +67,37 @@ test("re-listing a record refreshes it instead of duplicating it", () => {
   registry.clear();
   assert.equal(registry.resolve("A1"), null);
 });
+
+test("CTTXT normalizes to CNTXT and CNTXT entries survive secondary or unknown-database re-listings", () => {
+  const registry = createRecordRegistry();
+  registry.rememberSession("S-CN", "CNTXT");
+  registry.rememberRecords("S-CN", [{ pnId: "CN123A", dbName: "CTTXT", ti: "CN title" }]);
+  assert.equal(registry.resolve("CN123A").database, "CNTXT");
+
+  registry.rememberRecords("S-UNKNOWN", [{ pnId: "CN123A", ti: "No db" }]);
+  assert.equal(registry.resolve("CN123A").database, "CNTXT");
+  assert.equal(registry.resolve("CN123A").sessionId, "S-CN");
+
+  registry.rememberSession("S-DWPI", "DWPI");
+  registry.rememberRecords("S-DWPI", [{ pnId: "CN123A", dbName: "DWPI", ti: "DWPI title" }]);
+  assert.equal(registry.resolve("CN123A").database, "CNTXT");
+  assert.equal(registry.resolve("CN123A").sessionId, "S-CN");
+});
+
+test("cleans wrapped/HTML titles, backfills missing anId/title across DBs, and canonicalizes CTTXT in rememberSession", () => {
+  const registry = createRecordRegistry();
+  registry.rememberSession("S-CT", "CTTXT");
+  assert.equal(registry.databaseForSession("S-CT"), "CNTXT");
+
+  registry.rememberRecords("S-CT", [{ pnId: "CN456A", ti: "(untitled)" }]);
+  assert.equal(registry.resolve("CN456A").title, "");
+  assert.equal(registry.resolve("CN456A").anId, "");
+
+  registry.rememberSession("S-DWPI", "DWPI");
+  registry.rememberRecords("S-DWPI", [{ pnId: "CN456A", anId: "CN202210000456.7", dbName: "DWPI", ti: [{ value: "<p>电机控制</p>" }] }]);
+  const resolved = registry.resolve("CN456A");
+  assert.equal(resolved.database, "CNTXT");
+  assert.equal(resolved.sessionId, "S-CT");
+  assert.equal(resolved.anId, "CN202210000456.7");
+  assert.equal(resolved.title, "电机控制");
+});

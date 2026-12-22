@@ -260,3 +260,13 @@ test("the safety cap is applied to the rendered text", async () => {
   assert.equal(typeof text, "string");
   assert.match(text, /\[全文超长，已截断于第 \d+ 段\]$/u);
 });
+
+test("full-text uses a 45s timeout and retries once on transient timeout", async () => {
+  assert.equal(FUSION_FULL_TEXT_TIMEOUT_MS, 45_000);
+  const timeoutErr = new Error("fetch timed out");
+  timeoutErr.code = "TIMEOUT";
+  const { calls, fetchImpl } = recordingFetch([timeoutErr, envelope({ fullTextHtml: FULL_TEXT_HTML })]);
+  const text = await executeFullText({ args: { pnId: "CN1A" }, authorization: "Bearer t", fetchImpl });
+  assert.equal(typeof text, "string");
+  assert.equal(calls.length, 2);
+});

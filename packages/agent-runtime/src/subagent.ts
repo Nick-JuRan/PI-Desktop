@@ -19,6 +19,8 @@
  *   already stopped calling tools. Only user Stop or `TaskStop` aborts it.
  */
 
+// Fork-only imports (separate statement so upstream import edits never conflict).
+import type { NestedChildConvergenceStep } from "./fork/nested-delegation-convergence.js";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -200,6 +202,7 @@ export type SubagentRunOptions = {
   initialMessages?: AgentMessage[];
   /** Internal report spillover must also respect the delegate's write scope. */
   writeScope?: readonly string[];
+  awaitPendingChildren?: (signal: AbortSignal) => Promise<NestedChildConvergenceStep | null>; // fork
 };
 
 /**
@@ -297,6 +300,7 @@ export class SubagentRun {
   private usage?: MessageUsage;
   private streamError?: { code: string; message: string };
   private mutationTermination?: { code: string; message: string };
+  private nestedConvergenceError?: { code: string; message: string }; // fork
   /** Set when a settled message reads as a cancel — `stopReason: "aborted"`, or
    * a local marker whose preserved cause name is `AbortError`. pi-ai can wrap
    * an abort that fired before the parent signal flipped, so this is the only
@@ -459,6 +463,27 @@ export class SubagentRun {
           await this.agent.continue();
           await this.agent.waitForIdle();
         } else {
+          // Fork: let a delegating subagent converge on its direct children before exiting.
+          if (
+            !this.turnAborted &&
+            !this.mutationTermination &&
+            !this.streamError &&
+            this.opts.awaitPendingChildren
+          ) {
+            const step = await this.opts.awaitPendingChildren(this.runSignal());
+            if (!step || signal?.aborted || this.runSignal().aborted) break;
+            if (step.kind === "fail") {
+              this.nestedConvergenceError = step.error;
+              break;
+            }
+            // Reset interim output so an empty post-resume turn fails explicitly
+            // rather than returning stale pre-child text or truncation metadata.
+            this.lastReportText = "";
+            this.lastReportTruncated = false;
+            await this.agent.prompt(step.prompt);
+            await this.agent.waitForIdle();
+            continue;
+          }
           break;
         }
       }
@@ -485,6 +510,9 @@ export class SubagentRun {
     }
     if (this.mutationTermination) {
       return this.result("failed", this.lastReportText, this.mutationTermination);
+    }
+    if (this.nestedConvergenceError) {
+      return this.result("failed", this.lastReportText, this.nestedConvergenceError);
     }
     if (caughtError) {
       if (caughtError.code === "TURN_ABORTED") {

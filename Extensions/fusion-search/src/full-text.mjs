@@ -1,3 +1,4 @@
+import { isTimeoutError } from "./boolean-search.mjs";
 import { fail, toErrorResult } from "./errors.mjs";
 import { parseFullTextHtml, renderFullText } from "./full-text-html.mjs";
 
@@ -5,8 +6,9 @@ export const FUSION_FULL_TEXT_BASE_URL = "http://10.160.28.16/api";
 /** The quick-view page the deployment expects as the referrer of this call. */
 export const FUSION_FULL_TEXT_REFERER = "http://10.160.28.16/quickView";
 export const FUSION_FULL_TEXT_ENDPOINT = "/neusipo-app-view/fastFullText/queryFullText";
-/** Whole documents take longer than a result page; stay inside the 110 s plugin budget. */
-export const FUSION_FULL_TEXT_TIMEOUT_MS = 60_000;
+/** Whole documents take longer than a result page; per-call 100 s deadline stays inside the 110 s plugin budget. */
+export const FUSION_FULL_TEXT_TIMEOUT_MS = 45_000;
+export const FUSION_FULL_TEXT_DEADLINE_MS = 100_000;
 /**
  * Upper bound for the caller's pnId. The listed value is the provider's own
  * `;`-joined family list; a 15-member family already runs ~210 characters, so
@@ -131,7 +133,7 @@ export function createFusionFullTextApi({
      * One quick-view request. Resolves to `{ html }` or `{ unavailable }`;
      * transport and envelope failures throw.
      */
-    async fullText({ pnId, anId = "", database = "", sessionId = "" }) {
+    async fullText({ pnId, anId = "", database = "", sessionId = "", timeoutMs: reqTimeoutMs, deadlineMs } = {}) {
       if (signal?.aborted) fail("CANCELLED", "The full-text request was cancelled");
       const headers = {
         Accept: "application/json",
@@ -141,18 +143,26 @@ export function createFusionFullTextApi({
         "User-Agent": "fusion-search-plugin/0.5",
       };
       if (sessionId) headers.ssid = sessionId;
+      const baseTimeout = reqTimeoutMs ?? timeoutMs;
       let response;
-      try {
-        response = await fetchImpl({
-          url: `${normalizedBase}${FUSION_FULL_TEXT_ENDPOINT}`,
-          method: "POST",
-          headers,
-          body: JSON.stringify(fullTextPayload({ pnId, anId, database })),
-          timeoutMs,
-        });
-      } catch (error) {
-        if (signal?.aborted) fail("CANCELLED", "The full-text request was cancelled");
-        throw error;
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        const remaining = deadlineMs ? deadlineMs - Date.now() : Infinity;
+        const effectiveTimeout = deadlineMs ? Math.max(5_000, Math.min(baseTimeout, remaining)) : baseTimeout;
+        try {
+          response = await fetchImpl({
+            url: `${normalizedBase}${FUSION_FULL_TEXT_ENDPOINT}`,
+            method: "POST",
+            headers,
+            body: JSON.stringify(fullTextPayload({ pnId, anId, database })),
+            timeoutMs: effectiveTimeout,
+          });
+          break;
+        } catch (error) {
+          if (signal?.aborted) fail("CANCELLED", "The full-text request was cancelled");
+          const canRetry = !deadlineMs || (deadlineMs - Date.now() >= 5_000);
+          if (attempt < 2 && canRetry && isTimeoutError(error)) continue;
+          throw error;
+        }
       }
       if (signal?.aborted) fail("CANCELLED", "The full-text request was cancelled");
       const envelope = parseEnvelope(response);
@@ -216,8 +226,15 @@ export async function executeFullText({
     // agent that typed one member still gets the record it saw listed.
     const requestPnId = record?.pnId || pnId;
     let unavailableReason = null;
+    const deadlineMs = Date.now() + FUSION_FULL_TEXT_DEADLINE_MS;
     for (const candidate of identityCandidates(requestPnId, record)) {
-      const result = await client.fullText(candidate);
+      const remaining = deadlineMs - Date.now();
+      if (unavailableReason && remaining < 5_000) break;
+      const result = await client.fullText({
+        ...candidate,
+        timeoutMs: Math.max(5_000, Math.min(FUSION_FULL_TEXT_TIMEOUT_MS, remaining)),
+        deadlineMs,
+      });
       if (result.unavailable) {
         unavailableReason = result.unavailable;
         continue;

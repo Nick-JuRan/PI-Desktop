@@ -82,23 +82,26 @@ test("an unload while the read is in flight drops that read's rows", async () =>
   }
 });
 
-test("a running delegation and an open viewer keep their rows", () => {
+test("closing a running delegation unloads its body rows while an open viewer keeps its rows", () => {
   const id = "s1";
   const running = baseState(id, [
     task("task-1", "delegation-1", "running"),
     row("d1", { parentToolCallId: "task-1" }),
   ]);
   running.runningSessions = { [id]: true };
+  const writes = [];
   const slice = createTranscriptSlice({ ...stateHarness(running), runtime: {
-    cacheSessionTranscript: () => assert.fail("a retained delegation must not rewrite the cache"),
+    cacheSessionTranscript: (_id, rows) => writes.push(rows),
   } });
   slice.unloadDelegateRows(id, ["task-1"]);
-  assert.deepEqual(running.messages.map((m) => m.id), ["task-1", "d1"], "live rows keep streaming");
+  assert.deepEqual(running.messages.map((m) => m.id), ["task-1"], "closing a running card releases body rows");
+  assert.equal(writes.length, 1);
 
   const tabOpen = baseState(id, [
     task("task-1", "delegation-1"),
     row("d1", { parentToolCallId: "task-1" }),
   ]);
+  tabOpen.workPanelOpen = true;
   tabOpen.workPanelTabs = [{ id: "subagent:delegation-1" }];
   const slice2 = createTranscriptSlice({ ...stateHarness(tabOpen), runtime: {
     cacheSessionTranscript: () => assert.fail("an open viewer must not lose its rows"),
@@ -107,10 +110,10 @@ test("a running delegation and an open viewer keep their rows", () => {
   assert.deepEqual(tabOpen.messages.map((m) => m.id), ["task-1", "d1"]);
 });
 
-test("a retained nested delegation pins its ancestors' rows too", () => {
+test("unloading a parent drops its body rows while preserving Type S nested Task and pinned child rows", () => {
   const id = "s1";
-  // task-2 still runs under settled task-1: removing task-1's rows would
-  // remove task-2's own Task row and orphan its streaming rows.
+  // task-2 is pinned by an open viewer under task-1: task-1's Type B body row
+  // d1 leaves while task-2's Type S skeleton row and d2 stay intact.
   const state = baseState(id, [
     task("task-1", "delegation-1"),
     task("task-2", "delegation-2", "running", { parentToolCallId: "task-1" }),
@@ -118,11 +121,13 @@ test("a retained nested delegation pins its ancestors' rows too", () => {
     row("d2", { parentToolCallId: "task-2" }),
   ]);
   state.runningSessions = { [id]: true };
+  state.workPanelOpen = true;
+  state.workPanelTabs = [{ id: "subagent:delegation-2" }];
   const slice = createTranscriptSlice({ ...stateHarness(state), runtime: {
-    cacheSessionTranscript: () => assert.fail("an ancestor of a running delegation must stay"),
+    cacheSessionTranscript: () => {},
   } });
   slice.unloadDelegateRows(id, ["task-1"]);
-  assert.deepEqual(state.messages.map((m) => m.id), ["task-1", "task-2", "d1", "d2"]);
+  assert.deepEqual(state.messages.map((m) => m.id), ["task-1", "task-2", "d2"]);
 });
 
 test("an expanded inline dock counts as an open viewer", () => {
@@ -181,7 +186,7 @@ test("unloading a Task subtree takes its nested delegates' rows along", () => {
   assert.deepEqual([...closure].sort(), ["task-1", "task-2"]);
   const slice = createTranscriptSlice({ ...stateHarness(state), runtime: { cacheSessionTranscript: () => {} } });
   slice.unloadDelegateRows(id, ["task-1"]);
-  assert.deepEqual(state.messages.map((m) => m.id), ["u1", "task-1"]);
+  assert.deepEqual(state.messages.map((m) => m.id), ["u1", "task-1", "task-2"]);
 });
 
 test("load keys match by session and call, whatever grouping fetched them", () => {
@@ -198,8 +203,8 @@ test("load keys match by session and call, whatever grouping fetched them", () =
 test("both viewers wire the unload: tab closes and inline collapse", async () => {
   const workPanel = await readFile(new URL("../src/stores/slices/work-panel-slice.ts", import.meta.url), "utf8");
   assert.match(workPanel, /tabId\.startsWith\("subagent:"\)/);
-  // The single close, close-others, and close-all all hand rows back.
-  assert.equal((workPanel.match(/unloadDelegateRows\(/g) ?? []).length, 3);
+  // Single close, close-others, close-all, and panel collapse all hand rows back.
+  assert.equal((workPanel.match(/unloadDelegateRows\(/g) ?? []).length, 4);
   const toolRow = await readFile(new URL("../src/features/chat/transcript/ToolRow.tsx", import.meta.url), "utf8");
   assert.match(toolRow, /useDelegateRowsUnloadOnCollapse\(inlineOpen, action === "delegate" \? message\.toolCallId : undefined\)/);
 });

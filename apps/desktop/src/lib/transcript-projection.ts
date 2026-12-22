@@ -1,3 +1,5 @@
+// Fork-only imports (separate statement so upstream import edits never conflict).
+import type { SubagentRunItem } from "./assistant-turns";
 import type { UiMessage } from "@pi-desktop/shared";
 import type { TranscriptCompactionMark } from "./transcript-compaction";
 import {
@@ -26,7 +28,7 @@ type Location = {
   entry: number;
   part?: number;
   item?: number;
-  delegateItem?: number;
+  delegatePath?: number[];
 };
 
 type MessageShape = {
@@ -96,6 +98,15 @@ function indexProjection(projection: TranscriptProjection) {
     if (existing) existing.push(location);
     else locations.set(message.id, [location]);
   };
+  const indexDelegate = (delegateItems: readonly SubagentRunItem[], base: Location, path: number[]) => {
+    delegateItems.forEach((child, index) => {
+      const nextPath = [...path, index];
+      add(child.message, { ...base, delegatePath: nextPath });
+      if (child.kind === "tool" && child.delegate) {
+        indexDelegate(child.delegate.items, base, nextPath);
+      }
+    });
+  };
   projection.entries.forEach((entry, entryIndex) => {
     if (entry.kind === "message") add(entry.message, { entry: entryIndex });
     if (entry.kind !== "assistant-turn") return;
@@ -105,11 +116,11 @@ function indexProjection(projection: TranscriptProjection) {
         return;
       }
       part.items.forEach((item, itemIndex) => {
-        const location = { entry: entryIndex, part: partIndex, item: itemIndex };
+        const location: Location = { entry: entryIndex, part: partIndex, item: itemIndex };
         add(item.message, location);
-        if (item.kind === "tool") item.delegate?.items.forEach((child, delegateItem) => {
-          add(child.message, { ...location, delegateItem });
-        });
+        if (item.kind === "tool" && item.delegate) {
+          indexDelegate(item.delegate.items, location, []);
+        }
       });
     });
   });
@@ -126,6 +137,7 @@ function replaceMessages(state: ProjectionState, changes: UiMessage[]): Transcri
   const turns = new Map<number, AssistantTurnEntry>();
   const parts = new Map<AssistantTurnPart, AssistantTurnPart>();
   const items = new Map<AssistantActivityItem, AssistantActivityItem>();
+  const delegateNodes = new Map<SubagentRunItem, SubagentRunItem>();
   for (const message of changes) {
     const visibleIndex = state.visiblePositions.get(message.id);
     if (visibleIndex !== undefined) {
@@ -168,11 +180,34 @@ function replaceMessages(state: ProjectionState, changes: UiMessage[]): Transcri
         items.set(originalItem, item);
         part.items[location.item] = item;
       }
-      if (location.delegateItem !== undefined) {
+      if (location.delegatePath?.length) {
         if (item.kind === "tool" && item.delegate) {
-          item.delegate.items[location.delegateItem] = {
-            ...item.delegate.items[location.delegateItem], message,
-          };
+          let currentItems = item.delegate.items;
+          let origItems = originalItem.kind === "tool" && originalItem.delegate
+            ? originalItem.delegate.items
+            : undefined;
+          for (let depth = 0; depth < location.delegatePath.length; depth++) {
+            const idx = location.delegatePath[depth];
+            const origChild = origItems?.[idx];
+            if (!origChild) break;
+            const isLeaf = depth === location.delegatePath.length - 1;
+            let clonedChild = delegateNodes.get(origChild);
+            if (!clonedChild) {
+              clonedChild = origChild.kind === "tool" && origChild.delegate
+                ? { ...origChild, delegate: { ...origChild.delegate, items: origChild.delegate.items.slice() } }
+                : { ...origChild };
+              delegateNodes.set(origChild, clonedChild);
+              currentItems[idx] = clonedChild;
+            }
+            if (isLeaf) {
+              clonedChild.message = message;
+            } else if (clonedChild.kind === "tool" && clonedChild.delegate && origChild.kind === "tool" && origChild.delegate) {
+              currentItems = clonedChild.delegate.items;
+              origItems = origChild.delegate.items;
+            } else {
+              break;
+            }
+          }
         }
       } else {
         item.message = message;

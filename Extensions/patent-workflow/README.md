@@ -1,0 +1,140 @@
+# Patent Workflow Engine
+
+`local.patent-workflow` is a fork-owned, zero-dependency PI-Desktop plugin backed
+by Node's built-in `node:sqlite` (`DatabaseSync` in WAL mode). It replaces
+shared Markdown tables, logs, and Unicode trees across the `patent-analyse`,
+`patent-presearch`, and `patent-search-workflow` skills with atomic SQLite
+transactions and deterministic validation/reduction logic.
+
+## Storage & Concurrency
+
+- Database path resolution order:
+  1. `PATENT_WORKFLOW_DB_PATH` environment variable (tests/overrides)
+  2. `<pluginDataPath>/workspaces/<sha256-16>/workflow.sqlite` (via
+     `pi.plugin.getDataPath()` keyed by the normalized `pi.workspace.get()`
+     path; case-insensitive on Windows so case variants map to the same DB)
+  3. `<pluginDataPath>/workflow.sqlite` (when no workspace is open)
+  4. `<workspacePath>/.patent-workflow/workflow.sqlite` (standalone fallback
+     only when `dataPath` is unavailable)
+- Zero files are written into the user's git workspace during normal plugin
+  execution. When a workspace path is provided, `meta.workspace_path` stores
+  the resolved path for discoverability.
+- **Architecture boundary**: This plugin-private workflow SQLite database is
+  completely isolated from Rust `host-core`'s PI-Desktop application SQLite
+  database (`pi.sqlite`).
+- **Schema v4**: Adds `search_elements.keyword_units_json`,
+  `search_elements.source_claims_json`, `search_elements.priority`,
+  `claim_analyses.target_claims_json`, `claim_analyses.algorithm_flow`,
+  `claim_analyses.pre_search_ck_json`, `verified_class_codes`,
+  `patent_documents.owner_batch`, `reader_batches`, and `feature_ck_assessments`
+  with idempotent `v1/v2/v3 -> v4` migrations executed inside
+  `BEGIN IMMEDIATE` on open.
+- PRAGMAs: `journal_mode = WAL`, `synchronous = NORMAL`,
+  `busy_timeout = 10000`, `foreign_keys = ON`, `temp_store = MEMORY`.
+- All writes run inside `BEGIN IMMEDIATE` transactions with bounded busy
+  retries for multi-process safety.
+- All rows returned from `node:sqlite` are projected to plain JS objects before
+  leaving the DB layer.
+- Plugin permissions: `["agent.tool.register"]` only (no network or filesystem
+  scope required).
+
+## Tools
+
+| Tool | Actions | Role |
+| --- | --- | --- |
+| `pw_application` | `save_application`, `get_application`, `list_cases` | `patent-splitter` and readers of claim/spec slices |
+| `pw_analysis` | `save_analysis`, `get_analysis`, `save_classifications`, `save_keywords`, `save_feature_ck_assessments` | `patent-analyst` (pre-search + Stage-2 CK reassessment), `patent-classifier`, `patent-keyworder`, `patent-claim-charter` (Stage-1 CK binding) |
+| `pw_charter` | `save_feature_charter`, `get_feature_charter` | `patent-claim-charter` (Step 3 only; 4c merge retired) |
+| `pw_search_coord` | `save_baseline`, `get_baseline`, `get_search_context`, `compile_query`, `record_search_round`, `get_round_summary`, `finish_library` | `patent-searcher` |
+| `pw_reader_coord` | `get_shard_brief`, `claim_documents`, `get_reader_batch`, `record_evaluation`, `finish_reader_batch`, `finish_shard` | `patent-screener` and bounded `<=3`-doc `patent-reader` batches |
+| `pw_summary` | `get_case_summary`, `get_workflow_status`, `get_document_evidence` | Main orchestrator (compact/full cross-library merge, Set Cover, targeted evidence lookup) |
+
+## Key Deterministic Guarantees
+
+- **Cross-element classification leaf dedup** across both IPC and CPC.
+- **Unit-grouped keyword & term-hygiene validation** (`Intl.Segmenter`,
+  non-exemptable generic compound suffixes, OR subsumption/co-occurrence checks,
+  and count checks) with backward-compatible flat `zh`/`en` support.
+- **Deterministic structured query compiler & quality gate** (`compile_query`)
+  enforcing L1-L3/G1-G6 strategy shape, classification provenance
+  (`verified_class_codes`), CPC-only rules, atomicity, OR-group hygiene,
+  fused-alias rendering, classification-meaning restatement blocking, and
+  cross-round duplicate/proximity-only progress checks.
+- **Verbatim feature charter validation** and process-leak rejection in `gist`.
+- **Cross-library & patent-family deduplication** via `pn`, `pn_stem`,
+  normalized `anId` (including CN check-digit normalization), and Union-Find
+  cluster merging on multi-member records.
+- **Claim-group joint retrieval & two-stage PHOSITA common-knowledge loop**:
+  `save_analysis` supports `target_claims`, `algorithm_flow`,
+  `pre_search_ck`, and per-element `source_claims` / `priority` (`core` vs
+  `dependent_substantive`). `patent-reader` evaluates all `target_claims`
+  features in one full-text pass; Stage-1 `certain_ck` features are excluded
+  from active gaps and `X` verdicts while still capturing optional bonus
+  citations. Stage-2 `post_search` reassessments (`ck_refutable` vs
+  `requires_search`) feed `pw_summary(get_case_summary)`'s `common_knowledge`
+  and `effective_verdict` (`all_target_claims_refuted`, `per_claim_verdicts`).
+- **Tuned screener sharding (Option B)**: `MAX_SHARDS = 2`,
+  `TARGET_PAGES_PER_SHARD = 10` (1 screener for 1–200 hits, at most 2 for
+  201–399 hits), reserving 35–40 concurrency slots for parallel 3-doc readers.
+- **Self-describing batch IDs & forgiving `record_evaluation`**: New batches
+  use `R<round>-S<shard>-B<n>`. `get_reader_batch`, `record_evaluation`, and
+  `finish_reader_batch` can resolve unique `(round, shard_index)` via
+  `batch_id`, and `record_evaluation` infers `outcome = "valuable"` when a
+  non-empty `evaluations` array is supplied without `outcome`.
+- **Atomic full-text leases & bounded 3-layer reader batching**:
+  `claim_documents` partitions claimed documents into balanced `reader_batches`
+  of at most `MAX_DOCS_PER_READER = 3` documents (`docs_json` preserves each
+  library's exact `pn_id`, and intra-call merges re-check canonical ownership to
+  avoid phantom batches). `patent-screener` dispatches all batches concurrently
+  to `patent-reader`; `get_reader_batch` refreshes/acquires open batch leases
+  (rejecting closed batches with `BATCH_CLOSED`), `record_evaluation` enforces
+  `batch_id` ownership (`BATCH_ID_REQUIRED` when omitted on a batch-assigned
+  same-shard doc; `BATCH_DOC_NOT_ASSIGNED` for cross-batch writes) and refreshes
+  sibling leases, and `finish_reader_batch` hands off cross-batch merged reading
+  docs to open siblings (preventing deadlocks) or releases only that batch's
+  orphan leases without disturbing sibling batches.
+- **Shared irrelevant / unavailable status** so dismissed patents are skipped
+  immediately across all five databases.
+- **Exact BigInt-bitmask Set-Cover** for minimum Y combinations and remaining
+  inventive-point gaps.
+- **Round & library completion barriers**: `record_search_round` rejects
+  starting round `N+1` with `PREVIOUS_ROUND_INCOMPLETE` while any earlier
+  round (`round <= N`, i.e., `round < N+1`) in the same database still has non-completed
+  `reader_shards` or `pending`/`running` `reader_batches`. `finish_library`
+  (when `stop_reason !== "error"`) rejects with `PREMATURE_LIBRARY_STOP` while
+  any incomplete shards, active `reader_batches`, or unexpired reading leases
+  (`lease_expires_at > now`) exist for that database; `stop_reason: "error"`
+  succeeds with a `warnings` array if any active reader work remains.
+- **Closed-loop adaptive stop & two-layer feedback guard**: `get_search_context`
+  merges screener shard + reader batch `previous_reader_feedback` (`search_directions`,
+  `term_hints_zh`, `term_hints_en`, `suggested_new_class_codes`).
+  `get_round_summary` and `PREMATURE_LIBRARY_STOP` errors additionally include
+  `untried_levels`, `untried_strategy_groups`, and `recommended_next_pivots`,
+  never stop on `allShardsExhausted` alone when 0 usable X/Y docs or uncovered
+  gaps remain, auto-extend round limits (`max_rounds` → `hard_max_rounds`,
+  default `max_rounds + 4`, i.e., 6 → 10) while 0 usable docs exist, and hard-block premature
+  `finish_library` calls with `PREMATURE_LIBRARY_STOP`.
+- **Compact cross-library reduction & targeted evidence lookup**:
+  `pw_summary(get_case_summary)` defaults to `detail: "compact"`, omitting
+  `merged_matrix`, returning `dedup_stats.verdict_counts` (`{ X, Y, A }`),
+  surrogate-safely truncating `libraries[].notes`, `selected_documents[].title`,
+  `disclosed_evidence` cell/disagreement strings, and compact
+  `manual_attention.conflicts` disagreement strings to 240 chars (`…` suffix),
+  prioritizing conflicts `X` > `Y` > `A`, capping `manual_attention.conflicts`
+  and `unavailable_documents` at `max_attention_items` (default 20, max 100) with
+  `*_total` counts, and emitting `selected_documents` (all X, independent-X via
+  exact `independent_x_doc_keys`, and best Y-combination docs plus up to
+  `max_candidate_docs` ranked Y docs, default 5, max 30) with empty-string
+  fields and disagreement-free `not_disclosed` cells stripped (primary
+  `not_disclosed` cells with cross-library `disagreements` are preserved). Pass
+  `detail: "full"` to opt back into the complete verbatim `merged_matrix`, or
+  call `pw_summary(get_document_evidence)` with up to 20 `doc_keys` (following
+  `doc_key_redirects` chains plus `doc_key`, `primary_pn`, and
+  `patent_doc_aliases`; returns verbatim cell text; `include_not_disclosed: true`
+  also exposes `not_disclosed` features without disagreements).
+
+## Tests
+
+```powershell
+node --test test/*.test.mjs
+```

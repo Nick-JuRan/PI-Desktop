@@ -1,0 +1,510 @@
+{
+  "schemaVersion": 1,
+  "id": "local.patent-workflow",
+  "name": "专利检索工作流引擎",
+  "version": "0.2.0",
+  "description": "SQLite WAL state engine for multi-agent patent search workflows: structured storage, deterministic validation, cross-library and patent-family deduplication, atomic reader leases, shard math, exact Set-Cover Y-combination solving, and cross-library summary reduction.",
+  "main": "main.cjs",
+  "contributes": {
+    "agentTools": [
+      {
+        "name": "pw_application",
+        "description": "Persist and query structured patent application materials (metadata, claims, description sections) in SQLite WAL. Used by patent-splitter to save materials and by downstream agents to read bounded slices.",
+        "risk": "low",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action"],
+          "properties": {
+            "action": { "type": "string", "enum": ["save_application", "get_application", "list_cases"] },
+            "case_id": { "type": "string", "maxLength": 80 },
+            "title": { "type": "string", "maxLength": 500 },
+            "raw_title": { "type": "string", "maxLength": 500 },
+            "application_number": { "type": "string", "maxLength": 100 },
+            "cutoff_date": { "type": "string", "maxLength": 50, "description": "Earliest priority date if present, otherwise filing date. Normalized to YYYY.MM.DD." },
+            "applicant": { "type": "string", "maxLength": 1000 },
+            "inventor": { "type": "string", "maxLength": 1000 },
+            "agency": { "type": "string", "maxLength": 500 },
+            "abstract": { "type": "string", "maxLength": 20000 },
+            "claims": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["claim_no", "text"],
+                "properties": {
+                  "claim_no": { "type": "integer", "minimum": 1 },
+                  "text": { "type": "string", "minLength": 1 }
+                }
+              }
+            },
+            "description": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "technical_field": { "type": "string" },
+                "background": { "type": "string" },
+                "summary": { "type": "string" },
+                "drawings": { "type": "string" },
+                "embodiments": { "type": "string" }
+              }
+            },
+            "status": { "type": "string", "enum": ["completed", "partial", "failed"] },
+            "missing": { "type": "array", "items": { "type": "string" } },
+            "notes": { "type": "string", "maxLength": 4000 },
+            "claim_no": { "type": "integer", "minimum": 1 },
+            "include_claims": { "type": "boolean" },
+            "sections": {
+              "type": "array",
+              "items": { "type": "string", "enum": ["technical_field", "background", "summary", "drawings", "embodiments"] }
+            },
+            "section_offset": { "type": "integer", "minimum": 0 },
+            "section_limit": { "type": "integer", "minimum": 1 }
+          }
+        }
+      },
+      {
+        "name": "pw_analysis",
+        "description": "Persist and query claim-group understanding (algorithm data flow, Stage-1 certain common-knowledge exclusions, core + substantive dependent elements), IPC/CPC paths, unit-grouped keywords, and two-stage PHOSITA common-knowledge assessments.",
+        "risk": "low",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "case_id", "claim_no"],
+          "properties": {
+            "action": { "type": "string", "enum": ["save_analysis", "get_analysis", "save_classifications", "save_keywords", "save_feature_ck_assessments"] },
+            "case_id": { "type": "string", "minLength": 1, "maxLength": 80 },
+            "claim_no": { "type": "integer", "minimum": 1 },
+            "target_claims": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+            "technical_field": { "type": "string" },
+            "technical_problem": { "type": "string" },
+            "inventive_concept": { "type": "string" },
+            "algorithm_flow": { "type": "string" },
+            "key_means": { "type": "string" },
+            "technical_effect": { "type": "string" },
+            "effect_field": { "type": "string" },
+            "effect_improvements": { "type": "array", "items": { "type": "string" } },
+            "pre_search_ck": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["feature_hint", "rationale"],
+                "properties": {
+                  "claim_no": { "type": "integer", "minimum": 1 },
+                  "feature_hint": { "type": "string", "minLength": 1 },
+                  "rationale": { "type": "string", "minLength": 1 }
+                }
+              }
+            },
+            "stage": { "type": "string", "enum": ["pre_search", "post_search"] },
+            "replace": { "type": "boolean" },
+            "assessments": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["feature_id", "verdict", "rationale"],
+                "properties": {
+                  "feature_id": { "type": "string", "minLength": 3 },
+                  "verdict": { "type": "string", "enum": ["certain_ck", "ck_refutable", "requires_search"] },
+                  "technical_problem": { "type": "string" },
+                  "rationale": { "type": "string", "minLength": 1 },
+                  "supporting_docs": { "type": "array", "items": { "type": "string" } }
+                }
+              }
+            },
+            "status": { "type": "string", "enum": ["completed", "partial", "failed"] },
+            "missing": { "type": "array", "items": { "type": "string" } },
+            "notes": { "type": "string", "maxLength": 4000 },
+            "elements": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["element_no"],
+                "properties": {
+                  "element_no": { "type": "integer", "minimum": 1 },
+                  "name": { "type": "string" },
+                  "source_claims": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+                  "priority": { "type": "string", "enum": ["core", "dependent_substantive"] },
+                  "ipc": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["path"],
+                      "properties": {
+                        "path": {
+                          "type": "array",
+                          "minItems": 1,
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["code", "meaning"],
+                            "properties": {
+                              "code": { "type": "string", "minLength": 1 },
+                              "meaning": { "type": "string", "minLength": 1 }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "cpc": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["path"],
+                      "properties": {
+                        "path": {
+                          "type": "array",
+                          "minItems": 1,
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["code", "meaning"],
+                            "properties": {
+                              "code": { "type": "string", "minLength": 1 },
+                              "meaning": { "type": "string", "minLength": 1 }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "zh": { "type": "array", "items": { "type": "string" } },
+                  "en": { "type": "array", "items": { "type": "string" } },
+                  "units": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["label"],
+                      "properties": {
+                        "label": { "type": "string", "minLength": 1 },
+                        "zh": { "type": "array", "items": { "type": "string" } },
+                        "en": { "type": "array", "items": { "type": "string" } },
+                        "confirm_cooccurring_reason": { "type": "string" },
+                        "atomic_exemptions": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["term", "reason"],
+                            "properties": {
+                              "term": { "type": "string", "minLength": 1 },
+                              "reason": { "type": "string", "minLength": 1 }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "atomic_exemptions": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["term", "reason"],
+                      "properties": {
+                        "term": { "type": "string", "minLength": 1 },
+                        "reason": { "type": "string", "minLength": 1 }
+                      }
+                    }
+                  },
+                  "unresolved_reason": { "type": "string" }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "name": "pw_charter",
+        "description": "Freeze and query the claim feature charter (x.n numbering). Enforces verbatim match against stored claims, contiguous numbering, and clean technical gist without citations or filenames.",
+        "risk": "low",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "case_id"],
+          "properties": {
+            "action": { "type": "string", "enum": ["save_feature_charter", "get_feature_charter"] },
+            "case_id": { "type": "string", "minLength": 1, "maxLength": 80 },
+            "claim_no": { "type": "integer", "minimum": 1 },
+            "claims": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["claim_no", "features"],
+                "properties": {
+                  "claim_no": { "type": "integer", "minimum": 1 },
+                  "parent_claim_no": { "type": ["integer", "null"], "minimum": 1 },
+                  "features": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["feature_id", "is_inventive_point", "verbatim_text"],
+                      "properties": {
+                        "feature_id": { "type": "string", "minLength": 3 },
+                        "is_inventive_point": { "type": "boolean" },
+                        "verbatim_text": { "type": "string", "minLength": 1 },
+                        "gist": { "type": "string" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "name": "pw_search_coord",
+        "description": "Coordinator tool for patent-searcher: store/read semantic baseline, load compact search context, deterministically compile and quality-gate structured search plans into Fusion Boolean queries, record each search round to receive shard plan, aggregate round summary with exact Set-Cover Y combinations and stop decision, and mark library completion.",
+        "risk": "low",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "case_id", "claim_no"],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": ["save_baseline", "get_baseline", "get_search_context", "compile_query", "record_search_round", "get_round_summary", "finish_library"]
+            },
+            "case_id": { "type": "string", "minLength": 1, "maxLength": 80 },
+            "claim_no": { "type": "integer", "minimum": 1 },
+            "database": { "type": "string", "enum": ["CNTXT", "CTTXT", "ENTXT", "ENTXTC", "DWPI", "VEN"] },
+            "round": { "type": "integer", "minimum": 1 },
+            "max_rounds": { "type": "integer", "minimum": 1 },
+            "hard_max_rounds": { "type": "integer", "minimum": 1 },
+            "narrowing_from_hits": { "type": "integer", "minimum": 0 },
+            "element_id": { "type": ["string", "integer"] },
+            "reference_kind": { "type": "string" },
+            "reference": { "type": "string" },
+            "terms_zh": { "type": "array", "items": { "type": "object" } },
+            "terms_en": { "type": "array", "items": { "type": "object" } },
+            "level": { "type": "string", "enum": ["L1", "L2", "L3"] },
+            "strategy_group": { "type": "string", "enum": ["G1", "G2", "G3", "G4", "G5", "G6"] },
+            "class_blocks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["codes"],
+                "properties": {
+                  "codes": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["code"],
+                      "properties": {
+                        "code": { "type": "string", "minLength": 1 },
+                        "system": { "type": "string", "enum": ["IC", "CPC"] },
+                        "scope": { "type": "string", "enum": ["EXACT", "HIGH", "LOW", "SAME"] }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "extra_verified_codes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["code", "meaning"],
+                "properties": {
+                  "code": { "type": "string", "minLength": 1 },
+                  "system": { "type": "string", "enum": ["IC", "CPC"] },
+                  "meaning": { "type": "string", "minLength": 1 }
+                }
+              }
+            },
+            "text_blocks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["feature_id", "operands"],
+                "properties": {
+                  "feature_id": { "type": "string", "minLength": 1 },
+                  "role": { "type": "string", "enum": ["residual", "anchor", "problem", "effect"] },
+                  "operator": { "type": "string" },
+                  "fused_aliases": { "type": "array", "items": { "type": "string" } },
+                  "confirm_non_restatement_reason": { "type": "string" },
+                  "operands": {
+                    "type": "array",
+                    "minItems": 1,
+                    "description": "Array of unit ({ kind: 'unit', label, terms, role?, unique_term_reason?, confirm_cooccurring_reason?, allow_unit_merge_reason?, allow_cross_element_reason?, atomic_exemptions? }) or phrase ({ kind: 'phrase', operator, operands, label?, role?, fused_aliases?, confirm_cooccurring_reason?, allow_unit_merge_reason?, allow_cross_element_reason? }) nodes (max depth 3).",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "kind": { "type": "string", "enum": ["unit", "phrase"] },
+                        "label": { "type": "string" },
+                        "role": { "type": "string", "enum": ["residual", "anchor", "problem", "effect"] },
+                        "operator": { "type": "string" },
+                        "terms": { "type": "array", "items": { "type": "string" } },
+                        "fused_aliases": { "type": "array", "items": { "type": "string" } },
+                        "operands": { "type": "array", "items": { "type": "object" } },
+                        "unique_term_reason": { "type": "string" },
+                        "confirm_cooccurring_reason": { "type": "string" },
+                        "allow_unit_merge_reason": { "type": "string" },
+                        "allow_cross_element_reason": { "type": "string" },
+                        "atomic_exemptions": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["term", "reason"],
+                            "properties": {
+                              "term": { "type": "string", "minLength": 1 },
+                              "reason": { "type": "string", "minLength": 1 }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "extra_filters": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["field", "terms"],
+                "properties": {
+                  "field": { "type": "string", "enum": ["PA", "IN", "PN"] },
+                  "terms": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+                }
+              }
+            },
+            "not_terms": { "type": "array", "items": { "type": "string" } },
+            "degenerate_g6_reason": { "type": "string" },
+            "broadening_reason": { "type": "string" },
+            "atomic_exemptions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["term", "reason"],
+                "properties": {
+                  "term": { "type": "string", "minLength": 1 },
+                  "reason": { "type": "string", "minLength": 1 }
+                }
+              }
+            },
+            "query": { "type": "string" },
+            "query_summary": { "type": "string" },
+            "covered_features": { "type": "array", "items": { "type": "string" } },
+            "residual_features": { "type": "array", "items": { "type": "string" } },
+            "diff_note": { "type": "string" },
+            "rationale": { "type": "string" },
+            "session_id": { "type": "string" },
+            "total_hits": { "type": "integer", "minimum": 0 },
+            "stop_reason": { "type": "string", "enum": ["library_done", "max_rounds", "error"] },
+            "preliminary": { "type": "boolean" },
+            "notes": { "type": "string", "maxLength": 4000 }
+          }
+        }
+      },
+      {
+        "name": "pw_reader_coord",
+        "description": "Coordinator tool for patent-screener and bounded <=3-doc patent-reader batches: fetch shard brief, atomically claim candidates with cross-library and patent-family deduplication and partition into balanced <=3-doc reader_batches, load one batch for full-text reading, submit validated structured feature evaluations (auto-computing X/Y/A), finish a reader batch, and finish the shard (auto-releasing orphan reading leases).",
+        "risk": "low",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "case_id", "claim_no", "database"],
+          "properties": {
+            "action": { "type": "string", "enum": ["get_shard_brief", "claim_documents", "get_reader_batch", "record_evaluation", "finish_reader_batch", "finish_shard"] },
+            "case_id": { "type": "string", "minLength": 1, "maxLength": 80 },
+            "claim_no": { "type": "integer", "minimum": 1 },
+            "database": { "type": "string", "enum": ["CNTXT", "CTTXT", "ENTXT", "ENTXTC", "DWPI", "VEN"] },
+            "round": { "type": "integer", "minimum": 1 },
+            "shard_index": { "type": "integer", "minimum": 1 },
+            "batch_id": { "type": "string", "minLength": 1, "maxLength": 40 },
+            "candidates": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["pn_id"],
+                "properties": {
+                  "pn_id": { "type": "string", "minLength": 1 },
+                  "an_id": { "type": "string" },
+                  "title": { "type": "string" },
+                  "sim_val": { "type": ["number", "null"] }
+                }
+              }
+            },
+            "doc_key": { "type": "string", "minLength": 1 },
+            "outcome": { "type": "string", "enum": ["valuable", "irrelevant", "unavailable"] },
+            "sim_val": { "type": ["number", "null"] },
+            "reason": { "type": "string" },
+            "evaluations": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["feature_id", "status"],
+                "properties": {
+                  "feature_id": { "type": "string", "minLength": 3 },
+                  "status": { "type": "string", "enum": ["disclosed", "disclosed_ck", "not_disclosed"] },
+                  "paragraphs": { "type": "array", "items": { "type": "string" } },
+                  "summary": { "type": "string" },
+                  "common_knowledge": { "type": "string" }
+                }
+              }
+            },
+            "slice_status": { "type": "string", "enum": ["exhausted", "more"] },
+            "pages_read": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+            "search_direction": { "type": "string" },
+            "term_hints_zh": { "type": "array", "items": { "type": "string" }, "maxItems": 10 },
+            "term_hints_en": { "type": "array", "items": { "type": "string" }, "maxItems": 10 },
+            "notes": { "type": "string", "maxLength": 4000 }
+          }
+        }
+      },
+      {
+        "name": "pw_summary",
+        "description": "Deterministic cross-library Map-Reduce summary (compact by default with full opt-in), targeted document evidence lookup, and workflow status checker. Replaces manual Step 4c table merging and Step 5 Set-Cover calculation.",
+        "risk": "low",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "case_id"],
+          "properties": {
+            "action": { "type": "string", "enum": ["get_case_summary", "get_workflow_status", "get_document_evidence"] },
+            "case_id": { "type": "string", "minLength": 1, "maxLength": 80 },
+            "claim_no": { "type": "integer", "minimum": 1, "default": 1 },
+            "detail": { "type": "string", "enum": ["compact", "full"] },
+            "max_candidate_docs": { "type": "integer", "minimum": 0, "maximum": 30 },
+            "max_attention_items": { "type": "integer", "minimum": 1, "maximum": 100 },
+            "doc_keys": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 20,
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "include_not_disclosed": { "type": "boolean" }
+          }
+        }
+      }
+    ]
+  },
+  "permissions": ["agent.tool.register"],
+  "engines": {
+    "piDesktop": ">=0.15.2"
+  },
+  "activationEvents": ["onStartup"]
+}

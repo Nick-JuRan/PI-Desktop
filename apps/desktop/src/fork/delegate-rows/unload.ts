@@ -3,18 +3,13 @@
  *
  * History pages are top-level only, so a delegation's rows enter the renderer
  * in exactly two ways: fetched on demand when a viewer opens
- * (`loadDelegateRows`), or streamed live while the delegation runs. Closing
- * the viewer undoes the first kind — the fetched rows leave the store and the
- * settled load keys are dropped, so the memory goes back to the
- * never-opened state and the next open re-reads on demand. Live rows of a
- * delegation that is still running are never touched: the stream is what the
- * runtime needs and what a reopened viewer shows without a gap.
+ * (`loadDelegateRows`), or streamed live while a viewer is open. Closing the
+ * viewer drops its Type B body rows (whether completed or still running) and
+ * its settled load keys, so memory returns to the skeleton state and reopening
+ * lazy-loads from disk and resumes live streaming. Structural Type S nested
+ * `Task` rows always stay so the 3-level topology tree remains intact.
  */
 import type { UiMessage } from "@pi-desktop/shared";
-import {
-  collectDelegationStatuses,
-  subagentOutcome,
-} from "../../lib/subagent-topology";
 import { isDelegationStartTool } from "../../lib/tool-display";
 import { buildSubagentTranscript } from "../../lib/subagent-transcript";
 
@@ -103,26 +98,20 @@ export function openInlineDockCalls(sessionId: string): ReadonlySet<string> {
 }
 
 /**
- * The calls of `closure` whose rows may actually leave. A call's rows must
- * stay while its delegation still runs (they keep streaming and a reopen must
- * not find a gap) or while another viewer still shows them (`pinnedCalls`:
- * the chains of the open subagent tabs plus the expanded inline docks). A
- * retained call also pins its ancestor Task calls: removing an ancestor's
- * rows would remove the retained call's own Task row and orphan its rows.
+ * The calls of `closure` whose Type B body rows may leave. Closing a viewer
+ * unloads body rows whether the delegation is completed or still running; only
+ * calls still shown by another open viewer (`pinnedCalls`) stay retained.
+ * Structural Type S nested `Task` rows are preserved by `withoutDelegateRows`,
+ * so retaining a child call does not need to pin its ancestor's body rows.
  */
 export function removableDelegateCalls(
   messages: readonly UiMessage[],
   closure: ReadonlySet<string>,
-  options: { parentRunning: boolean; pinnedCalls: ReadonlySet<string> },
+  // `parentRunning` is kept for backward compatibility with existing callers;
+  // closing a viewer now unloads Type B body rows whether running or completed.
+  options: { parentRunning?: boolean; pinnedCalls: ReadonlySet<string> },
 ): Set<string> {
-  const statuses = collectDelegationStatuses(
-    messages
-      .filter((message) => message.role === "tool")
-      .map((message) => ({ kind: "tool" as const, message })),
-    { turnLive: options.parentRunning },
-  );
   const retained = new Set<string>();
-  const parentOf = new Map<string, string>();
   for (const message of messages) {
     if (
       message.role !== "tool" ||
@@ -131,20 +120,9 @@ export function removableDelegateCalls(
     ) {
       continue;
     }
-    if (message.parentToolCallId) parentOf.set(message.toolCallId, message.parentToolCallId);
     if (!closure.has(message.toolCallId)) continue;
-    if (
-      options.pinnedCalls.has(message.toolCallId) ||
-      subagentOutcome(message, statuses) === "running"
-    ) {
+    if (options.pinnedCalls.has(message.toolCallId)) {
       retained.add(message.toolCallId);
-    }
-  }
-  for (const call of [...retained]) {
-    let parent = parentOf.get(call);
-    while (parent && closure.has(parent) && !retained.has(parent)) {
-      retained.add(parent);
-      parent = parentOf.get(parent);
     }
   }
   return new Set([...closure].filter((call) => !retained.has(call)));
@@ -171,8 +149,10 @@ export function openSubagentTabCalls(
 }
 
 /**
- * The rows without the unloaded delegates' rows. Returns the input array
- * itself when nothing is removable, so callers can skip a state write.
+ * The rows without the unloaded delegates' Type B body rows. Structural Type S
+ * nested `Task` rows remain so the topology tree stays intact and clickable.
+ * Returns the input array itself when nothing is removable, so callers can skip
+ * a state write.
  */
 export function withoutDelegateRows(
   messages: UiMessage[],
@@ -181,7 +161,11 @@ export function withoutDelegateRows(
   if (removableCalls.size === 0) return messages;
   const next = messages.filter(
     (message) =>
-      !(message.parentToolCallId && removableCalls.has(message.parentToolCallId)),
+      !(
+        message.parentToolCallId &&
+        removableCalls.has(message.parentToolCallId) &&
+        !(message.role === "tool" && isDelegationStartTool(message.toolName))
+      ),
   );
   return next.length === messages.length ? messages : next;
 }

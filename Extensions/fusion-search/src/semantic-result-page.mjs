@@ -21,8 +21,8 @@ function isObject(value) {
 
 function normalizeInput(args) {
   if (!isObject(args)) fail("INVALID_INPUT", "tool arguments must be an object");
-  if (Object.keys(args).some((key) => !["session_id", "page"].includes(key))) {
-    fail("INVALID_INPUT", "only session_id and page are accepted");
+  if (Object.keys(args).some((key) => !["session_id", "page", "include_anid"].includes(key))) {
+    fail("INVALID_INPUT", "only session_id, page, and include_anid are accepted");
   }
   if (typeof args.session_id !== "string") fail("INVALID_INPUT", "session_id must be a string");
   const sessionId = args.session_id.trim();
@@ -32,9 +32,12 @@ function normalizeInput(args) {
   if (typeof args.page !== "number" || !Number.isSafeInteger(args.page) || args.page < 1) {
     fail("INVALID_INPUT", "page must be a positive integer");
   }
+  if (args.include_anid !== undefined && typeof args.include_anid !== "boolean") {
+    fail("INVALID_INPUT", "include_anid must be a boolean");
+  }
   const start = (args.page - 1) * FUSION_RESULT_PAGE_SIZE;
   if (!Number.isSafeInteger(start)) fail("INVALID_INPUT", "page is too large");
-  return { sessionId, page: args.page, start };
+  return { sessionId, page: args.page, start, includeAnId: args.include_anid === true };
 }
 
 /** Normalized `{ sessionId, page, start }` of a result-page request, or a thrown INVALID_INPUT. */
@@ -128,18 +131,30 @@ function decodeHtmlEntities(value) {
   return text;
 }
 
+const KNOWN_HTML_TAGS_RE = /<\/?(?:a|abbr|address|article|aside|b|blockquote|body|br|button|caption|cite|code|col|colgroup|dd|del|details|div|dl|dt|em|figcaption|figure|font|footer|form|h[1-6]|head|header|hr|html|i|img|input|ins|label|li|link|main|mark|meta|nav|ol|p|pre|q|s|script|section|small|span|strong|style|sub|summary|sup|table|tbody|td|tfoot|th|thead|time|title|tr|u|ul|var|wbr)\b[^>]*>|<\?xml\b[\s\S]*?\?>|<\/?[a-z][a-z0-9_-]*:[a-z0-9_.-]+(?:\s[^<>]*?)?\s*\/?>|<\/[a-z][a-z0-9_:-]*\s*>/giu;
+
 /** Strip provider HTML/XML down to readable text; shared with the full-text renderer. */
 export function cleanMarkup(value) {
   if (value === null || value === undefined) return "";
-  const text = decodeHtmlEntities(String(value)
+  // Strip real markup tags BEFORE decoding &lt;/&gt; entities so formulas like
+  // "温度&lt;T1且压力&gt;P1" survive as plain text, then strip only known HTML/XML
+  // and namespaced tags after decoding so entity-encoded markup is removed too.
+  const preDecoded = String(value)
     .replace(/<\?xml\b[\s\S]*?\?>/giu, "")
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/giu, "$1")
-    .replace(/<!--[\s\S]*?-->/gu, ""))
+    .replace(/<!--[\s\S]*?-->/gu, "")
     .replace(/<br\b[^>]*\/?\s*>/giu, "\n")
     .replace(/<hr\b[^>]*\/?\s*>/giu, "\n")
     .replace(/<\/?(?:address|article|blockquote|dd|div|dl|dt|figcaption|figure|h[1-6]|li|ol|p|pre|section|table|tbody|tfoot|thead|tr|ul)\b[^>]*>/giu, "\n")
     .replace(/<\/?(?:td|th)\b[^>]*>/giu, " ")
-    .replace(/<\/?[a-z][a-z0-9:-]*(?:\s[^<>]*?)?\s*\/?>/giu, "")
+    .replace(/<\/?[a-z][a-z0-9:-]*(?:\s[^<>]*?)?\s*\/?>/giu, "");
+  const text = decodeHtmlEntities(preDecoded)
+    .replace(/<!--[\s\S]*?-->/gu, "")
+    .replace(/<br\b[^>]*\/?\s*>/giu, "\n")
+    .replace(/<hr\b[^>]*\/?\s*>/giu, "\n")
+    .replace(/<\/?(?:address|article|blockquote|dd|div|dl|dt|figcaption|figure|h[1-6]|li|ol|p|pre|section|table|tbody|tfoot|thead|tr|ul)\b[^>]*>/giu, "\n")
+    .replace(/<\/?(?:td|th)\b[^>]*>/giu, " ")
+    .replace(KNOWN_HTML_TAGS_RE, "")
     .replace(/\r\n?/gu, "\n")
     .replace(/[ \t\f\v]+/gu, " ")
     .replace(/ *\n */gu, "\n")
@@ -165,7 +180,7 @@ export function firstDetailText(value) {
   return "";
 }
 
-function projectRecord(value, sessionId) {
+function projectRecord(value, sessionId, includeAnId = false) {
   if (!isObject(value)) {
     fail("REMOTE_RESPONSE_INVALID", "The result page contains a non-object record", {
       endpoint: FUSION_RESULT_PAGE_ENDPOINT,
@@ -178,12 +193,13 @@ function projectRecord(value, sessionId) {
     });
   }
   const pnId = String(value.pnId ?? "").trim();
-  const title = String(value.ti ?? "").trim();
-  if (!pnId || !title) {
-    fail("REMOTE_RESPONSE_INVALID", "A result row is missing pnId or ti", {
+  if (!pnId) {
+    fail("REMOTE_RESPONSE_INVALID", "A result row is missing pnId", {
       endpoint: FUSION_RESULT_PAGE_ENDPOINT,
     });
   }
+  const rawTitle = typeof value.ti === "string" ? cleanMarkup(value.ti).trim() : firstDetailText(value.ti);
+  const title = rawTitle || "(untitled)";
   const score = parseFiniteNumber(value.simVal, "simVal");
   const semanticRank = parseFiniteNumber(value.semanticSort, "semanticSort");
   if (!Number.isSafeInteger(semanticRank) || semanticRank < 1) {
@@ -193,6 +209,7 @@ function projectRecord(value, sessionId) {
   }
   return {
     pnId,
+    ...(includeAnId ? { anId: String(value.anId ?? "").trim() } : {}),
     ti: title,
     simVal: score,
     semanticSort: semanticRank,
@@ -330,7 +347,7 @@ async function readPage(api, input, signal, registry) {
       endpoint: FUSION_RESULT_PAGE_ENDPOINT,
     });
   }
-  const records = resultList.map((record) => projectRecord(record, input.sessionId));
+  const records = resultList.map((record) => projectRecord(record, input.sessionId, input.includeAnId));
   for (let index = 1; index < records.length; index += 1) {
     if (records[index].semanticSort <= records[index - 1].semanticSort) {
       fail("SEMANTIC_SORT_ORDER_INVALID", "The result page is not ordered by semanticSort rank", {

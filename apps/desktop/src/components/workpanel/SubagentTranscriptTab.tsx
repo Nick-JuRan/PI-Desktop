@@ -1,4 +1,5 @@
 // Fork-only imports (separate statement so upstream import edits never conflict).
+import { delegateCallNeedsHydration, hasLoadedDelegateBodyRows } from "../../fork/delegate-rows/live-gate";
 import { useEffect } from "react";
 import { Fragment, useLayoutEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
@@ -44,15 +45,24 @@ function SubagentTranscriptSurface({ sessionId, delegationId }: { sessionId: str
   // delegation's turns without the rows the delegate produced. Opening the
   // tab reads them for every call of the chain that has none yet; a call whose
   // delegate produced nothing settles that read once and is not asked again.
+  const workPanelOpen = useAppStore((state) => state.workPanelOpen);
   const loadDelegateRows = useAppStore((state) => state.loadDelegateRows);
   const missingCalls = useMemo(
-    () => (transcriptResult?.turns ?? []).filter((turn) => turn.messages.length === 0).map((turn) => turn.call.toolCallId).filter((id): id is string => Boolean(id)),
-    [transcriptResult],
+    () =>
+      (transcriptResult?.turns ?? [])
+        .map((turn) => turn.call.toolCallId)
+        .filter((id): id is string => Boolean(id))
+        .filter(
+          (id) =>
+            delegateCallNeedsHydration(sessionId, id) ||
+            !hasLoadedDelegateBodyRows(messages, id),
+        ),
+    [messages, sessionId, transcriptResult],
   );
   useEffect(() => {
-    if (!sessionId || missingCalls.length === 0) return;
+    if (!workPanelOpen || !sessionId || missingCalls.length === 0) return;
     void loadDelegateRows(sessionId, missingCalls);
-  }, [sessionId, loadDelegateRows, missingCalls]);
+  }, [workPanelOpen, sessionId, loadDelegateRows, missingCalls]);
   const statuses = useMemo(() => collectDelegationStatuses(
     messages.filter((message) => message.role === "tool").map((message) => ({ kind: "tool", message })),
     { turnLive: parentRunning },

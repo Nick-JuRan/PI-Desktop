@@ -520,6 +520,11 @@ export function createWorkPanelSlice({
         [sessionId]: { ...currentWorkPanelContext(state), open: false },
       },
     });
+    // Fork: collapsing the work panel unloads subagent body rows like tab close (90-fork/07 §2).
+    for (const tab of state.workPanelTabs) {
+      if (!tab.id.startsWith("subagent:")) continue;
+      get().unloadDelegateRows(sessionId, delegationChainCallIds(get().messages, tab.id.slice("subagent:".length)));
+    }
   },
   resetWorkPanelContext: () => {
     set((state) => switchWorkPanelSession(state));

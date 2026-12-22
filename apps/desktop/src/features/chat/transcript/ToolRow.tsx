@@ -1,4 +1,6 @@
 // Fork-only imports (separate statement so upstream import edits never conflict).
+import { delegateBodyItemsMissing, delegateCallNeedsHydration } from "../../../fork/delegate-rows/live-gate";
+import { recordedDelegationId } from "../../../lib/subagent-panel";
 import { useEffect } from "react";
 import { useDelegateRowsUnloadOnCollapse } from "../../../fork/delegate-rows/use-unload-on-collapse";
 import { useChatSessionCapability } from "../../../hooks/use-chat-session-capability";
@@ -164,7 +166,8 @@ function HostToolRow({
   const openTarget = useOpenPreviewTarget();
   const { fileMenu, openFileMenu, closeFileMenu } = useChatFileMenu();
   const openSubagentTab = useAppStore((s) => s.openSubagentTab);
-  const activeWorkPanelTabId = useAppStore((s) => s.activeWorkPanelTabId);
+  const panelSelectionId = variant === "topology" ? (recordedDelegationId(message) || message.toolCallId || message.id) : "";
+  const panelOpen = useAppStore((s) => variant === "topology" && s.activeWorkPanelTabId === `subagent:${panelSelectionId}`);
   const loadDelegateRows = useAppStore((s) => s.loadDelegateRows);
   const status = message.toolStatus;
   const action = getToolAction(message.toolName);
@@ -253,7 +256,6 @@ function HostToolRow({
     outcome,
     creating,
     delegationId,
-    panelId: panelSelectionId,
     duration,
   } = useDelegationNode(message, delegationStatuses, delegationTimings, variant === "topology");
   const runLabel =
@@ -291,16 +293,18 @@ function HostToolRow({
               : status === "denied"
                 ? t("chat.toolDenied")
                 : t("chat.toolCompleted");
-  const panelOpen =
-    variant === "topology" &&
-    activeWorkPanelTabId === `subagent:${panelSelectionId}`;
   const renderedOpen = variant === "topology" ? panelOpen : open;
   const inlineOpen = variant !== "topology" && open;
   // History pages carry top-level rows only; a `Task` row opened inline reads
   // the rows its delegate produced the first time it is expanded without them.
-  const delegateRowsMissing =
-    inlineOpen && action === "delegate" && Boolean(message.toolCallId) && !delegate?.items.length;
-  const activeSessionId = useAppStore((s) => (delegateRowsMissing ? s.activeSessionId : undefined));
+  const inlineDelegateCallId = inlineOpen && action === "delegate" ? message.toolCallId : undefined;
+  const activeSessionId = useAppStore((s) => (inlineDelegateCallId ? s.activeSessionId : undefined));
+  const delegateRowsMissing = Boolean(
+    inlineDelegateCallId &&
+      activeSessionId &&
+      (delegateBodyItemsMissing(delegate) ||
+        delegateCallNeedsHydration(activeSessionId, inlineDelegateCallId)),
+  );
   useEffect(() => {
     if (!delegateRowsMissing || !activeSessionId || !message.toolCallId) return;
     void loadDelegateRows(activeSessionId, [message.toolCallId]);

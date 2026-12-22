@@ -24,6 +24,33 @@ for later pages. If no semantic baseline is selected, prepare one with
 { "ok": true, "database": "CNTXT", "total_hits": 123, "session_id": "..." }
 ```
 
+Optional parameters (v0.7.0, backward compatible):
+
+- `element_id`: explicit semantic baseline element ID to override the plugin's last prepared baseline.
+- `cutoff_date`: `YYYY.MM.DD` cutoff date; when provided, local validation enforces exactly one strict `PD < "YYYY.MM.DD"` clause matching that date.
+
+In v0.7.1, non-execution endpoints (`dbAll`, `valid/boolterm`, `selectElement`,
+`forOverview`) no longer map business `500` responses to `REMOTE_OUTCOME_UNKNOWN`;
+they preserve the provider's `remote_message`. When `forOverview` returns status
+`>= 500` after `executeSearch` created a session, the plugin runs one read-only
+non-semantic `forOverview` probe (`searchType: "boolean"`, `size: 1`) and
+returns `{ ok: true, database, total_hits: 0, session_id }` (with an empty
+frozen snapshot) when zero hits are confirmed, or `RESULT_SESSION_READ_FAILED`
+with `session_id`, `status`, and `remote_message` otherwise. Direct zero-hit
+`forOverview` responses (`hitCounts: 0`, empty `resultList`) are accepted even
+without `semSortCounts`.
+
+In v0.7.2, `FUSION_BOOLEAN_SEARCH_TIMEOUT_MS` increases to `50_000` ms,
+`SEARCH_LOCK_WAIT_MS` to `90_000` ms, and `FUSION_FULL_TEXT_TIMEOUT_MS` is set
+to `45_000` ms with 1 automatic timeout retry for read-only calls (`dbAll`,
+`valid/boolterm`, `selectElement`, and `fusion_full_text`; never
+`executeSearch`). `/dbAll` catalog lookups are cached in memory for 10 minutes
+per hashed auth token and cleared on token refresh. Overview and result-page
+rows with missing or wrapped `ti` fall back to `"(untitled)"` instead of
+failing the whole search (missing `pnId` still throws `REMOTE_RESPONSE_INVALID`).
+
+Before any network request or search history creation, `src/query-linter.mjs` enforces deterministic syntax and query-hygiene rules locally (database-to-field `/BA` vs `/BI`, database language checks, CPC-only Y-section and 2000-series codes requiring `/CPC`, balanced quotes/parentheses, forbidden `IPC:`/`CPC:`/`IC:` prefixes, spaces in codes, history references, forbidden `*` wildcard — use `?`/`+`/`#`, mixed operator precedence, chained `NOTF`/`NOTP`/`NOTS`, incomplete `OR` field scope, intra-OR substring/wildcard subsumption, ultra-generic single-character guards, strict `PD < "YYYY.MM.DD"` date format). Any failure returns `{ ok: false, error: { code: "QUERY_LINT_FAILED", message, violations: [...] } }` with every violation reported in one pass.
+
 `session_id` is the opaque provider `ssId`, not a visible history number such
 as `mixSsNum`. It can be passed to the result-page API to retrieve pages from
 the same search. The tool returns no patent records. A Boolean search creates
@@ -47,22 +74,26 @@ set is the `forOverview` call made right after the search.
 The plugin therefore asks that call for the whole retained set (`size` 400,
 abstracts on; about 6 s for ~390 hits), checks every row's `ssId` against the
 session, and freezes the rows in an in-process store keyed by `session_id`
-(most recent 20 sessions, roughly 1 MB each). Session creation and the overview
+(most recent 64 sessions, roughly 1 MB each). Session creation and the overview
 run under one in-process lock so concurrent searches never interleave their
-semantic computations; a caller that waits more than 60 s receives
+semantic computations; a caller that waits more than 90 s receives
 `SEARCH_BUSY` before anything was sent, so it can simply retry the same search.
 The provider reports `semSortCounts` one below `hitCounts` when a row carries
 no semantic score; such rows stay at the tail of the snapshot with `null`
 `simVal`/`semanticSort`. The frozen rows also feed the full-text record
-registry, so `fusion_full_text` can open any listed record before it was paged.
+registry (up to 40,000 records across 500 sessions, canonicalizing `CTTXT` to `CNTXT`
+and preserving `CNTXT` entries over secondary or empty database aliases), so
+`fusion_full_text` can open any listed record before it was paged.
 
 ### `fusion_semantic_result_page`
 
 Read one page from an existing semantically sorted session:
 
 ```json
-{ "session_id": "...", "page": 1 }
+{ "session_id": "...", "page": 1, "include_anid": false }
 ```
+
+When `include_anid` is `true`, each projected record also carries its raw `anId` for cross-library family deduplication; omitting it preserves the v0.6.0 shape without `anId`.
 
 Pages are served from the result set frozen when the session was searched, so
 any number of sessions can be read in parallel without a token or a network
@@ -246,8 +277,11 @@ pnpm pi-plugin pack .\Extensions\fusion-search
 dependencies) for decoding the captcha images.
 
 Load the folder with **Plugins → Load development plugin**, review
-`agent.tool.register` and `net.fetch`, then use either tool in Agent mode. Both
-tools create remote state and are not safe for Goal-mode planning. The optional
+`agent.tool.register` and `net.fetch`, then use the tools in Agent mode.
+`fusion_semantic_baseline` and `fusion_boolean_search` create remote state and
+are not safe for Goal-mode planning (while `fusion_semantic_result_page` and
+`fusion_full_text` are read-only, neither declares `planSafeActions` today and
+`fusion_semantic_result_page` remains `risk: high`). The optional
 live semantic test requires a dedicated account and a controlled case-number
 or claim-solution paraphrase reference. The live Boolean-search test requires a
 dedicated account, a database code, and a query approved for a real

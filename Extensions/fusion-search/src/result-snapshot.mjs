@@ -1,5 +1,5 @@
 import { fail } from "./errors.mjs";
-import { FUSION_RESULT_PAGE_SIZE, firstDetailText } from "./semantic-result-page.mjs";
+import { cleanMarkup, FUSION_RESULT_PAGE_SIZE, firstDetailText } from "./semantic-result-page.mjs";
 
 /**
  * Frozen result sets, one per Boolean search session.
@@ -20,9 +20,9 @@ import { FUSION_RESULT_PAGE_SIZE, firstDetailText } from "./semantic-result-page
  */
 
 /** Sessions kept before the least recently used one is evicted (~1 MB each). */
-export const RESULT_SNAPSHOT_MAX_SESSIONS = 20;
+export const RESULT_SNAPSHOT_MAX_SESSIONS = 64;
 /** How long a search waits for the in-process lock before SEARCH_BUSY. */
-export const SEARCH_LOCK_WAIT_MS = 60_000;
+export const SEARCH_LOCK_WAIT_MS = 90_000;
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -63,12 +63,14 @@ export function buildResultSnapshot({ sessionId, rows, endpoint }) {
       fail("RESULT_SESSION_MISMATCH", "A search overview row belongs to a different session", { endpoint });
     }
     const pnId = String(row.pnId ?? "").trim();
-    const title = String(row.ti ?? "").trim();
-    if (!pnId || !title) {
-      fail("REMOTE_RESPONSE_INVALID", "A search overview row is missing pnId or ti", { endpoint });
+    if (!pnId) {
+      fail("REMOTE_RESPONSE_INVALID", "A search overview row is missing pnId", { endpoint });
     }
+    const rawTitle = typeof row.ti === "string" ? cleanMarkup(row.ti).trim() : firstDetailText(row.ti);
+    const title = rawTitle || "(untitled)";
     const record = {
       pnId,
+      anId: String(row.anId ?? "").trim(),
       ti: title,
       simVal: finiteNumber(row.simVal),
       semanticSort: rankValue(row.semanticSort),
@@ -88,12 +90,17 @@ export function buildResultSnapshot({ sessionId, rows, endpoint }) {
 }
 
 /** One page of a frozen snapshot, shaped exactly like the live result page. */
-export function pageResultSnapshot(snapshot, page, pageSize = FUSION_RESULT_PAGE_SIZE) {
+export function pageResultSnapshot(snapshot, page, pageSize = FUSION_RESULT_PAGE_SIZE, { includeAnId = false } = {}) {
   const start = (page - 1) * pageSize;
+  const records = snapshot.records.slice(start, start + pageSize).map((record) => {
+    if (includeAnId) return { ...record, anId: record.anId ?? "" };
+    const { anId: _omitted, ...projected } = record;
+    return projected;
+  });
   return {
     ok: true,
     semantic_sorted: true,
-    records: snapshot.records.slice(start, start + pageSize),
+    records,
     totalPage: Math.ceil(snapshot.records.length / pageSize),
     page,
   };

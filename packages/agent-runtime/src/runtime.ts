@@ -14,6 +14,12 @@ import {
   withNestedDelegationGuidance,
   type DelegationScope,
 } from "./fork/delegation-depth.js";
+import {
+  buildNestedTaskMessage,
+  createNestedChildConvergenceHook,
+  serializeHostToolContent,
+  withNestedTaskWaitTimeoutNote,
+} from "./fork/nested-delegation-convergence.js";
 import { appendLocalFileReferenceContext } from "@pi-desktop/shared";
 import { buildJobTools } from "./background-job-tools.js";
 import {
@@ -1965,7 +1971,7 @@ export class DesktopAgentRuntime {
    * result only, and the row a resume replays needs both. */
   private readonly delegateToolCalls = new Map<
     string,
-    { name: string; args: unknown }
+    { name: string; args: unknown; startedAt?: number }
   >();
   /** The prompt this runtime composed last, so a mid-turn refresh can tell its
    * own prompt from a transient variant it must not clobber. */
@@ -4267,7 +4273,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
             imageCount: imageBlocks.length,
           };
         } else {
-          text = JSON.stringify(rawContent, null, 2);
+          text = serializeHostToolContent(rawContent);
         }
         if (!result.ok) this.failedHostToolCalls.add(toolCallId);
         // A visualization fragment gets one cheap static check in its Write
@@ -5796,6 +5802,15 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
           };
           const builtinToolNames = new Set(tools.filter((tool) => this.builtinTools.has(tool)).map((tool) => tool.name));
           const scopedTools = this.scopeDelegateTools(delegateTools, definition, delegationId, worktreeKey, applyInstructions, skillIds, writeScope);
+          // Fork: ignore already-settled children from earlier Task(resume) rounds
+          // while still awaiting any child that is still running or newly spawned.
+          const priorSettledChildIds = this.canDelegateFrom(delegateScope)
+            ? new Set(
+                this.directDelegations(record.delegateSessionId)
+                  .filter((child) => child.status !== "running")
+                  .map((child) => child.delegationId),
+              )
+            : undefined;
           subagentRun = new SubagentRun({
             definition,
             sessionId: this.sessionId,
@@ -5840,8 +5855,9 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
             },
             onTurnEnd: (message) => this.batchPlanner.settleBatch(message),
             onEvent: (envelope) => {
-              this.noteDelegationActivity(record, envelope);
+              const afterEmit = this.noteDelegationActivity(record, envelope);
               this.onEvent(envelope);
+              afterEmit?.();
             },
             // A host failure inside a delegate reaches its tool-error channel
             // through the same bookkeeping the parent uses.
@@ -5849,6 +5865,31 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
             signal: abortSignal,
             // A resumed run replays its chain before this turn's `task` (ADR 0276).
             ...(initialMessages ? { initialMessages } : {}),
+            // Fork: keep delegating subagents alive to converge on direct children.
+            ...(this.canDelegateFrom(delegateScope)
+              ? {
+                  awaitPendingChildren: createNestedChildConvergenceHook({
+                    getDirectChildren: () =>
+                      this.directDelegations(record.delegateSessionId)
+                        .filter((child) => !priorSettledChildIds?.has(child.delegationId))
+                        .map((child) => ({
+                        delegationId: child.delegationId,
+                        agentName: child.agentName,
+                        status: child.status,
+                        reportDelivered: child.reportDelivered,
+                        completion: child.completion,
+                        report: child.result?.report,
+                        heartbeat: formatDelegationHeartbeat(child),
+                      })),
+                    markDelivered: (ids) => {
+                      for (const child of this.directDelegations(record.delegateSessionId)) {
+                        if (ids.has(child.delegationId)) child.reportDelivered = true;
+                      }
+                    },
+                    formatResults: (results) => formatDelegationResults(results),
+                  }),
+                }
+              : {}),
           });
           record.appendInstruction = (instruction) => subagentRun.appendInstruction(instruction);
         } catch {
@@ -6197,7 +6238,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
   private noteDelegationActivity(
     record: DelegationRecord,
     envelope: AgentEventEnvelope,
-  ): void {
+  ): (() => void) | undefined {
     record.lastActivityAt = Date.now();
     const event = envelope.event;
     if (event.type === "turn_start") {
@@ -6213,14 +6254,17 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
       this.delegateToolCalls.set(event.toolCallId, {
         name: event.toolName,
         args: (envelope.event as ToolStartEvent).args,
+        startedAt: envelope.ts ?? Date.now(),
       });
       (record.pendingToolCallIds ??= new Set()).add(event.toolCallId);
       return;
     }
     if (event.type === "tool_end") {
       this.touchDelegationPhase(record, "waiting-model");
+      const call = this.delegateToolCalls.get(event.toolCallId);
       const row = this.toolRowFromEnvelope(envelope);
       this.appendDelegationRow(record, envelope, row);
+      let afterEmit: (() => void) | undefined;
       if (row.toolName === SUBAGENT_TOOL_NAME && isRecord(row.toolResult)) {
         const details = isRecord(row.toolResult.details)
           ? row.toolResult.details
@@ -6231,15 +6275,32 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
             : undefined;
         const child = childId ? this.delegations.get(childId) : undefined;
         if (child && child.parentDelegationId === record.delegateSessionId) {
-          child.taskMessage = row;
+          // Fork: preserve live nested Task row fields and publish settlement
+          // after tool_end emits so a fast child cannot invert event order.
+          const endedAt = envelope.ts ?? Date.now();
+          child.taskMessage = buildNestedTaskMessage({
+            toolCallId: event.toolCallId,
+            toolName: row.toolName ?? SUBAGENT_TOOL_NAME,
+            args: row.toolArgs,
+            startedAt: call?.startedAt ?? endedAt,
+            endedAt,
+            result: row.toolResult,
+            isError: Boolean(row.isError),
+            ...(event.toolUsage ? { toolUsage: event.toolUsage } : {}),
+            ...(envelope.parentToolCallId ? { parentToolCallId: envelope.parentToolCallId } : {}),
+            ...(envelope.nestedParentToolCallId
+              ? { nestedParentToolCallId: envelope.nestedParentToolCallId }
+              : {}),
+            ...(envelope.agentName ? { agentName: envelope.agentName } : {}),
+          });
           child.taskTurnId = record.taskTurnId;
-          this.publishDelegationSettlement(child);
+          afterEmit = () => this.publishDelegationSettlement(child);
         }
       }
       // The call is finished; its arguments are no longer needed.
       this.delegateToolCalls.delete(event.toolCallId);
       record.pendingToolCallIds?.delete(event.toolCallId);
-      return;
+      return afterEmit;
     }
     if (event.type === "message_end" && event.message.role === "assistant") {
       this.appendDelegationRow(record, envelope, event.message);
@@ -6619,10 +6680,21 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
         const note = interrupted
           ? "Interrupted by new user input. Unfinished subagents keep working; handle the user's message before waiting again."
           : timedOut
-            ? `Still running after ${timeoutSeconds}s: ${results.filter((r) => r.status !== "running").length}/${targets.length} finished. This is not a failure — unfinished delegates keep working and the runtime will deliver their reports when they finish. Call TaskStop only to cancel.\n${targets
+            ? withNestedTaskWaitTimeoutNote(
+                scope.ownerDelegationId,
+                `Still running after ${timeoutSeconds}s: ${results.filter((r) => r.status !== "running").length}/${targets.length} finished. This is not a failure — unfinished delegates keep working and the runtime will deliver their reports when they finish. Call TaskStop only to cancel.\n${targets
                 .filter((record) => record.status === "running")
                 .map(formatDelegationHeartbeat)
-                .join("\n")}`
+                .join("\n")}`,
+                {
+                  timeoutSeconds,
+                  completedCount: results.filter((r) => r.status !== "running").length,
+                  totalCount: targets.length,
+                  heartbeats: targets
+                    .filter((record) => record.status === "running")
+                    .map(formatDelegationHeartbeat),
+                },
+              )
             : mode === "any"
               ? `Converged after ${results.filter((r) => r.status !== "running").length} of ${targets.length} finished.`
               : undefined;

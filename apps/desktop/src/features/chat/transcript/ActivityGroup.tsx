@@ -1,3 +1,5 @@
+// Fork-only imports (separate statement so upstream import edits never conflict).
+import { useSharedSecondTick } from "../../../fork/delegate-rows/shared-clock";
 import { SubagentStopButton } from "./SubagentStopButton";
 import { activityGroupStartsOpen } from "../../../lib/activity-group-folding";
 import { activityTimingInputs, cachedVisibleActivityItems } from "../../../lib/transcript-activity-summary";
@@ -281,7 +283,9 @@ export const ActivityGroup = memo(function ActivityGroup({
   // group does: below a collapsed whole-turn process it stays shut, and
   // reopening the process restores the card's own choice.
   const cardShut = hasSubagentTopology && !open;
-  const [now, setNow] = useState(Date.now);
+  const liveTick = useSharedSecondTick(live);
+  const [mountNow] = useState(Date.now);
+  const now = live ? (liveTick || mountNow) : mountNow;
   const [finishedAt, setFinishedAt] = useState<number | null>(null);
   const wasActiveRef = useRef(live);
   const timingInputs = useMemo(() => activityTimingInputs(items), [items]);
@@ -337,10 +341,6 @@ export const ActivityGroup = memo(function ActivityGroup({
   useEffect(() => {
     if (wasActiveRef.current && !live) setFinishedAt(Date.now());
     wasActiveRef.current = live;
-    if (!live) return;
-    setNow(Date.now());
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
   }, [live]);
 
   const renderedItems = <ActivityItems

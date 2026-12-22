@@ -1,3 +1,5 @@
+// Fork-only imports (separate statement so upstream import edits never conflict).
+import { memo } from "react";
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import { IconTarget } from "../../../components/icons";
@@ -10,7 +12,7 @@ import {
 } from "../../../lib/subagent-topology";
 import { ToolRow } from "./ToolRow";
 
-function SubagentTopologyNode({
+const SubagentTopologyNode = memo(function SubagentTopologyNode({
   item,
   delegationStatuses,
   delegationTimings,
@@ -47,7 +49,7 @@ function SubagentTopologyNode({
       ) : null}
     </div>
   );
-}
+});
 
 /**
  * A truthful recursive delegation graph (ADR 0062).
@@ -55,7 +57,7 @@ function SubagentTopologyNode({
  * Each Task card owns the rows emitted by its delegate. Nested Task calls are
  * rendered as connected child branches using the same accessible tab behavior.
  */
-export function SubagentTopology({
+export const SubagentTopology = memo(function SubagentTopology({
   items,
   delegationStatuses,
   delegationTimings,
@@ -101,4 +103,4 @@ export function SubagentTopology({
       </div>
     </section>
   );
-}
+});

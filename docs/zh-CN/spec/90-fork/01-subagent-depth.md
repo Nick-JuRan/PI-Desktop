@@ -20,7 +20,9 @@ fork 功能。扩展 `03-runtime/02-agent-runtime.md` §5f（委派）、`03-run
 - 只有当子代理的深度低于配置的最大值时，它才获得限定范围的 `Task`、`TaskWait`、`TaskList`、`TaskStop` 工具。每个子代理拿到的是闭包在自身所有权范围上的独立实例；根实例不会复用给子代理。
 - 这些限定范围的工具只作用于调用方的直接子代理：`TaskWait` 只汇聚直接子代理，`TaskList` 只报告直接委派，`TaskStop` 停止直接子代理及其后代，`Task(resume)` 只能指向同一直接父级拥有的已结束链——根父级不能按 id 恢复嵌套链。
 - 因此嵌套报告返回给一级父级，而不是直接返回主智能体；二级子代理没有到用户或主智能体的通信路径。主智能体的等待永远不会直接消费二级报告。
-- 父级必须在结束前 `TaskWait` 子代理报告；父级终态结算会中止剩余后代，而不是留下孤儿运行。
+- 父级必须在结束前 `TaskWait` 子代理报告。对于嵌套父级（`canDelegate === true`），fork 收敛守卫（`packages/agent-runtime/src/fork/nested-delegation-convergence.ts`）阻止在直接子代理仍在运行或尚有未投递报告时提前结算为 `completed`：`SubagentRun.run()` 会等待这些子代理并把报告喂回父级继续推理（上限 `MAX_NESTED_CONVERGENCE_RESUMES = 8`）；若超限仍未收敛则显式失败为 `SUBAGENT_UNFINISHED_CHILDREN`。只有在终态结算（收敛、出错或中止）时才会中止剩余后代，避免留下孤儿运行。
+- 当 `TaskWait` 在嵌套作用域（存在 `scope.ownerDelegationId`）内超时时，`withNestedTaskWaitTimeoutNote` 把仅适用于根代理的“自动投递”文案替换为明确要求继续调用 `TaskWait` 的提示；根作用域 `TaskWait` 保持 upstream 原文逐字节不变。
+- 嵌套 `Task` 结算时使用实时工具行 id（`event.toolCallId`）更新 `child.taskMessage`，不再额外发出 `delegate-tool-<id>` 重复行，使卡片状态与原行保持对齐。
 - 可续接链按**直接父级 + 子代理名**限额，而不是只按子代理名。upstream 在整个会话里为每个子代理名只保留最近结束的两条链，对单一父级是对的；嵌套委派时多个父级会同时运行同名子代理（每个库的检索者各带一个阅读者），第三个父级的阅读者一结束就会把第一个父级的挤掉，使其 `Task(resume)` 报 unknown delegation。fork 把 `evictOverflow` 改为按 `agentName` + `parentDelegationId` 分组（`packages/agent-runtime/src/delegation-chain.ts`）；主智能体自己的链保持 upstream 的限额。
 - 嵌套子代理与其父级一起计入会话的运行中子代理上限。fork 把 `MAX_SUBAGENT_CONCURRENCY`（`packages/shared/src/subagent-definition.ts`）从 upstream 的 10 提高到 50，这样按数据库各派一个子代理、再各自嵌套阅读者的父级不会在下一次 `Task` 时被拒绝；上限保持有限，因为 upstream 的测试会循环到该值。
 - 修改该设置会让当前运行时退役，下一次提示按新深度重建工具集。
@@ -45,7 +47,7 @@ fork 功能。扩展 `03-runtime/02-agent-runtime.md` §5f（委派）、`03-run
 
 - **前提**：确定性的 Agent 运行时夹具至少有一个已启用的子智能体定义和一个本地 provider 夹具。设置 → 智能体 → 子智能体可以打开。
 - **步骤**：1）把 **最大子智能体深度** 设为 `1` 并启动一个根 `Task`；确认一级工具集里没有 `Task` 控制工具。2）设为 `2`，启动根 `Task`，再让该一级子代理启动一个子 `Task`。3）在一级子代理中使用 `TaskWait` 并读取子代理报告。4）从同一个一级父级用其 `delegationId` 恢复已结束的子代理，完成第二轮。5）尝试从主智能体列出、等待或恢复该嵌套子代理。6）在会话界面展开委派卡片，选择一级节点，再选择其二级子节点。7）把值设为 `0` 并开始新的根提示。
-- **预期**：深度 `1` 时只有主智能体能创建直接子代理。深度 `2` 时一级子代理可以创建并反复恢复自己的直接子代理，而 `TaskWait`、`TaskList`、`TaskStop` 只暴露直接父级范围。二级子代理的提示词没有主智能体或用户通道，主智能体不能直接消费其报告。会话图依次显示主智能体根节点、一级节点和相连的二级子节点。子节点与一级节点有相同的状态、模型、时长、步数和侧栏行为；选择它会打开其自己的实时进程和多轮记录。`delegationId` 相同的重放 `Task` 快照不会产生第二张子卡片；最新快照仍连接到既有进程。深度 `0` 只收起 `Task`/`TaskSend`，`TaskWait`、`TaskList`、`TaskStop` 保留（后台 Bash 任务仍经由它们等待、列出与停止）。未等待就结束的父级会中止未完成的后代，不留下孤儿子代理。
+- **预期**：深度 `1` 时只有主智能体能创建直接子代理。深度 `2` 时一级子代理可以创建并反复恢复自己的直接子代理，而 `TaskWait`、`TaskList`、`TaskStop` 只暴露直接父级范围。二级子代理的提示词没有主智能体或用户通道，主智能体不能直接消费其报告。会话图依次显示主智能体根节点、一级节点和相连的二级子节点。子节点与一级节点有相同的状态、模型、时长、步数和侧栏行为；选择它会打开其自己的实时进程和多轮记录。`delegationId` 相同的重放 `Task` 快照不会产生第二张子卡片；最新快照仍连接到既有进程。深度 `0` 只收起 `Task`/`TaskSend`，`TaskWait`、`TaskList`、`TaskStop` 保留（后台 Bash 任务仍经由它们等待、列出与停止）。嵌套父级在未等待子代理就试图结束时由 `awaitPendingChildren` 自动收敛（上限 `MAX_NESTED_CONVERGENCE_RESUMES = 8`，超限显式失败为 `SUBAGENT_UNFINISHED_CHILDREN`），仅终态结算时中止剩余后代，不留下孤儿子代理。
 - **关联规格**：本页；`03-runtime/02-agent-runtime.md` §5f；`04-ux/06-settings-ia.md` 智能体能力目标页
 - **验收**：C（会话）、Quality（有界委派与生命周期）
-- **状态**：运行时与提示词边界由 `packages/agent-runtime/src/runtime.test.ts` 和 `packages/agent-runtime/src/subagent.test.ts` 覆盖；归一化由 `packages/shared/src/fork/subagent-depth.test.ts` 覆盖；设置持久化由 host-core RPC 测试覆盖。拓扑渲染与标签选择步骤由 fork 自有的运行器 `node scripts/e2e-fork-nested-topology.mjs`（探针 `scripts/e2e/fork-nested-topology.tsx`）在真实的隐藏 Electron 窗口中运行。其余的设置页旅程只应在仓库的集成环境中运行。
+- **状态**：运行时与提示词边界由 `packages/agent-runtime/src/runtime.test.ts`、`packages/agent-runtime/src/subagent.test.ts` 和 `packages/agent-runtime/src/fork/nested-delegation-convergence.test.ts` 覆盖；归一化由 `packages/shared/src/fork/subagent-depth.test.ts` 覆盖；设置持久化由 host-core RPC 测试覆盖。拓扑渲染与标签选择步骤由 fork 自有的运行器 `node scripts/e2e-fork-nested-topology.mjs`（探针 `scripts/e2e/fork-nested-topology.tsx`）在真实的隐藏 Electron 窗口中运行。其余的设置页旅程只应在仓库的集成环境中运行。

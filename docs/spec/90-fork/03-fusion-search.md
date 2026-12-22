@@ -23,10 +23,35 @@ specification-level contract and the E2E scenario.
   `forOverview` call made right after the search is the only read that is the
   session's own set. The plugin requests it for the whole retained set (400,
   with abstracts), validates every row's `ssId`, and serves
-  `fusion_semantic_result_page` from that snapshot. Session creation and
+  `fusion_semantic_result_page` from that snapshot (up to 64 sessions, with a
+  40,000-record registry across 500 sessions). Session creation and
   overview run under one in-process lock; `SEARCH_BUSY` is returned before
-  anything is sent when the wait exceeds 60 s. A session without a snapshot
+  anything is sent when the wait exceeds 90 s. A session without a snapshot
   falls back to the live page read with the existing integrity check.
+- Starting in v0.7.0, `fusion_boolean_search` accepts optional `element_id`
+  (explicit semantic baseline override) and `cutoff_date` (`YYYY.MM.DD`), and
+  runs a deterministic local query linter (`src/query-linter.mjs`, including
+  intra-OR subsumption and ultra-generic single-character guards) before any
+  network call or search-history creation, returning `QUERY_LINT_FAILED` with
+  all violations in one pass. `fusion_semantic_result_page` accepts optional
+  boolean `include_anid` (default `false`) to expose raw `anId` for
+  cross-library family deduplication while keeping the default v0.6.0 shape.
+  In v0.7.1, non-execution endpoints preserve `remote_message` and return
+  `REMOTE_API_ERROR` instead of `REMOTE_OUTCOME_UNKNOWN` on business `500`;
+  when `forOverview` fails with status `>= 500` after session creation, one
+  read-only non-semantic probe (`searchType: "boolean"`, `size: 1`) distinguishes
+  confirmed zero-hit searches (returned as `ok: true, total_hits: 0` with an
+  empty snapshot) from genuine read errors (`RESULT_SESSION_READ_FAILED` with
+  `session_id`, `status`, and `remote_message`). Direct zero-hit overviews
+  without `semSortCounts` are also accepted. In v0.7.2, Boolean-search request
+  timeout is `50_000` ms (`20_000` ms for read-only preflight calls), lock wait
+  is `90_000` ms, and read-only calls (`dbAll`, `valid/boolterm`,
+  `selectElement`, `fusion_full_text` at `45_000` ms) retry once on transient
+  timeout (`executeSearch` is never retried); `/dbAll` is cached for 10 minutes
+  (bounded, non-empty catalogs only, stored after database resolution) per
+  hashed auth token and cleared on refresh; rows
+  with missing/wrapped `ti` normalize to `"(untitled)"` while missing `pnId`
+  still fails with `REMOTE_RESPONSE_INVALID`.
 - `fusion_full_text` reads one listed patent in full. Its only argument is the
   `pnId` shown in a result page; the plugin supplies the search session, view
   database and application number from what the Boolean search and result

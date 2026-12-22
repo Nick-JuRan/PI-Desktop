@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "local.fusion-search",
   "name": "融合检索",
-  "version": "0.6.0",
+  "version": "0.7.2",
   "description": "Boolean patent search, semantic result pages, patent full-text reading, and semantic baseline tools for the remote Fusion Search service, with built-in token acquisition and refresh.",
   "main": "main.cjs",
   "contributes": {
@@ -81,7 +81,7 @@
       },
       {
         "name": "fusion_boolean_search",
-        "description": "Execute one Boolean patent search against a single database using the active semantic baseline. Inputs are the displayed database code and Boolean query; the service catalog resolves the provider's internal database ID and the current semantic element is resolved from a prepared baseline or the account's selected baseline. Returns only total_hits and the opaque semantically sorted session_id needed to retrieve result pages. Keeps up to 400 candidates, frozen at search time so pages of this session stay stable while other sessions are searched. Searching creates remote search history and is never automatically replayed after an uncertain outcome; SEARCH_BUSY means nothing was sent and the same search can simply be retried. Uses the same private token settings and automatic refresh as fusion_semantic_baseline.",
+        "description": "Execute one Boolean patent search against a single database using the active semantic baseline (or an explicit element_id). Inputs are the displayed database code and Boolean query; optional cutoff_date enforces PD < \"YYYY.MM.DD\" locally. Deterministic syntax checks run locally before any network request and return QUERY_LINT_FAILED with all violations at once. The service catalog resolves the provider's internal database ID. Returns only total_hits and the opaque semantically sorted session_id needed to retrieve result pages. Keeps up to 400 candidates, frozen at search time (up to 64 sessions) so pages stay stable while other sessions are searched. Searching creates remote search history and is never automatically replayed after an uncertain outcome; SEARCH_BUSY means nothing was sent and the same search can simply be retried.",
         "risk": "high",
         "schema": {
           "type": "object",
@@ -98,6 +98,16 @@
               "minLength": 1,
               "maxLength": 25000,
               "description": "Boolean query expression for the selected database."
+            },
+            "element_id": {
+              "type": ["string", "integer"],
+              "description": "Optional explicit semantic baseline element_id to override the plugin's last prepared baseline."
+            },
+            "cutoff_date": {
+              "type": "string",
+              "minLength": 10,
+              "maxLength": 10,
+              "description": "Optional YYYY.MM.DD cutoff date; when provided, local validation requires exactly one strict PD < \"YYYY.MM.DD\" clause matching this date."
             }
           }
         }
@@ -122,6 +132,11 @@
               "minimum": 1,
               "default": 1,
               "description": "One-based page number. The page size is fixed internally at 20."
+            },
+            "include_anid": {
+              "type": "boolean",
+              "default": false,
+              "description": "When true, include each row's raw anId for cross-library family deduplication."
             }
           }
         }

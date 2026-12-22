@@ -175,14 +175,14 @@ test("the Boolean tool schema accepts displayed database codes and no provider I
     assert.equal(tool.schema.properties.dbId, undefined);
     assert.equal(tool.planSafeActions, undefined);
     assert.match(tool.description, /never automatically replayed/i);
-    assert.deepEqual([...Object.keys(tool.schema.properties)].sort(), ["database", "query"]);
+    assert.deepEqual([...Object.keys(tool.schema.properties)].sort(), ["cutoff_date", "database", "element_id", "query"]);
   } finally {
     await plugin.onUnload();
     delete globalThis.pi;
   }
 });
 
-test("the result-page tool accepts only session_id and page", async () => {
+test("the result-page tool accepts session_id, page, and optional include_anid", async () => {
   const { pi, getRegisteredTool } = setupPi();
   globalThis.pi = pi;
   const plugin = require("../main.cjs");
@@ -190,9 +190,10 @@ test("the result-page tool accepts only session_id and page", async () => {
     await plugin.onLoad();
     const tool = getRegisteredTool("fusion_semantic_result_page");
     assert.deepEqual(tool.schema.required, ["session_id", "page"]);
-    assert.deepEqual(Object.keys(tool.schema.properties).sort(), ["page", "session_id"]);
+    assert.deepEqual(Object.keys(tool.schema.properties).sort(), ["include_anid", "page", "session_id"]);
     assert.equal(tool.schema.properties.page.default, 1);
     assert.equal(tool.schema.properties.page.minimum, 1);
+    assert.equal(tool.schema.properties.include_anid.default, false);
     assert.equal(tool.planSafeActions, undefined);
   } finally {
     await plugin.onUnload();

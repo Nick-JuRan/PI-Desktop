@@ -30,16 +30,19 @@ async function executeWithTokenRecovery({
   invoke,
   refreshMessage,
   retryAfterRefresh = false,
+  onAuthRefresh,
 }) {
   const initialAuthorization = (await tokenManager.authorization({ signal })).authorization;
   const first = await invoke(initialAuthorization);
   if (!isRemoteAuthRejected(first)) return first;
 
   const refreshed = await tokenManager.refresh({ signal, rejectedAuthorization: initialAuthorization });
+  onAuthRefresh?.();
   if (retryAfterRefresh) {
     const second = await invoke(refreshed.authorization);
     if (!isRemoteAuthRejected(second)) return second;
     await tokenManager.refresh({ signal, rejectedAuthorization: refreshed.authorization });
+    onAuthRefresh?.();
     return {
       ...second,
       error: {
@@ -88,6 +91,7 @@ export async function executeFusionBooleanTool({
   tokenManager,
   fetchImpl,
   semanticElementId,
+  catalogCache,
   searchLock,
   snapshots,
   registry,
@@ -98,6 +102,7 @@ export async function executeFusionBooleanTool({
   return executeWithTokenRecovery({
     signal,
     tokenManager,
+    onAuthRefresh: () => catalogCache?.clear(),
     refreshMessage: "Authentication was refreshed, but the Boolean search was not replayed. Check search history before submitting the query again.",
     invoke: (authorization) => executeBoolean({
       args,
@@ -105,6 +110,7 @@ export async function executeFusionBooleanTool({
       signal,
       fetchImpl,
       semanticElementId,
+      catalogCache,
       searchLock,
       snapshots,
       registry,
@@ -131,7 +137,7 @@ export async function executeFusionResultPageTool({
   if (invalid) return invalid;
   const input = normalizeSemanticResultPageInput(args);
   const snapshot = snapshots?.get(input.sessionId) ?? null;
-  if (snapshot) return pageResultSnapshot(snapshot, input.page);
+  if (snapshot) return pageResultSnapshot(snapshot, input.page, undefined, { includeAnId: input.includeAnId });
   return executeWithTokenRecovery({
     signal,
     tokenManager,

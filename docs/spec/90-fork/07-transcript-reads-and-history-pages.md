@@ -44,7 +44,16 @@ requires, and the log stays upstream's.
   `electron/main/fork/replay-display-cap.ts` before it leaves the main process,
   so the replay no longer replaces the capped row with the whole payload held
   twice (`content` string plus `toolResult` value); the persisted copy in the
-  outbox stays whole.
+  outbox stays whole. Electron main also applies the same 64 KiB display cap to
+  live `tool_end` and `tool_update` IPC payloads via `capLiveEventForDisplay`
+  in `electron/main/fork/replay-display-cap.ts`
+  (preserving object identity for small payloads, guarding cycles and depth
+  > 32, preserving `TaskWait` `details.delegations` metadata while capping each
+  entry's `report` to 2048 chars, and never mutating the copy passed to
+  `persistAgentEvent`). In
+  `packages/agent-runtime`, `serializeHostToolContent` in
+  `src/fork/nested-delegation-convergence.ts` switches host/plugin tool JSON
+  payloads above 2048 chars from 2-space pretty printing to compact JSON.
 - Renderer-owned transcript rewrites are gone. Message delete and the Stop undo
   of an unanswered prompt call `session.deleteMessage({ sessionId, messageId })`,
   which applies the user-turn rule on the host (a user row takes every
@@ -94,22 +103,38 @@ requires, and the log stays upstream's.
   flight and settled once so a delegate that produced nothing is not asked
   again. A failed read is reported and may be retried on the next open. While a
   delegate runs its rows still arrive live.
-- Closing a delegation's viewer hands the fetched rows back (the unload island
-  `apps/desktop/src/fork/delegate-rows/unload.ts`): closing the work-panel tab
-  — close, close-others and close-all alike — unloads its chain, collapsing an
-  inline `Task` dock unloads its call and the nested calls under it. The rows
-  leave the store and the transcript cache (registered as a rewrite of the
-  same transcript) and the settled load keys are dropped, so memory returns to
-  the never-opened state and the next open re-reads on demand; an in-flight
-  read whose key was dropped discards its rows, and a stale read's failure
-  cannot cancel a reopened viewer's newer read. Rows stay when the delegation
-  still runs — the stream is what the runtime needs and a reopen must not find
-  a gap — or while another viewer still shows them: the chains of the open
-  subagent tabs and the expanded inline docks both count, and a retained call
-  pins its ancestor `Task` calls so no open viewer loses its own `Task` row.
-  One accepted edge: a live row that lands after its settled delegation was
-  unloaded keeps that turn from refetching until the viewer is closed and
-  opened once more.
+- Live delegate streaming is gated by viewer state (`apps/desktop/src/fork/delegate-rows/live-gate.ts`):
+  for the six transcript-row event types (`message_start`, `message_update`,
+  `message_end`, `tool_start`, `tool_update`, `tool_end`), **Type S** structural
+  delegate rows (nested `Task` skeleton calls) always flow into `messages` so
+  the expanded 3-level topology tree stays live and clickable, while **Type B**
+  body rows (delegate prose and non-`Task` tool rows) are ingested only when an
+  open work-panel `subagent:` tab (with `workPanelOpen === true`) or an expanded
+  inline `Task` dock shows that call. Permission, ask, status, and lifecycle
+  events are never gated. High-frequency `message_update` and `tool_update`
+  frames flush in one pass (`batch-flush.ts`), running cards and activity
+  groups share one module-level 1 s timer (`shared-clock.ts`), `ToolRow` narrows
+  its active-tab selector to a boolean, `SubagentTopology` /
+  `SubagentTopologyNode` are memoized, and `transcript-projection.ts` indexes
+  nested delegate paths recursively (`delegatePath`) for incremental updates.
+- Closing a delegation's viewer hands the fetched **Type B** body rows back (the
+  unload island `apps/desktop/src/fork/delegate-rows/unload.ts`): closing the
+  work-panel tab — close, close-others and close-all alike — or collapsing the
+  work panel (`collapseWorkPanel`) unloads its chain, collapsing an inline
+  `Task` dock unloads its call and the nested calls under it. This now applies
+  **even while the delegation is still running**: Type B body rows leave memory
+  and the settled load keys are dropped while **Type S** nested `Task` skeleton
+  rows stay so the topology tree never disappears. Reopening re-reads disk rows
+  and merges them ahead of newer live rows via `mergeFetchedDelegateRows`
+  (preserving settled `Task` rows and in-flight streaming rows). Rows stay only
+  while another open viewer still shows them (`pinnedCalls`: open subagent tabs
+  when `workPanelOpen` is true plus expanded inline docks). Both open paths
+  (`SubagentTranscriptTab.tsx` and `ToolRow.tsx`) check for missing body rows or
+  pending hydration (`delegateCallNeedsHydration` / `hasLoadedDelegateBodyRows`
+  / `delegateBodyItemsMissing`) rather than `turn.messages.length === 0`, so a
+  parent that already has Type S child `Task` rows — or receives a live row
+  between open and effect commit — still lazy-loads its body rows on open;
+  `SubagentTranscriptTab` also gates loading on `workPanelOpen`.
 - With history pages top-level, the session the work was written for opens and
   pages at the cost of its 150 own rows. A renderer that keeps running out of
   memory is a regression of this section to diagnose, not a state to detect.
@@ -165,15 +190,19 @@ not mistaken for missing features.
   `apps/desktop/electron/main/ipc/session-read-bounds.ts`,
   `apps/desktop/src/lib/tool-result-display.ts`,
   `apps/desktop/src/lib/conversation-read.ts`,
-  `apps/desktop/src/fork/delegate-rows/unload.ts` and
-  `apps/desktop/src/fork/delegate-rows/use-unload-on-collapse.ts` (the
-  viewer-close unload),
+  `apps/desktop/src/fork/delegate-rows/unload.ts`,
+  `apps/desktop/src/fork/delegate-rows/use-unload-on-collapse.ts` (viewer-close
+  unload), `apps/desktop/src/fork/delegate-rows/live-gate.ts` (Type S/B live
+  gate and body-row merge), `apps/desktop/src/fork/delegate-rows/batch-flush.ts`
+  (single-pass frame flush), `apps/desktop/src/fork/delegate-rows/shared-clock.ts`
+  (shared 1 s timer),
   `apps/desktop/electron/main/fork/replay-display-cap.ts` (main-process twin of
-  `tool-result-display.ts` for the persisted-row replay), and their tests
-  `apps/desktop/test/session-read-bounds.test.mjs`,
+  `tool-result-display.ts` for persisted-row replay and live IPC cap), and
+  their tests `apps/desktop/test/session-read-bounds.test.mjs`,
   `apps/desktop/test/tool-result-display.test.mjs`,
   `apps/desktop/test/conversation-read.test.mjs`,
   `apps/desktop/test/delegate-rows-on-demand.test.mjs`,
+  `apps/desktop/test/fork-delegate-live-gate.test.mjs`,
   `apps/desktop/test/fork-replay-display-cap.test.mjs`.
 - Integration points (upstream files the fork changes; the complete list with
   line counts is the "transcript reads / history pages" group of `FORK.md`):
@@ -202,6 +231,7 @@ not mistaken for missing features.
   `a_delegate_window_*`), `crates/host-core/src/transcripts_layout_tests.rs`
   (`the_layout_records_each_lines_delegate_parent_and_persists_it`).
 - Desktop: `apps/desktop/test/fork-delegate-rows-unload.test.mjs`,
+  `apps/desktop/test/fork-delegate-live-gate.test.mjs`,
   `apps/desktop/test/session-read-bounds.test.mjs`,
   `apps/desktop/test/tool-result-display.test.mjs`,
   `apps/desktop/test/fork-replay-display-cap.test.mjs`,
@@ -217,7 +247,7 @@ not mistaken for missing features.
 
 `03-runtime/01-ipc-protocol.md` (renderer `session/get` and
 `sessionDeleteMessage`), `03-runtime/04-data-storage.md` (layout cache format
-3), `03-runtime/06-host-rpc-protocol.md` (`session.get` options,
+4), `03-runtime/06-host-rpc-protocol.md` (`session.get` options,
 `session.deleteMessage`, `session.activateRevision`),
 `03-runtime/09-logging-and-observability.md` (`renderer.process.gone`), and
 `04-ux/08-component-spec.md` (conversation minimap and transcript history).

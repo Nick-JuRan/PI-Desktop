@@ -15,6 +15,7 @@ const smartStop = await import("../src/lib/composer-smart-stop.ts");
 const transcriptReading = await import("../src/lib/transcript-reading.ts"); // fork
 const sessionReadBounds = await import("../electron/main/ipc/session-read-bounds.ts"); // fork
 const delegateRowsUnload = await import("../src/fork/delegate-rows/unload.ts"); // fork
+const delegateRowsLiveGate = await import("../src/fork/delegate-rows/live-gate.ts"); // fork
 const transcriptUpdates = await import("../src/lib/session-transcript-updates.ts"); // fork
 function load(relative, imports, globals = {}) {
   const source = fs.readFileSync(new URL(relative, import.meta.url), "utf8");
@@ -51,6 +52,7 @@ function harness(overrides = {}) {
     "../../lib/context-usage": { settleStoppedAssistantMetrics: (message) => message }, "../runtime/transcript-action": {},
     "../../lib/transcript-reading": transcriptReading, // fork
     "../../fork/delegate-rows/unload": delegateRowsUnload, // fork
+    "../../fork/delegate-rows/live-gate": delegateRowsLiveGate, // fork
     "../../lib/session-transcript-updates": transcriptUpdates, // fork
   });
   const actions = createTranscriptSlice({ get: () => state, set: (update) => { state = { ...state, ...(typeof update === "function" ? update(state) : update) }; }, runtime, flushPendingSessionConfiguration: async () => {} });

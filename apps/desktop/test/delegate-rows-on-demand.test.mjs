@@ -138,8 +138,11 @@ test("every main-view read is top-level; search keeps every row; the two open pa
   assert.match(readingSource, /navigateTranscript: async \(input\) => \{[\s\S]*?messageAround: focus\.messageId,\s*messageLimit: TRANSCRIPT_SEARCH_PAGE_SIZE,\s*contentLimit: TRANSCRIPT_CONTENT_LIMIT,\s*\}\)/);
   // Opening a delegation — the work-panel tab, or a Task row expanded inline —
   // asks for the rows the pages left out.
-  assert.match(tab, /\.filter\(\(turn\) => turn\.messages\.length === 0\)\.map\(\(turn\) => turn\.call\.toolCallId\)/);
+  assert.match(tab, /delegateCallNeedsHydration\(sessionId, id\) \|\|/);
+  assert.match(tab, /!hasLoadedDelegateBodyRows\(messages, id\)/);
+  assert.match(tab, /if \(!workPanelOpen \|\| !sessionId \|\| missingCalls\.length === 0\) return;/);
   assert.match(tab, /void loadDelegateRows\(sessionId, missingCalls\);/);
-  assert.match(transcript, /const delegateRowsMissing =\s*inlineOpen && action === "delegate" && Boolean\(message\.toolCallId\) && !delegate\?\.items\.length;/);
+  assert.match(transcript, /delegateBodyItemsMissing\(delegate\) \|\|/);
+  assert.match(transcript, /delegateCallNeedsHydration\(activeSessionId, inlineDelegateCallId\)/);
   assert.match(transcript, /void loadDelegateRows\(activeSessionId, \[message\.toolCallId\]\);/);
 });

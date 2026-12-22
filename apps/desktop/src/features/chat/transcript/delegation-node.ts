@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+// Fork-only imports (separate statement so upstream import edits never conflict).
+import { useSharedSecondTick } from "../../../fork/delegate-rows/shared-clock";
 import type { UiMessage } from "@pi-desktop/shared";
 import {
   delegationIsCreating,
@@ -63,13 +64,7 @@ export function useDelegationNode(
   const creating = outcome === "running" && delegationIsCreating(message);
   const delegationId = enabled ? recordedDelegationId(message) : undefined;
   const timing = delegationId === undefined ? undefined : timings?.get(delegationId);
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (outcome !== "running") return;
-    setNow(Date.now());
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [outcome]);
+  const tick = useSharedSecondTick(outcome === "running");
   // While a delegation is still being created it has no `startedAt` in the
   // result, so the elapsed clock ticks from the call's own timestamp instead
   // of waiting for the Task handle — the node never reads as stalled.
@@ -79,7 +74,7 @@ export function useDelegationNode(
       ? Date.parse(message.createdAt) || undefined
       : undefined;
   const durationMs = startedAt !== undefined
-    ? Math.max(0, (timing?.completedAt ?? (outcome === "running" ? now : startedAt)) - startedAt)
+    ? Math.max(0, (timing?.completedAt ?? (outcome === "running" ? (tick || startedAt) : startedAt)) - startedAt)
     : message.toolDurationMs;
   return {
     outcome,

@@ -34,6 +34,7 @@ test("a snapshot orders ranked rows by semanticSort and keeps unranked rows at t
   assert.deepEqual(snapshot.records.map((record) => record.pnId), ["CN1", "CN2", "CN3", "CN9"]);
   assert.deepEqual(snapshot.records[0], {
     pnId: "CN1",
+    anId: "",
     ti: "Title CN1",
     simVal: 91.5,
     semanticSort: 1,
@@ -42,6 +43,7 @@ test("a snapshot orders ranked rows by semanticSort and keeps unranked rows at t
   });
   assert.deepEqual(snapshot.records[3], {
     pnId: "CN9",
+    anId: "",
     ti: "Title CN9",
     simVal: null,
     semanticSort: null,
@@ -67,6 +69,23 @@ test("a row from another session fails the snapshot instead of being frozen", ()
   );
   assert.throws(
     () => buildResultSnapshot({ sessionId: "SESSION-1", endpoint: "/overview", rows: "nope" }),
+    (error) => error.code === "REMOTE_RESPONSE_INVALID",
+  );
+});
+
+test("rows with missing or wrapped titles fall back cleanly to (untitled) while missing pnId still throws", () => {
+  const snapshot = buildResultSnapshot({
+    sessionId: "SESSION-1",
+    endpoint: "/overview",
+    rows: [
+      { ssId: "SESSION-1", pnId: "EP1A1", ti: null, simVal: 90, semanticSort: 1 },
+      { ssId: "SESSION-1", pnId: "EP2A1", ti: [{ value: "<p>Wrapped Title</p>" }], simVal: 80, semanticSort: 2 },
+    ],
+  });
+  assert.equal(snapshot.records[0].ti, "(untitled)");
+  assert.equal(snapshot.records[1].ti, "Wrapped Title");
+  assert.throws(
+    () => buildResultSnapshot({ sessionId: "SESSION-1", endpoint: "/overview", rows: [{ ssId: "SESSION-1", ti: "no pnId" }] }),
     (error) => error.code === "REMOTE_RESPONSE_INVALID",
   );
 });
