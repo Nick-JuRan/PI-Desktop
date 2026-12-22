@@ -19,6 +19,7 @@ const imports = {
   "../services/session-collaboration": {},
   "../services/session-search": { localNativeProjectPaths },
   "../bootstrap/remote-hosts.js": { getActiveRemoteHostsBoot: () => null },
+  "../experts/expert-launch": { prepareExpertForTurnLaunch: async () => ({ ok: true }), validateSessionBaseModeSwitch: async () => undefined },
   "./session-read-bounds": await import("../electron/main/ipc/session-read-bounds.ts"), // fork
 };
 const loaded = { exports: {} };

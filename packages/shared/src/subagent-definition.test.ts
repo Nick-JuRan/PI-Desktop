@@ -532,6 +532,7 @@ Do the job.`);
 
 describe("resolveSubagentToolNames", () => {
   const parent = [
+    "codemode",
     "Read",
     "Glob",
     "Grep",
@@ -561,6 +562,7 @@ describe("resolveSubagentToolNames", () => {
     expect(resolved).toContain("Skill");
     expect(resolved).toContain("mcp-foo");
     expect(resolved).not.toContain("ToolSearch");
+    expect(resolved).not.toContain("codemode");
     expect(resolved).not.toContain("new_context");
     for (const denied of SUBAGENT_INHERIT_DENY_TOOLS) {
       expect(resolved).not.toContain(denied);

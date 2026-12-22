@@ -12,6 +12,7 @@ const imports = {
   "@pi-desktop/shared": { IPC, ErrorCodes, isModeId }, "../importers": {},
   "../services/session-collaboration": {}, "../bootstrap/remote-hosts.js": {},
   "../services/session-search": {},
+  "../experts/expert-launch": { prepareExpertForTurnLaunch: async () => ({ ok: true }), validateSessionBaseModeSwitch: async () => undefined, validateSessionCreateExpert: () => undefined },
   "./session-read-bounds": await import("../electron/main/ipc/session-read-bounds.ts"), // fork
 };
 new Function("require", "exports", "module", ts.transpileModule(source, {

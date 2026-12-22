@@ -223,6 +223,7 @@ test("closing a running delegate unloads body rows and re-engages the live gate 
     messages: [task("task-1", "del-1", "running"), row("d1", { parentToolCallId: "task-1" })],
     retainedTranscripts: {},
     sessionHistory: {},
+    agentStatuses: {},
     runningSessions: { s1: true },
     workPanelOpen: true,
     workPanelTabs: [{ id: "subagent:del-1" }],

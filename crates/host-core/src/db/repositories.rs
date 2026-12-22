@@ -153,6 +153,12 @@ impl Database {
                 super::turn_permission_ceiling_migration::initialize(&tx)?;
                 super::session_collaboration_migration::initialize_batches(&tx)?;
                 tx.execute_batch(super::SESSION_GOAL_SCHEMA)?;
+                tx.execute_batch(super::context_strategy_migration::SCHEMA)?;
+                // Epoch 2 adds the session columns and the expert/confirmation
+                // tables; session artifacts add messages.user_round and the
+                // retained-output ledger. Both initialize idempotently.
+                super::epoch_migration::initialize(&tx)?;
+                super::session_artifacts_migration::initialize(&tx)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                 tx.commit()?;
             }
@@ -222,14 +228,7 @@ impl Database {
             26 => {
                 migrate_v26_to_v27(&conn, path)?;
             }
-            27 => {}
-            28 => {}
-            29 => {}
-            30 => {}
-            31 => {}
-            32 => {}
-            33 => {}
-            34 | 35 | 36 | 37 => {}
+            27..=43 => {}
             legacy @ 1..=6 => {
                 let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
                 drop(conn);
@@ -332,6 +331,27 @@ impl Database {
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if (36..=37).contains(&version) {
             super::session_goal_migration::migrate(&conn, path)?;
+        }
+        if conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 38 {
+            super::context_strategy_migration::migrate(&conn, path)?;
+        }
+        if conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 39 {
+            super::ptc_migration::migrate(&conn, path)?;
+        }
+        // Turn steering columns and Epoch 2 both entered at v41 on their
+        // respective branches; the combined migration backs up v40 once and
+        // commits both halves atomically before the later steps run.
+        if conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 40 {
+            super::epoch_migration::migrate(&conn, path)?;
+        }
+        if conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 41 {
+            super::session_artifacts_migration::migrate(&conn, path)?;
+        }
+        if conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 42 {
+            super::session_artifacts_migration::migrate_unavailable(&conn, path)?;
+        }
+        if conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 43 {
+            super::epoch_migration::migrate_v43_to_v44(&conn, path)?;
         }
         let db = Self { conn, data_dir };
         db.boot_maintenance()?;
