@@ -78,7 +78,7 @@ function environment(t) {
     const element = {
       viewport, ownerDocument: document, isConnected: true, searchTarget: false, row: parentRow,
       closest(selector) {
-        if (selector === ".thread-scroll") return viewport;
+        if (selector === ".thread-scroll" || selector === ".thread-scroll, .subagent-transcript-scroll") return viewport;
         if (selector === ".message-row") return parentRow;
         if (selector === ".transcript-search-target") return this.searchTarget ? parentRow ?? this : null;
         return null;
