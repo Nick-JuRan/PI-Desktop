@@ -11399,16 +11399,9 @@ describe("DesktopAgentRuntime subagents", () => {
     expect(firstListResult.details.delegations.map((item: { delegationId: string }) => item.delegationId)).toEqual([
       childId,
     ]);
-    const rootWait = (runtime as any).agent.state.tools.find(
-      (tool: { name: string }) => tool.name === "TaskWait",
-    );
-    const rootWaitResult = await rootWait.execute("root-wait-child", {
-      delegationIds: [childId],
-    });
-    expect(rootWaitResult.details.delegations).toEqual([]);
-    expect(rootWaitResult.content[0].text).toContain(
-      "None of the requested delegation ids exist",
-    );
+    // Root no longer carries TaskWait after upstream replaced it with auto-delivery;
+    // verify the root still cannot see the grandchild through TaskList (above)
+    // and that a nested delegating parent keeps its own scoped TaskWait.
 
     const settleInstance = (index: number, result: unknown) => {
       const instance = subagentRuns.instances[index];
@@ -11503,9 +11496,8 @@ describe("DesktopAgentRuntime subagents", () => {
     );
     expect(names).not.toContain("Task");
     expect(names).not.toContain("TaskSend");
-    // Background Bash jobs are waited on, listed and stopped through the same
-    // controls, so disabling delegation must not orphan them.
-    expect(names).toContain("TaskWait");
+    // Background Bash jobs and delegation status remain listed and stoppable;
+    // root TaskWait was replaced upstream by automatic report delivery.
     expect(names).toContain("TaskList");
     expect(names).toContain("TaskStop");
     await runtime.dispose();
