@@ -5576,7 +5576,9 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
         const record: DelegationRecord = {
           delegationId,
           ...(scope.ownerDelegationId
-            ? { parentDelegationId: scope.ownerDelegationId }
+            // Fork: nested child reports return only to their direct parent via
+            // TaskWait / idle convergence, never to the root auto-delivery queue.
+            ? { parentDelegationId: scope.ownerDelegationId, suppressDelivery: true }
             : {}),
           depth: scope.depth + 1,
           parentToolCallId: toolCallId,
@@ -5801,7 +5803,10 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
           content: [
             {
               type: "text",
-              text: `Delegation ${delegationId} started: the ${definition.name} subagent is working asynchronously in the background${label ? ` (${label})` : ""}. ${BACKGROUND_HANDOFF} Use TaskSend to correct it or TaskStop to cancel.${scopeNote} Job reference: ${JSON.stringify({ kind: "delegation", id: delegationId })}.`,
+              text: scope.ownerDelegationId
+                // Fork: nested children do not auto-deliver to root; steer direct parent to TaskWait.
+                ? `Delegation ${delegationId} started: the ${definition.name} subagent is working in the background${label ? ` (${label})` : ""}. Use TaskWait to await its report or TaskStop to cancel.${scopeNote} Job reference: ${JSON.stringify({ kind: "delegation", id: delegationId })}.`
+                : `Delegation ${delegationId} started: the ${definition.name} subagent is working asynchronously in the background${label ? ` (${label})` : ""}. ${BACKGROUND_HANDOFF} Use TaskSend to correct it or TaskStop to cancel.${scopeNote} Job reference: ${JSON.stringify({ kind: "delegation", id: delegationId })}.`,
             },
           ],
           details: {
@@ -6494,7 +6499,8 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
           runningDelegationIds,
           parentDelegationId: scope.ownerDelegationId,
         });
-        const reportPending = this.mode === "agent" && (delegations.some(record =>
+        // Fork: nested scopes never receive root auto-delivery; keep reportPending false so TaskList never injects BACKGROUND_HANDOFF.
+        const reportPending = !scope.ownerDelegationId && this.mode === "agent" && (delegations.some(record =>
           record.status === "running" && !record.suppressDelivery && !record.reportDelivered) ||
           this.subagentScheduler.outstandingDeliveryCount(this.sessionId) > 0);
         const text = [

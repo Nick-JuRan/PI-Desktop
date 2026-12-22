@@ -14,8 +14,8 @@ description: "仅单独执行“整理材料+理解发明”阶段（SQLite WAL 
 
 ## 固定编排（串行）
 
-1. 启动 `patent-splitter`，传入所有申请材料路径或全文（如有指定 `case_id` 一并传入）。`TaskWait` 获取回执；保留其 `case_id`、`status`、`cutoff_date`、`missing` 与 `notes`。`partial` 不阻止下一步。
-2. 只要拿到有效 `case_id`，立即启动 `patent-analyst`，传入 `case_id`、`claim_no`（及可选 `target_claims`）。`TaskWait` 获取回执。
+1. 启动 `patent-splitter`，传入所有申请材料路径或全文（如有指定 `case_id` 一并传入），随后结束本轮等待后台自动回传回执（不要轮询 `TaskList`）；收到回执后保留其 `case_id`、`status`、`cutoff_date`、`missing` 与 `notes`。`partial` 不阻止下一步。
+2. 只要拿到有效 `case_id`，立即启动 `patent-analyst`，传入 `case_id`、`claim_no`（及可选 `target_claims`），随后结束本轮等待后台自动回传回执。
 3. 不得并行启动两个子代理。完成后原样汇总两个阶段的 `case_id`、`claim_no`、`status`、`cutoff_date`（`splitter`）、`missing`、`notes` 即可。
 
 ## 完成门槛

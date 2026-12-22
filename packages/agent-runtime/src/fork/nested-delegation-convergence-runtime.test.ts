@@ -13,6 +13,7 @@ import type {
 import { MAX_NESTED_CONVERGENCE_RESUMES } from "./nested-delegation-convergence.js";
 import { DesktopAgentRuntime, type RuntimeProviderConfig } from "../runtime.js";
 import { SubagentRun, type SubagentRunResult } from "../subagent.js";
+import { SubagentScheduler } from "../subagent-scheduler.js";
 
 const testProvider: RuntimeProviderConfig = {
   id: "local",
@@ -112,7 +113,10 @@ function createDeferred<T = void>() {
   return { promise, resolve };
 }
 
-function createTestRuntime(onEvent: (envelope: AgentEventEnvelope) => void) {
+function createTestRuntime(
+  onEvent: (envelope: AgentEventEnvelope) => void,
+  subagentScheduler?: ConstructorParameters<typeof DesktopAgentRuntime>[0]["subagentScheduler"],
+) {
   return new DesktopAgentRuntime({
     host: { call: vi.fn(), onNotification: vi.fn(() => () => {}) } as never,
     sessionId: "session-nested",
@@ -123,6 +127,7 @@ function createTestRuntime(onEvent: (envelope: AgentEventEnvelope) => void) {
     thinkingLevel: "off",
     subagents: [explorerDefinition],
     maxSubagentDepth: 2,
+    ...(subagentScheduler ? { subagentScheduler } : {}),
     onEvent,
   });
 }
@@ -134,6 +139,7 @@ type RuntimeInternals = {
     {
       status: string;
       reportDelivered: boolean;
+      suppressDelivery?: boolean;
       parentDelegationId?: string;
       delegateSessionId: string;
       result?: SubagentRunResult;
@@ -669,6 +675,103 @@ describe("nested delegation convergence integration", () => {
       expect(priorChild!.reportDelivered).toBe(false);
     } finally {
       priorChildDone.resolve();
+      await runtime.dispose();
+    }
+  });
+
+  it("suppresses root auto-delivery for depth>1 nested children and keeps nested TaskList reportPending false", async () => {
+    const onDeliveriesReady = vi.fn();
+    const scheduler = new SubagentScheduler({ onDeliveriesReady });
+    const runtime = createTestRuntime(() => {}, scheduler);
+    const internals = runtime as unknown as RuntimeInternals;
+    const releaseParent = createDeferred<void>();
+    const childFinished = createDeferred<void>();
+    let nestedListDetails: { reportPending?: boolean } | undefined;
+
+    let parentTurn = 0;
+    const parentStream = () => {
+      parentTurn += 1;
+      if (parentTurn === 1) {
+        return pushMessageStream(
+          Promise.resolve(
+            makeAssistantMessage(
+              [{ type: "toolCall", id: "c-task-1", name: "Task", arguments: { agent: "explorer", task: "Child work." } }],
+              "toolUse",
+            ),
+          ),
+        );
+      }
+      if (parentTurn === 2) {
+        return pushMessageStream(
+          releaseParent.promise.then(() =>
+            makeAssistantMessage(
+              [{ type: "toolCall", id: "c-list-1", name: "TaskList", arguments: {} }],
+              "toolUse",
+            ),
+          ),
+        );
+      }
+      return pushMessageStream(
+        Promise.resolve(makeAssistantMessage([{ type: "text", text: "PARENT_DONE" }])),
+      );
+    };
+
+    const originalRun = SubagentRun.prototype.run;
+    let runIdx = 0;
+    vi.spyOn(SubagentRun.prototype, "run").mockImplementation(function (this: SubagentRun) {
+      runIdx += 1;
+      const currentRunIdx = runIdx;
+      const holder = this as unknown as AgentStreamHolder & { agent: Agent };
+      if (currentRunIdx === 1) {
+        holder.agent.streamFunction = parentStream;
+        const origTools = holder.agent.state.tools;
+        const listTool = origTools.find((t) => t.name === "TaskList");
+        if (listTool) {
+          const origExec = listTool.execute.bind(listTool);
+          listTool.execute = async (...args) => {
+            const res = await origExec(...args);
+            nestedListDetails = res.details as { reportPending?: boolean };
+            return res;
+          };
+        }
+      } else {
+        holder.agent.streamFunction = () =>
+          pushMessageStream(
+            Promise.resolve(makeAssistantMessage([{ type: "text", text: "NESTED_CHILD_REPORT" }])),
+          );
+      }
+      return originalRun.call(this).finally(() => {
+        if (currentRunIdx > 1) childFinished.resolve();
+      });
+    });
+
+    try {
+      const rootTask = internals.agent.state.tools.find((t: AgentTool) => t.name === "Task");
+      const started = await rootTask!.execute("root-1", { agent: "explorer", task: "Parent." }, undefined, undefined);
+      const parentId = (started.details as { delegationId: string }).delegationId;
+
+      await childFinished.promise;
+      await vi.waitFor(() => {
+        const child = [...internals.delegations.values()].find((e) => e.parentDelegationId !== undefined);
+        expect(child?.status).toBe("completed");
+      });
+      const child = [...internals.delegations.values()].find((e) => e.parentDelegationId !== undefined)!;
+      expect(child.suppressDelivery).toBe(true);
+      expect(onDeliveriesReady).not.toHaveBeenCalled();
+      expect(scheduler.claimDeliveries("session-nested")).toEqual([]);
+
+      releaseParent.resolve();
+      await vi.waitFor(() => {
+        expect(internals.delegations.get(parentId)?.status).toBe("completed");
+      });
+
+      expect(nestedListDetails?.reportPending).toBe(false);
+      expect(onDeliveriesReady).toHaveBeenCalledWith("session-nested");
+      const deliveries = scheduler.claimDeliveries("session-nested");
+      expect(deliveries).toHaveLength(1);
+      expect(deliveries[0].delegationId).toBe(parentId);
+    } finally {
+      releaseParent.resolve();
       await runtime.dispose();
     }
   });
