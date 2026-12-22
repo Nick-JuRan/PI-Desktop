@@ -7,7 +7,8 @@
     "packages/shared/src/changelog-pt-BR.ts": "Brazilian Portuguese release notes are declarative copy data, exempt from implementation-module size guidance under root AGENTS.md section 7.",
     "packages/shared/src/changelog-en.ts": "Declarative English release-note catalog kept as one independently loaded locale chunk; changelog data is exempt from the ordinary source-module size budget.",
     "packages/shared/src/changelog-zh-CN.ts": "Declarative Simplified Chinese release-note catalog kept as one independently loaded locale chunk; changelog data is exempt from the ordinary source-module size budget.",
-    "packages/shared/src/changelog-zh-TW.ts": "Declarative Traditional Chinese release-note catalog kept as one independently loaded locale chunk; changelog data is exempt from the ordinary source-module size budget."
+    "packages/shared/src/changelog-zh-TW.ts": "Declarative Traditional Chinese release-note catalog kept as one independently loaded locale chunk; changelog data is exempt from the ordinary source-module size budget.",
+    "packages/agent-runtime/src/subagent-scheduler.test.ts": "Upstream test suite (850 LOC) introduced by vastsa/PI-Desktop during sync; kept intact to avoid diverging from upstream test layout."
   },
   "rust": {
     "crates/host-core/src/rpc/mod.rs": "Legacy RPC dispatch module; its extraction is outside this refactor scope.",
