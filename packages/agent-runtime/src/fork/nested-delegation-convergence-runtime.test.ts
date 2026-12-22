@@ -681,7 +681,7 @@ describe("nested delegation convergence integration", () => {
 
   it("suppresses root auto-delivery for depth>1 nested children and keeps nested TaskList reportPending false", async () => {
     const onDeliveriesReady = vi.fn();
-    const scheduler = new SubagentScheduler({ onDeliveriesReady });
+    const scheduler = new SubagentScheduler({ onDeliveriesReady }) as NonNullable<ConstructorParameters<typeof DesktopAgentRuntime>[0]["subagentScheduler"]>;
     const runtime = createTestRuntime(() => {}, scheduler);
     const internals = runtime as unknown as RuntimeInternals;
     const releaseParent = createDeferred<void>();
