@@ -345,6 +345,14 @@ impl<'a> DownloadReport<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// The active-install map is process-global and tests run in parallel, so
+    /// every test must use its own owner id instead of a shared constant.
+    fn unique_owner() -> usize {
+        static NEXT_OWNER: AtomicUsize = AtomicUsize::new(0);
+        NEXT_OWNER.fetch_add(1, Ordering::Relaxed)
+    }
 
     #[derive(Default)]
     struct Recorder {
@@ -402,12 +410,13 @@ mod tests {
 
     #[test]
     fn cancel_active_install_flips_the_armed_token() {
-        let owner = 0;
+        let owner = unique_owner();
+        let other_owner = unique_owner();
         let id = "demo.hello";
         assert_eq!(cancel_active_install(owner, Some(id)), None);
         let token = CancelToken::default();
         let active = arm_active_cancel(owner, id, &token);
-        assert_eq!(cancel_active_install(owner + 1, Some(id)), None);
+        assert_eq!(cancel_active_install(other_owner, Some(id)), None);
         assert_eq!(
             cancel_active_install(owner, Some("demo.other")),
             Some(false)
@@ -447,7 +456,7 @@ mod tests {
 
     #[test]
     fn an_old_guard_cannot_remove_the_next_install() {
-        let owner = 1;
+        let owner = unique_owner();
         let id = "demo.hello";
         let old = arm_active_cancel(owner, id, &CancelToken::default());
         let token = CancelToken::default();
