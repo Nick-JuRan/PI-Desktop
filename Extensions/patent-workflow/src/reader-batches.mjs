@@ -1,4 +1,4 @@
-import { computeEffectiveCover, formatScopeFeature, loadClaimScope, splitGapsByClaimScope } from "./claim-scope.mjs";
+import { computeEffectiveCover, formatClaimFeature, formatScopeFeature, loadApplicationContext, loadClaimScope, splitGapsByClaimScope } from "./claim-scope.mjs";
 import { plainRow, plainRows, withImmediateTransaction } from "./db.mjs";
 import { resolveDocKey } from "./doc-clusters.mjs";
 import { fail } from "./errors.mjs";
@@ -431,6 +431,7 @@ export function handleGetReaderBatch(db, {
   });
 
   const scope = loadClaimScope(db, caseId, claimNo);
+  const applicationContext = loadApplicationContext(db, caseId, claimNo);
   const docs = loadEvaluatedDocs(db, caseId, claimNo);
   const cover = computeEffectiveCover(
     scope.active_target_features,
@@ -452,14 +453,9 @@ export function handleGetReaderBatch(db, {
     assigned_count: tx.assignedCount,
     pending_docs: tx.pendingDocs,
     skipped_docs: tx.skippedDocs,
+    application_context: applicationContext,
     target_features: scope.evaluation_features.map(formatScopeFeature),
-    claim_features: scope.all_features.map((f) => ({
-      feature_id: f.feature_id,
-      claim_no: f.claim_no,
-      is_inventive_point: f.is_inventive_point === 1,
-      verbatim_text: f.verbatim_text,
-      gist: f.gist,
-    })),
+    claim_features: scope.all_features.map((f) => formatClaimFeature(f)),
     current_gaps: cover.uncovered_inventive_points,
     independent_gaps: split.independent_gaps,
     dependent_gaps: split.dependent_gaps,

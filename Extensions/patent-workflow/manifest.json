@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "id": "local.patent-workflow",
   "name": "专利检索工作流引擎",
-  "version": "0.2.0",
-  "description": "SQLite WAL state engine for multi-agent patent search workflows: structured storage, deterministic validation, cross-library and patent-family deduplication, atomic reader leases, shard math, exact Set-Cover Y-combination solving, and cross-library summary reduction.",
+  "version": "0.3.0",
+  "description": "SQLite WAL state engine for multi-agent patent search workflows: structured storage, open-ended feature semantic anchoring, substantive disclosure policy validation, cross-library and patent-family deduplication, atomic reader leases, shard math, exact Set-Cover Y-combination solving, and cross-library summary reduction.",
   "main": "main.cjs",
   "contributes": {
     "agentTools": [
@@ -223,7 +223,7 @@
       },
       {
         "name": "pw_charter",
-        "description": "Freeze and query the claim feature charter (x.n numbering). Enforces verbatim match against stored claims, contiguous numbering, and clean technical gist without citations or filenames.",
+        "description": "Freeze and query the claim feature charter (x.n numbering) with optional open-ended semantic_spec anchors. Enforces verbatim match against stored claims, contiguous numbering, and clean technical gist/semantic_spec without citations or filenames.",
         "risk": "low",
         "schema": {
           "type": "object",
@@ -253,7 +253,21 @@
                         "feature_id": { "type": "string", "minLength": 3 },
                         "is_inventive_point": { "type": "boolean" },
                         "verbatim_text": { "type": "string", "minLength": 1 },
-                        "gist": { "type": "string" }
+                        "gist": { "type": "string" },
+                        "semantic_spec": {
+                          "type": ["object", "null"],
+                          "additionalProperties": false,
+                          "required": ["meaning_and_role", "essential_elements", "non_essential_variations"],
+                          "properties": {
+                            "meaning_and_role": { "type": "string", "minLength": 1, "maxLength": 2000 },
+                            "essential_elements": {
+                              "type": "array",
+                              "minItems": 1,
+                              "items": { "type": "string", "minLength": 1, "maxLength": 1000 }
+                            },
+                            "non_essential_variations": { "type": "string", "minLength": 1, "maxLength": 2000 }
+                          }
+                        }
                       }
                     }
                   }
@@ -418,7 +432,7 @@
       },
       {
         "name": "pw_reader_coord",
-        "description": "Coordinator tool for patent-screener and bounded <=3-doc patent-reader batches: fetch shard brief, atomically claim candidates with cross-library and patent-family deduplication and partition into balanced <=3-doc reader_batches, load one batch for full-text reading, submit validated structured feature evaluations (auto-computing X/Y/A), finish a reader batch, and finish the shard (auto-releasing orphan reading leases).",
+        "description": "Coordinator tool for patent-screener and bounded <=3-doc patent-reader batches: fetch shard brief (with application_context and semantic_spec), atomically claim candidates with cross-library and patent-family deduplication and partition into balanced <=3-doc reader_batches, load one batch for full-text reading, submit validated substantive feature evaluations (auto-computing X/Y/A), finish a reader batch, and finish the shard (auto-releasing orphan reading leases).",
         "risk": "low",
         "schema": {
           "type": "object",
@@ -460,9 +474,12 @@
                 "properties": {
                   "feature_id": { "type": "string", "minLength": 3 },
                   "status": { "type": "string", "enum": ["disclosed", "disclosed_ck", "not_disclosed"] },
+                  "disclosure_mode": { "type": "string", "enum": ["explicit", "substantive", "direct_substitution", ""] },
                   "paragraphs": { "type": "array", "items": { "type": "string" } },
                   "summary": { "type": "string" },
-                  "common_knowledge": { "type": "string" }
+                  "equivalence_note": { "type": "string", "maxLength": 2000 },
+                  "common_knowledge": { "type": "string" },
+                  "gap_note": { "type": "string", "maxLength": 2000 }
                 }
               }
             },

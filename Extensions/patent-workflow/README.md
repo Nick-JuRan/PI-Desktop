@@ -22,13 +22,15 @@ transactions and deterministic validation/reduction logic.
 - **Architecture boundary**: This plugin-private workflow SQLite database is
   completely isolated from Rust `host-core`'s PI-Desktop application SQLite
   database (`pi.sqlite`).
-- **Schema v4**: Adds `search_elements.keyword_units_json`,
+- **Schema v5**: Adds `search_elements.keyword_units_json`,
   `search_elements.source_claims_json`, `search_elements.priority`,
   `claim_analyses.target_claims_json`, `claim_analyses.algorithm_flow`,
   `claim_analyses.pre_search_ck_json`, `verified_class_codes`,
-  `patent_documents.owner_batch`, `reader_batches`, and `feature_ck_assessments`
-  with idempotent `v1/v2/v3 -> v4` migrations executed inside
-  `BEGIN IMMEDIATE` on open.
+  `claim_features.semantic_spec_json`, `patent_documents.owner_batch`,
+  `reader_batches`, `feature_ck_assessments`, and
+  `feature_evaluations.{disclosure_mode, equivalence_note, gap_note}` with
+  idempotent `v1/v2/v3/v4 -> v5` migrations executed inside `BEGIN IMMEDIATE`
+  on open.
 - PRAGMAs: `journal_mode = WAL`, `synchronous = NORMAL`,
   `busy_timeout = 10000`, `foreign_keys = ON`, `temp_store = MEMORY`.
 - All writes run inside `BEGIN IMMEDIATE` transactions with bounded busy
@@ -60,7 +62,22 @@ transactions and deterministic validation/reduction logic.
   (`verified_class_codes`), CPC-only rules, atomicity, OR-group hygiene,
   fused-alias rendering, classification-meaning restatement blocking, and
   cross-round duplicate/proximity-only progress checks.
-- **Verbatim feature charter validation** and process-leak rejection in `gist`.
+- **Open-ended semantic anchoring & substantive disclosure policy (`src/disclosure-policy.mjs`)**:
+  `claim_features.semantic_spec_json` stores optional domain-agnostic 3-slot
+  anchors (`meaning_and_role`, `essential_elements`,
+  `non_essential_variations`) validated free of `[NNNN]` / workflow-process
+  leaks and injected alongside `application_context` into `get_shard_brief`
+  and `get_reader_batch`. `feature_evaluations` keeps `status`
+  (`disclosed` / `disclosed_ck` / `not_disclosed`) unchanged while adding
+  orthogonal `disclosure_mode` (`explicit` / `substantive` /
+  `direct_substitution`), required `equivalence_note` for `substantive`
+  disclosures (auto-inferred when `equivalence_note` is provided without
+  `disclosure_mode`), and optional citation-free `gap_note` on `not_disclosed`
+  rows. `mergeDocClusters` copies all three columns on family merges, and
+  `evalSignature` keeps `(status, sorted paragraphs)` so cross-library
+  `explicit` vs `substantive` agreement never produces false conflicts.
+- **Verbatim feature charter validation** and process-leak rejection in `gist`
+  and `semantic_spec`.
 - **Cross-library & patent-family deduplication** via `pn`, `pn_stem`,
   normalized `anId` (including CN check-digit normalization), and Union-Find
   cluster merging on multi-member records.
@@ -118,7 +135,8 @@ transactions and deterministic validation/reduction logic.
   `pw_summary(get_case_summary)` defaults to `detail: "compact"`, omitting
   `merged_matrix`, returning `dedup_stats.verdict_counts` (`{ X, Y, A }`),
   surrogate-safely truncating `libraries[].notes`, `selected_documents[].title`,
-  `disclosed_evidence` cell/disagreement strings, and compact
+  `disclosed_evidence` cell/disagreement strings (including `equivalence_note`
+  and `gap_note` when non-empty), and compact
   `manual_attention.conflicts` disagreement strings to 240 chars (`…` suffix),
   prioritizing conflicts `X` > `Y` > `A`, capping `manual_attention.conflicts`
   and `unavailable_documents` at `max_attention_items` (default 20, max 100) with
@@ -131,7 +149,10 @@ transactions and deterministic validation/reduction logic.
   call `pw_summary(get_document_evidence)` with up to 20 `doc_keys` (following
   `doc_key_redirects` chains plus `doc_key`, `primary_pn`, and
   `patent_doc_aliases`; returns verbatim cell text; `include_not_disclosed: true`
-  also exposes `not_disclosed` features without disagreements).
+  also exposes `not_disclosed` features without disagreements). Note that
+  `detail: "full"` (`merged_matrix`) preserves raw empty-string optional fields
+  verbatim, whereas compact `selected_documents` and `get_document_evidence`
+  omit empty or whitespace-only optional strings.
 
 ## Tests
 

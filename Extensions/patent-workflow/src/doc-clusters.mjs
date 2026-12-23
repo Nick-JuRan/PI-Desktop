@@ -154,15 +154,27 @@ export function mergeDocClusters(db, caseId, claimNo, matchedKeys, now) {
       db.prepare("SELECT * FROM feature_evaluations WHERE case_id = ? AND claim_no = ? AND doc_key = ?").all(caseId, claimNo, loser.doc_key),
     );
     const insertEval = db.prepare(`
-      INSERT OR IGNORE INTO feature_evaluations (
-        case_id, claim_no, doc_key, database, feature_id, status, paragraphs_json,
-        summary, common_knowledge, round, shard_index, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO feature_evaluations (
+        case_id, claim_no, doc_key, database, feature_id, status, disclosure_mode, paragraphs_json,
+        summary, equivalence_note, common_knowledge, gap_note, round, shard_index, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(case_id, claim_no, doc_key, database, feature_id) DO UPDATE SET
+        equivalence_note = CASE
+          WHEN feature_evaluations.status = excluded.status AND feature_evaluations.equivalence_note = '' AND excluded.equivalence_note != ''
+            THEN excluded.equivalence_note
+          ELSE feature_evaluations.equivalence_note
+        END,
+        gap_note = CASE
+          WHEN feature_evaluations.status = excluded.status AND feature_evaluations.gap_note = '' AND excluded.gap_note != ''
+            THEN excluded.gap_note
+          ELSE feature_evaluations.gap_note
+        END
     `);
     for (const ev of evals) {
       insertEval.run(
-        caseId, claimNo, winner.doc_key, ev.database, ev.feature_id, ev.status,
-        ev.paragraphs_json, ev.summary, ev.common_knowledge, ev.round, ev.shard_index, ev.updated_at,
+        caseId, claimNo, winner.doc_key, ev.database, ev.feature_id, ev.status, ev.disclosure_mode ?? "",
+        ev.paragraphs_json, ev.summary, ev.equivalence_note ?? "", ev.common_knowledge, ev.gap_note ?? "",
+        ev.round, ev.shard_index, ev.updated_at,
       );
     }
 

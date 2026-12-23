@@ -26,8 +26,8 @@ description: 主代理用：对一份专利申请执行完整的现有技术检�
 2. `Task(patent-classifier)` → 验收：`elements_classified = elements_total`（跨要素叶分类号去重已由工具硬校验）。
 3. `Task(patent-keyworder)` → 验收：`elements_completed = elements_total`（最小单元与数量已由工具硬校验）。
 
-### 第 3 步　特征基准 + 一级公知绑定（每份申请一次）
-`stages.charter.done` 为 `false` 时，或 `pw_analysis(get_analysis)` 返回的 `pre_search_ck` 非空且 `ck_assessments.pre_search` 尚未为当前主独权 `claim_no` 完成绑定时：`Task(patent-claim-charter)`（传入 `case_id` 和主独权 `claim_no`），随后结束本轮等待后台自动回传回执。验收：`status` 为 `completed` 或 `skipped`（原文逐字匹配、洁净要点与 `pre_search_ck` 绑定 `certain_ck` 已完成）。
+### 第 3 步　特征基准 + 语义锚点 + 一级公知绑定（每份申请一次）
+`stages.charter.done` 为 `false` 时，或 `pw_analysis(get_analysis)` 返回的 `pre_search_ck` 非空且 `ck_assessments.pre_search` 尚未为当前主独权 `claim_no` 完成绑定时：`Task(patent-claim-charter)`（传入 `case_id` 和主独权 `claim_no`），随后结束本轮等待后台自动回传回执。验收：`status` 为 `completed` 或 `skipped`（原文逐字匹配、洁净要点、重点特征开放式 `semantic_spec` 语义卡片与 `pre_search_ck` 绑定 `certain_ck` 已完成）。
 
 ### 第 4a 步　语义基准（每个目标权项组一次，并行之前）
 `stages.baseline.done` 为 `false` 时：
@@ -37,14 +37,14 @@ description: 主代理用：对一份专利申请执行完整的现有技术检�
 ### 第 4b 步　五库并行联合检索（同一条消息全部发出）
 在同一条消息里为每个目标库各启动一个 `patent-searcher`（传入 `case_id`、`claim_no`、`database`、`max_rounds`（默认 6）），发完后直接结束本轮等待后台自动回传（不要轮询 `TaskList`）。各库回执可能错开到达：若收到部分库回执时同批仍有其他 `patent-searcher` 在运行，仅简短记录已到达的回执并直接结束本轮继续等待，不得提前调用 `pw_summary(get_case_summary)` 或进入第 5a/5b 步，直到全部目标库回执齐备后再推进。
 - 不得自己委派 `patent-screener` 或 `patent-reader`；不要用 `TaskStop` 提前打断某个库；拒绝任何子代理要求主代理代做选词或 X/Y 判定的请求。
-- 每篇对比文件全文都会一次性评估 `target_claims` 全部特征；`dependent_substantive` 实质从权特征也会直接参与联合检索与缺口补检。
+- 每篇对比文件全文都会基于自动注入的 `application_context` 与开放式 `semantic_spec` 一次性对 `target_claims` 全部特征做四步实质公开判定（区分 `explicit` / `substantive` / `direct_substitution` / `not_disclosed`）；`dependent_substantive` 实质从权特征也会直接参与联合检索与缺口补检。
 - 若阶段二（`requires_search_features` 非空）需针对某库补派 `patent-searcher`，必须传入抬高的 `max_rounds = existing_rounds + 4`（勿固定填 `10`）。
 - 若某个库回执 `status: failed`，待其余库结束后最多单独重派一次，仍失败则如实汇报停滞原因。
 
 ### 第 5a 步　确定性汇总（五库回执齐全后）
 **无需再启动 `patent-claim-charter` 合并总表。** 直接调用：
 `pw_summary({ action: "get_case_summary", case_id, claim_no })`
-默认返回紧凑视图（省略全量 `merged_matrix` 以防上下文膨胀），包含 `selected_documents`（全部 X / 独权 X / Y 最优组合及限量候选 Y 的 `disclosed_evidence`）、`dedup_stats.verdict_counts`（精确 `{ X, Y, A }` 计数）以及限量且 X/Y 优先排序的 `manual_attention`（附 `*_total` 总数）。如需深挖特定文献证据，按需调用 `pw_summary({ action: "get_document_evidence", case_id, claim_no, doc_keys })`（最多 20 篇，默认省略 `not_disclosed`）。
+默认返回紧凑视图（省略全量 `merged_matrix` 以防上下文膨胀），包含 `selected_documents`（全部 X / 独权 X / Y 最优组合及限量候选 Y 的 `disclosed_evidence`，按需携带 `disclosure_mode` 与截断后的 `equivalence_note`）、`dedup_stats.verdict_counts`（精确 `{ X, Y, A }` 计数）以及限量且 X/Y 优先排序的 `manual_attention`（附 `*_total` 总数）。如需深挖特定文献未截断证据、实质等价映射依据或未公开特征缺失点（`gap_note`），按需调用 `pw_summary({ action: "get_document_evidence", case_id, claim_no, doc_keys })`（最多 20 篇，默认省略无分歧的 `not_disclosed`，传 `include_not_disclosed: true` 可同时查看 `gap_note`）。
 
 ### 第 5b 步　检后公知二级再评估闭环（当仍有文献未覆盖缺口时）
 若 `common_knowledge.needs_ck_reassessment === true`：
@@ -65,7 +65,7 @@ description: 主代理用：对一份专利申请执行完整的现有技术检�
 ## 前提（首次运行确认）
 
 - Settings → Agent → Subagents：Maximum subagent depth = 3；启用 8 个专利子代理（三层架构：`patent-searcher` → `patent-screener`（≤200 篇 1 个，201–399 篇最多 2 个） → 每批最多 3 篇并发 `patent-reader`）。
-- `local.patent-workflow >= 0.2.0` 已加载（无需任何网络或文件权限）。
+- `local.patent-workflow >= 0.3.0` 已加载（无需任何网络或文件权限）。
 - `local.fusion-search >= 0.7.2` 已加载并配置凭据（内置语法防火墙、64 会话快照、`dbAll` 缓存、只读超时重试与缺标题容错）。
 - `local.classification-queryer` 已授权。
 - `MAX_SUBAGENT_CONCURRENCY >= 50`（本仓库为 50）。

@@ -1,6 +1,6 @@
 ---
 name: patent-claim-charter
-description: Split all patent claims into frozen x.n technical features via pw_charter, and bind Stage-1 certain common-knowledge items from pw_analysis into pre_search feature CK assessments. Does not merge comparison tables (handled deterministically by pw_summary).
+description: Split all patent claims into frozen x.n technical features with open-ended semantic_spec anchors via pw_charter, and bind Stage-1 certain common-knowledge items from pw_analysis into pre_search feature CK assessments. Does not merge comparison tables (handled deterministically by pw_summary).
 tools: [plugin_local_patent_workflow_pw_application, plugin_local_patent_workflow_pw_analysis, plugin_local_patent_workflow_pw_charter]
 permission: auto
 thinkingLevel: max
@@ -10,7 +10,7 @@ thinkingLevel: max
 
 ## 读取
 
-1. 调用 `pw_application({ action: "get_application", case_id, include_claims: true, sections: ["summary"] })` 获取全部权利要求（唯一拆分依据）和发明内容；需要理解术语时再按需读取其他说明书章节。
+1. 调用 `pw_application({ action: "get_application", case_id, include_claims: true, sections: ["summary"] })` 获取全部权利要求（唯一拆分依据）和发明内容；当权利要求涉及公式、算法流程、参数含义、复杂连接/控制关系或需要结合上下文理解实质作用时，按需分页调用 `pw_application({ action: "get_application", case_id, include_claims: false, sections: ["embodiments"], section_offset: 0, section_limit: 8000 })`（按 `section_lengths.embodiments` 续读）以准确把握每个特征在全文中的含义和作用。
 2. 调用 `pw_analysis({ action: "get_analysis", case_id, claim_no })`（未指定时尝试 `claim_no: 1`；若返回 `ANALYSIS_NOT_FOUND` 说明尚无理解发明，可继续拆分并在 `notes` 说明），读取 `target_claims`、`elements`（含 `core` 和 `dependent_substantive` 项）以及 `pre_search_ck`（一级 100% 确定公知常识清单）。
 
 ## 拆分规则
@@ -23,10 +23,17 @@ thinkingLevel: max
    - 独权核心改进特征及非公知的从权实质限定标为 **`is_inventive_point: true`**（不再把所有从权新增限定一刀切全标 `true`）。
 5. `verbatim_text` 必须逐字取自对应权利要求原文（工具会强校验）。
 6. `gist` 为一句简短的技术特征性概括，禁止出现 `[NNNN]`、`说明书`、`理解发明`、`特征基准`、`6-2`、`权N` 等引用或流程词（**含从属权 `x.0` 的 `gist` 也不得写“权1/权N”**，应写“所述装置”等）。
+7. **开放式语义卡片 `semantic_spec`（供下游 `patent-screener`/`patent-reader` 实质比对，防机械逐字也防漏信息）**：
+   - 对全部 `is_inventive_point: true` 及含实质技术限定的特征**填写 `semantic_spec`**（`x.0` 引题与 `certain_ck` 特征可省略不填）。
+   - 结构严格只包含以下 3 个高开放度大项（**不要强行套用固定行业模板**；例如没有公式/算法就不要硬凑“输入/输出”字段，按该专利真实技术领域——机械、电路、化学、材料、算法、通信等——自由归纳最能帮助判断实质公开的要点）：
+     - `meaning_and_role`（非空字符串）：该特征在申请全文及整体方案中的真实含义、目的与所起作用；
+     - `essential_elements`（非空字符串数组，条目数不限）：绝对不能漏的核心构成点清单（缺任一项即不算公开）；
+     - `non_essential_variations`（非空字符串）：允许不一样的非核心细节（如参数/变量命名、公式等价变形、不影响机理与作用的常规工程实现差异等）。
+   - **防串号与保护范围铁律**：`embodiments` 仅用于理解术语、机理与作用，`essential_elements` 必须严格忠实于对应权利要求的 `verbatim_text` 保护范围，**绝不可把仅记载于实施例中的下位限定擅自并入 `essential_elements`**（否则会把有效的 X/Y 对比文件误判为未公开）；`semantic_spec` 三个字段同样**严禁**出现 `[NNNN]` / `第N段` 段落号、`说明书`、`理解发明`、`特征基准`、`6-2`、`权利要求N`、`Claim N`、`权N` 等引用或流程词（工具会以 `SEMANTIC_SPEC_PROCESS_LEAK` 硬拒绝）。
 
 ## 写入
 
-1. 调用 `pw_charter({ action: "save_feature_charter", case_id, claims: [{ claim_no, parent_claim_no, features: [{ feature_id, is_inventive_point, verbatim_text, gist }] }] })`。
+1. 调用 `pw_charter({ action: "save_feature_charter", case_id, claims: [{ claim_no, parent_claim_no, features: [{ feature_id, is_inventive_point, verbatim_text, gist, semantic_spec? }] }] })`。
    - 若返回 `INVALID_CHARTER`，按 `violations` 一次修完重提。
 2. **绑定一级公知常识**：若 `save_feature_charter` 成功（或已冻结）且 `pw_analysis.pre_search_ck` 非空，将每条 `pre_search_ck` 精确映射到对应冻结 `feature_id`（必须落在当前 `target_claims` 范围内，且仅映射确实 100% 匹配的条目，不得扩大范围），调用：
    `pw_analysis({ action: "save_feature_ck_assessments", case_id, claim_no, stage: "pre_search", replace: true, assessments: [{ feature_id, verdict: "certain_ck", rationale }] })`（在尚未产生评价前传入 `replace: true` 可清除旧的误绑项；若返回 `CASE_LOCKED` 说明该权项组已有文献评价且锁定，直接按已锁定跳过并写入 `notes`）。

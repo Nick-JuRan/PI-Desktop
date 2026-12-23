@@ -34,13 +34,22 @@ function truncateText(text, maxChars = 240) {
 }
 
 function formatCompactCell(cell, maxTextLen = 0) {
+  const clean = (val) => (typeof val === "string" ? val.trim() : "");
   const trim = (val) => (maxTextLen > 0 ? truncateText(val, maxTextLen) : val);
+  const disclosureMode = clean(cell.disclosure_mode);
+  const summary = clean(cell.summary);
+  const equivalenceNote = clean(cell.equivalence_note);
+  const commonKnowledge = clean(cell.common_knowledge);
+  const gapNote = clean(cell.gap_note);
   return {
     database: cell.database,
     status: cell.status,
+    ...(disclosureMode ? { disclosure_mode: disclosureMode } : {}),
     paragraphs: cell.paragraphs,
-    ...(cell.summary ? { summary: trim(cell.summary) } : {}),
-    ...(cell.common_knowledge ? { common_knowledge: trim(cell.common_knowledge) } : {}),
+    ...(summary ? { summary: trim(summary) } : {}),
+    ...(equivalenceNote ? { equivalence_note: trim(equivalenceNote) } : {}),
+    ...(commonKnowledge ? { common_knowledge: trim(commonKnowledge) } : {}),
+    ...(gapNote ? { gap_note: trim(gapNote) } : {}),
   };
 }
 
@@ -74,16 +83,22 @@ function buildFeatureCells(doc, docEvals) {
       .map((other) => ({
         database: other.database,
         status: other.status,
+        disclosure_mode: other.disclosure_mode || "",
         paragraphs: parseJsonArray(other.paragraphs_json),
         summary: other.summary,
+        equivalence_note: other.equivalence_note || "",
         common_knowledge: other.common_knowledge,
+        gap_note: other.gap_note || "",
       }));
     featureCells[fid] = {
       database: primary.database,
       status: primary.status,
+      disclosure_mode: primary.disclosure_mode || "",
       paragraphs: parseJsonArray(primary.paragraphs_json),
       summary: primary.summary,
+      equivalence_note: primary.equivalence_note || "",
       common_knowledge: primary.common_knowledge,
+      gap_note: primary.gap_note || "",
       ...(disagreements.length > 0 ? { disagreements } : {}),
     };
     if (disagreements.length > 0) {

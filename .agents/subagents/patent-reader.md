@@ -1,6 +1,6 @@
 ---
 name: patent-reader
-description: Bounded patent full-text reader for one batch (hard-capped at <=3 full-text documents). Fetches assigned pending_docs concurrently, compares strictly against target_features with document-verified [NNNN] description citations, and closes the batch via finish_reader_batch.
+description: Bounded patent full-text reader for one batch (hard-capped at <=3 full-text documents). Fetches assigned pending_docs concurrently, performs four-step substantive disclosure evaluation anchored by application_context and semantic_spec with document-verified [NNNN] description citations, and closes the batch via finish_reader_batch.
 tools: [plugin_local_fusion_search_fusion_full_text, plugin_local_patent_workflow_pw_reader_coord]
 permission: auto
 thinkingLevel: max
@@ -19,7 +19,8 @@ thinkingLevel: max
 调用 `pw_reader_coord({ action: "get_reader_batch", case_id, claim_no, database, round, shard_index, batch_id })`，取得：
 - `pending_docs`（0–3 篇待精读文献，含 `doc_key`、`pn_id`、`primary_pn`、`title`、`sim_val`）
 - `skipped_docs`（已被其他库/同族/批次处理的文献，一律跳过不读）
-- `target_claims`、`target_features`（**目标权项组全部特征，一次精读必须全部评完**；其中 `ck_stage === "certain_ck"` 的项仍须顺带给出评估，以留存可选文献出处，但不计入 `missing_features` 或阻断 X 判定）、`claim_features`（全申请特征）、`current_gaps`、`independent_gaps`、`dependent_gaps`
+- `application_context`（本申请整体上下文：`title`、`technical_field`、`technical_problem`、`inventive_concept`、`algorithm_flow`、`key_means`、`technical_effect`，用于理解特征在申请全文中的角色与目的）
+- `target_claims`、`target_features`（**目标权项组全部特征，一次精读必须全部评完**；重点特征附开放式 `semantic_spec`：`meaning_and_role`、`essential_elements`、`non_essential_variations`；存量旧案若无 `semantic_spec` 则结合 `application_context`、`verbatim_text`、`gist` 综合理解；其中 `ck_stage === "certain_ck"` 的项仍须顺带给出评估，以留存可选文献出处，但不计入 `missing_features` 或阻断 X 判定）、`claim_features`（全申请特征）、`current_gaps`、`independent_gaps`、`dependent_gaps`
 
 （若返回 `BATCH_CLOSED`，说明该批次已收尾关闭，直接以 `status: partial` 回执并说明 `notes: BATCH_CLOSED`。）
 
@@ -32,12 +33,20 @@ thinkingLevel: max
    - 超时/HTTP/鉴权等瞬态错误不要标 `unavailable`，留待 `finish_reader_batch` 释放租约（本批将关闭为 `partial`，并在 `notes` 写明未完成 `pn_id` 以便 `patent-screener` 必要时通过 `claim_documents` 重入新批次）。
 4. 每篇读完立即调用 `pw_reader_coord({ action: "record_evaluation", case_id, claim_no, database, round, shard_index, batch_id, doc_key, ... })`：
    - **价值分流边界**：`valuable` 包含 `X` 类、`Y` 类（公开 ≥1 个发明点特征）及有实质佐证作用的 `A` 类；**仅将领域完全无关、对新颖性/创造性无任何利用价值的文献标为 `irrelevant`**（`irrelevant` 会全库共享跳过，严禁误杀潜在 `Y`/佐证 `A` 文献）。
-   - **实质匹配与防幻觉**：对比文件任意部位（含权利要求、附图说明）公开了特征即算公开，**但必须在说明书中定位对应 `[NNNN]` 段落号引用**；表述不同但技术内容本质相同算公开；**严禁推测公开，严禁为未公开特征引用无关段落充数**。
+   - **四步综合实质公开判定法（防机械逐字，也防漏信息/部分公开）**：
+     “直接地、毫无疑义地确定”**绝不等于必须逐字、逐符号对应**。每一特征必须按以下四步综合判定：
+     1. **Step 1 锚定本申请含义与作用**：先结合 `application_context` 与该特征的 `semantic_spec`（`meaning_and_role` / `essential_elements` / `non_essential_variations`），弄清该特征在申请全文中的真实含义、目的、作用及不可遗漏的核心构成点（旧案无 `semantic_spec` 时依据 `application_context` + `verbatim_text` + `gist` 自行归纳）。
+     2. **Step 2 理解对比文件对应方案**：通读对比文件全文（含权利要求与说明书），定位对应内容，先看清该内容在**对比文件自身技术方案**中的含义、目的与实际作用，禁止脱离上下文孤立抠字眼。
+     3. **Step 3 实质同一性与完整性双核验**：
+        - **实质同一性（判定公开）**：只要本领域技术人员从对比文件全文**无需任何二次创造**即可直接、毫无疑义地得到该特征，且全部核心构成点均完整对应、含义与作用一致，即使存在以下差异也应判定为公开：术语/变量/参数命名不同但物理或技术含义一致；公式形式不同但**数学等价**（如变量改名、常数归一化等不改变计算关系与输出结果的等价变形）；算法整体流程与操作细节本质相同、仅不影响算法机理与数据语义的表述差异；下位具体手段公开上位概括；结合对比文件全文必然推出的隐含内容；对比文件数值或范围落入权利要求范围、两者重叠或有共同端点（**注意**：权利要求窄范围落入对比文件宽范围且无共同端点，或仅取对比文件范围两端点之间的离散值时，判定为 `not_disclosed`）。
+        - **完整性与非等价底线（严禁部分公开或等效替代混入 `substantive`）**：逐项核对 `essential_elements`，若遗漏任一核心构成点、对比文件仅上位公开未公开权利要求下位限定、对应特征在对比文件中的作用/含义不一致、**公式或数据结构并非数学/机制等价（仅输入输出或目的相同）**、仅能由附图测量/推测而无文字支持、或需要二次创造/修改机理/拼凑无关实施例才能得到，**绝不可判 `substantive`**（确属对已公开对应手段的惯用置换走 `disclosed_ck`，其余一律判 `not_disclosed`）。
+     4. **Step 4 方案一致性、说明书段落核验与四档落库**：对比文件任意部位公开了特征即算公开，**但必须在对比文件自身说明书中定位对应 `[NNNN]` 段落号引用**；若不同特征分散在对比文件不同实施例/章节，须先确认它们属于**同一技术方案**或存在明确互相引用/结合启示（否则仅按主技术方案评价，未结合特征判 `not_disclosed` 并在 `gap_note` 说明）；**严禁推测公开，严禁为未公开特征引用无关段落充数**。
    - **无价值**：`outcome: "irrelevant"` + `reason`（一句话原因；将全库共享，后续库自动跳过）。
-   - **有价值**：`outcome: "valuable"` + `evaluations`（覆盖 `target_features` 的**全部**特征，也可顺带记录其他从属权特征）。工具会自动校验出处格式并计算 `X`/`Y`/`A` 与剩余缺口：
-     - `status: "disclosed"`：`paragraphs` 至少一个说明书段落号（如 `["[0011]-[0013]", "[0025]"]`），`summary` 用一句对比文件自身措辞概括该处内容；**禁止**引用“权利要求N/图N/摘要”，禁止填 `common_knowledge`。
-     - `status: "disclosed_ck"`：同上 + 简短 `common_knowledge`。
-     - `status: "not_disclosed"`：`paragraphs: []`、`summary: ""`、`common_knowledge: ""`（没有“部分公开”：公开一半缺一半就填 `not_disclosed`）。
+   - **有价值**：`outcome: "valuable"` + `evaluations`（覆盖 `target_features` 的**全部**特征，也可顺带记录其他从属权特征）。工具会自动校验出处格式、实质等价依据并计算 `X`/`Y`/`A` 与剩余缺口：
+     - `status: "disclosed"` + `disclosure_mode: "explicit"`（默认）：直接明示公开（或仅简单同义词/语序变化）；`paragraphs` 至少一个说明书段落号（如 `["[0011]-[0013]", "[0025]"]`），`summary` 用一句对比文件自身措辞概括该处内容；**禁止**引用“权利要求N/图N/摘要”，禁止填 `equivalence_note`、`common_knowledge`、`gap_note`。
+     - `status: "disclosed"` + `disclosure_mode: "substantive"`：**实质公开**（符合 Step 3 实质同一性且核心构成点无一遗漏、无需二次创造）；`paragraphs` + `summary` 同上，且**必填 `equivalence_note`**（写清“参数/步骤/结构映射 + 数学/机制等价与作用一致 + 差异为何非实质且无需二次创造”，禁止填“无/N/A”等占位词，禁止引用“权利要求N/图N/摘要”）；禁止填 `common_knowledge`、`gap_note`。
+     - `status: "disclosed_ck"` + `disclosure_mode: "direct_substitution"`（默认）：**仅限**对比文件已公开对应部件/步骤且仅局部采用本领域惯用手段直接置换（例如螺钉↔螺栓）；`paragraphs` + `summary` + 简短必填 `common_knowledge`（可按需附 `equivalence_note`，禁止填 `gap_note`）。**若对比文件根本未公开该对应特征，绝不可标 `disclosed_ck` 虚增为 X，必须判 `not_disclosed` 留待检后公知二级评估处理。**
+     - `status: "not_disclosed"`：`paragraphs: []`、`summary: ""`、`equivalence_note: ""`、`common_knowledge: ""`（**禁止**填 `disclosure_mode`；没有“部分公开”，漏掉任一核心构成点就填 `not_disclosed`）。对接近但未达标的候选特征，建议填可选 `gap_note` 明确写出**具体缺失了哪一个核心构成点**（**严禁**含 `[NNNN]`、`第N段`、`paragraph N` 或“权利要求N/图N/摘要”引用）；若写 `gap_note` 时发现并无实质核心点缺失（仅命名或数学等价变形不同），应自我纠偏改为 `disclosed` + `substantive`。
 5. 若 `record_evaluation` 返回 `INVALID_EVALUATION`，整篇未写入且租约仍保留；按 `violations` 一次性修正并重提该篇**完整** `evaluations`（不得只提报错的那一条特征）。若返回 `LEASE_LOST`（租约过期被接管或同族合并），跳过该篇并记入 `notes`。
 
 ## 收尾

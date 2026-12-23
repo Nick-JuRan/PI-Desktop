@@ -1,6 +1,6 @@
 {
   "name": "local-patent-workflow",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "SQLite WAL state, validation, deduplication, sharding, and Set-Cover engine for multi-agent patent search workflows.",
