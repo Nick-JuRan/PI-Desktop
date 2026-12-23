@@ -17,19 +17,22 @@ trees across the `patent-analyse`, `patent-presearch`, and
   fallback `<workspacePath>/.patent-workflow/workflow.sqlite` only when
   `dataPath` is absent), writing zero files into user workspaces. This workflow
   DB is strictly isolated from Rust `host-core`'s PI-Desktop application SQLite.
-- Schema v4 stores structured application metadata, claims, description sections,
+- Schema v5 stores structured application metadata, claims, description sections,
   claim-group analyses (`target_claims_json`, `algorithm_flow`,
   `pre_search_ck_json`), search elements (including `keyword_units_json`,
   `source_claims_json`, `priority`), IPC/CPC classification paths,
-  `verified_class_codes`, keywords, frozen claim features, two-stage PHOSITA
+  `verified_class_codes`, keywords, frozen claim features (including optional
+  open-ended `semantic_spec_json` anchors with `meaning_and_role`,
+  `essential_elements`, and `non_essential_variations`), two-stage PHOSITA
   common-knowledge assessments (`feature_ck_assessments`), semantic baselines,
   search rounds, Option B tuned reader shards (`MAX_SHARDS = 2`,
   `TARGET_PAGES_PER_SHARD = 10`: `1–200` hits → 1 shard, `201–399` hits → 2
   shards), bounded `reader_batches`
   (`MAX_DOCS_PER_READER = 3`, `R<round>-S<shard>-B<n>` IDs such as `R1-S1-B1`
   preserving per-library `pn_id`), patent documents (including `owner_batch`),
-  alias clusters, library hits, and per-feature evaluations, with idempotent
-  transactional `v1/v2/v3 -> v4` migrations on open.
+  alias clusters, library hits, and per-feature evaluations (including
+  orthogonal `disclosure_mode`, `equivalence_note`, and `gap_note`), with
+  idempotent transactional `v1/v2/v3/v4 -> v5` migrations on open.
 - Runs all writes inside `BEGIN IMMEDIATE` transactions with WAL mode,
   `busy_timeout = 10000`, `foreign_keys = ON`, and bounded busy retries.
 - Declares only `["agent.tool.register"]` permission (no network or filesystem
@@ -38,8 +41,12 @@ trees across the `patent-analyse`, `patent-presearch`, and
   leaf classification dedup, unit-grouped keyword & term-hygiene validation
   (`Intl.Segmenter`, compound/subsumption/co-occurrence guards), structured
   Boolean query compilation with strategy/provenance/restatement/OR-hygiene
-  quality gates (`compile_query`), verbatim feature charter validation, `[NNNN]`
-  description-only citation checks, automatic `X`/`Y`/`A` verdict derivation,
+  quality gates (`compile_query`), verbatim feature charter and open-ended
+  `semantic_spec` validation, `[NNNN]` description-only citation and
+  substantive-disclosure policy checks (`src/disclosure-policy.mjs`: orthogonal
+  `explicit` / `substantive` / `direct_substitution` modes, required
+  `equivalence_note` on `substantive`, citation-free `gap_note` on
+  `not_disclosed`), automatic `X`/`Y`/`A` verdict derivation,
   shard math, exact BigInt-bitmask Set-Cover Y-combination solving,
   closed-loop adaptive stop & two-layer screener/reader feedback evaluation (no
   early stop on `allShardsExhausted` alone, automatic round extension from
@@ -74,7 +81,9 @@ trees across the `patent-analyse`, `patent-presearch`, and
   `y_combinations` docs (matched by exact `doc_key`, including
   `independent_x_doc_keys`) plus up to `max_candidate_docs` ranked supplemental
   Y docs, surrogate-safe 240-char truncation on notes/titles/disclosed-cell
-  summaries/conflict disagreements, `X > Y > A` conflict ordering,
+  summaries/equivalence_note/gap_note/conflict disagreements, `X > Y > A`
+  conflict ordering (keeping `evalSignature` on `(status, sorted paragraphs)`
+  so `explicit` vs `substantive` agreement never triggers spurious conflicts),
   `dedup_stats.verdict_counts`, and capped `manual_attention` lists with
   `*_total` counts); `detail: "full"` preserves the complete verbatim matrix,
   and `get_document_evidence` loads specific documents verbatim on demand by
@@ -93,16 +102,16 @@ trees across the `patent-analyse`, `patent-presearch`, and
 | --- | --- | --- |
 | `pw_application` | `save_application`, `get_application`, `list_cases` | Structured application persistence and bounded reads |
 | `pw_analysis` | `save_analysis`, `get_analysis`, `save_classifications`, `save_keywords`, `save_feature_ck_assessments` | Claim-group understanding, algorithm flow, classifications, keywords, and two-stage CK assessments |
-| `pw_charter` | `save_feature_charter`, `get_feature_charter` | Frozen `x.n` feature charter with verbatim checks |
+| `pw_charter` | `save_feature_charter`, `get_feature_charter` | Frozen `x.n` feature charter with verbatim checks and open-ended `semantic_spec` anchors |
 | `pw_search_coord` | `save_baseline`, `get_baseline`, `get_search_context`, `compile_query`, `record_search_round`, `get_round_summary`, `finish_library` | Search-round state, query compilation & quality gate, shard math, Set Cover, stop decisions |
-| `pw_reader_coord` | `get_shard_brief`, `claim_documents`, `get_reader_batch`, `record_evaluation`, `finish_reader_batch`, `finish_shard` | Atomic claiming, family dedup, balanced `<=3`-doc batching, validated evaluations, batch/shard lease cleanup |
+| `pw_reader_coord` | `get_shard_brief`, `claim_documents`, `get_reader_batch`, `record_evaluation`, `finish_reader_batch`, `finish_shard` | Atomic claiming, family dedup, balanced `<=3`-doc batching, `application_context` + `semantic_spec` injection, validated substantive evaluations, batch/shard lease cleanup |
 | `pw_summary` | `get_case_summary`, `get_workflow_status`, `get_document_evidence` | Cross-library compact/full reduction, on-demand document evidence, `common_knowledge`, `effective_verdict`, and stage status |
 
 ## 3. E2E scenarios
 
 #### E2E-PLUGIN-patent-workflow-parallel-dedup-and-reduction
 
-- **Preconditions**: `local.patent-workflow` v0.2.0 is loaded in the plugin
+- **Preconditions**: `local.patent-workflow` v0.3.0 is loaded in the plugin
   runtime; Node 22+ or Electron 43+ provides `node:sqlite` (`DatabaseSync`).
 - **Steps**: 1) Save an application, analysis, deduplicated IPC/CPC
   classifications, unit-grouped keywords, and frozen feature charter. 2) Save
@@ -136,7 +145,7 @@ trees across the `patent-analyse`, `patent-presearch`, and
 
 #### E2E-PLUGIN-patent-workflow-claim-group-and-ck
 
-- **Preconditions**: `local.patent-workflow` v0.2.0 is loaded with Schema v4.
+- **Preconditions**: `local.patent-workflow` v0.3.0 is loaded with Schema v5.
 - **Steps**: 1) Save a multi-claim application and `save_analysis` with
   `target_claims: [1, 2, 3]`, `algorithm_flow`, `core` +
   `dependent_substantive` elements, and `pre_search_ck`. 2) Save charter and
@@ -160,3 +169,28 @@ trees across the `patent-analyse`, `patent-presearch`, and
 - **Status**: Covered by `claim-group-and-ck.test.mjs`,
   `set-cover-and-sharding.test.mjs`, `review-round2-regressions.test.mjs`,
   and `summary-compact-and-barriers.test.mjs`
+
+#### E2E-PLUGIN-patent-workflow-substantive-disclosure
+
+- **Preconditions**: `local.patent-workflow` v0.3.0 is loaded with Schema v5.
+- **Steps**: 1) Save application, analysis, and feature charter attaching
+  open-ended `semantic_spec` (`meaning_and_role`, `essential_elements`,
+  `non_essential_variations`). 2) Inspect `get_shard_brief` and
+  `get_reader_batch` for injected `application_context` and `semantic_spec`
+  while verifying `patent-reader` stays isolated from `pw_application`. 3)
+  Record `substantive` equivalence (with required `equivalence_note`),
+  `direct_substitution`, and `not_disclosed` partial-disclosure rows (with
+  citation-free `gap_note`), plus cross-library `explicit` vs `substantive`
+  agreement and family-cluster merge. 4) Query compact/full summaries and
+  `get_document_evidence(..., include_not_disclosed: true)`.
+- **Expected**: `substantive` requires `equivalence_note` (auto-inferred when
+  supplied without `disclosure_mode`); `not_disclosed` forbids citations inside
+  `gap_note`; `explicit` vs `substantive` agreement at the same paragraphs
+  creates zero false conflicts; family merges preserve `disclosure_mode`,
+  `equivalence_note`, and `gap_note`; legacy v4 DBs migrate idempotently to v5
+  and degrade gracefully when `semantic_spec_json` is `'{}'`.
+- **Specs linked**: this page; `Extensions/patent-workflow/README.md`
+- **Acceptance**: Zero literalism false-negatives on equivalent schemes, zero
+  partial-disclosure leakage, lossless v4→v5 upgrade and family merge
+- **Status**: Covered by `disclosure-policy.test.mjs` and
+  `prompts-contract.test.mjs`

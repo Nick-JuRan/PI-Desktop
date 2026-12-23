@@ -7,6 +7,7 @@
  * `[primaryClaimNo]`.
  */
 import { plainRow, plainRows, withImmediateTransaction } from "./db.mjs";
+import { parseSemanticSpecJson, stripParagraphRefs } from "./disclosure-policy.mjs";
 import { fail } from "./errors.mjs";
 import { resolveTargetClaimFeatures, solveOptimalYCombinations } from "./set-cover.mjs";
 
@@ -288,17 +289,51 @@ export function handleSaveFeatureCkAssessments(db, { caseId, claimNo, stage, ass
   });
 }
 
-/** Project a feature row from `scope.evaluation_features` for tool responses. */
-export function formatScopeFeature(f) {
+/** Load compact whole-application context injected into screener/reader briefs (paragraph-ref sanitized). */
+export function loadApplicationContext(db, caseId, claimNo) {
+  const caseRow = plainRow(
+    db.prepare("SELECT title FROM cases WHERE case_id = ?").get(caseId),
+  );
+  const analysisRow = plainRow(
+    db.prepare(`
+      SELECT technical_field, technical_problem, inventive_concept,
+             algorithm_flow, key_means, technical_effect
+      FROM claim_analyses
+      WHERE case_id = ? AND claim_no = ?
+    `).get(caseId, claimNo),
+  );
+  return {
+    title: stripParagraphRefs(String(caseRow?.title ?? "")),
+    technical_field: stripParagraphRefs(String(analysisRow?.technical_field ?? "")),
+    technical_problem: stripParagraphRefs(String(analysisRow?.technical_problem ?? "")),
+    inventive_concept: stripParagraphRefs(String(analysisRow?.inventive_concept ?? "")),
+    algorithm_flow: stripParagraphRefs(String(analysisRow?.algorithm_flow ?? "")),
+    key_means: stripParagraphRefs(String(analysisRow?.key_means ?? "")),
+    technical_effect: stripParagraphRefs(String(analysisRow?.technical_effect ?? "")),
+  };
+}
+
+/** Project a `claim_features` row (including optional `semantic_spec`) for tool responses. */
+export function formatClaimFeature(f, { includeParentClaim = false } = {}) {
+  const semanticSpec = parseSemanticSpecJson(f.semantic_spec_json);
   return {
     feature_id: f.feature_id,
     claim_no: f.claim_no,
+    ...(includeParentClaim ? { parent_claim_no: f.parent_claim_no } : {}),
     is_inventive_point: f.is_inventive_point === 1,
+    verbatim_text: f.verbatim_text,
+    gist: f.gist,
+    ...(semanticSpec ? { semantic_spec: semanticSpec } : {}),
+  };
+}
+
+/** Project a feature row from `scope.evaluation_features` for tool responses. */
+export function formatScopeFeature(f) {
+  return {
+    ...formatClaimFeature(f),
     is_primary_claim: Boolean(f.is_primary_claim),
     ck_stage: f.ck_stage ?? null,
     is_active_search_target: f.is_active_search_target !== false,
-    verbatim_text: f.verbatim_text,
-    gist: f.gist,
   };
 }
 

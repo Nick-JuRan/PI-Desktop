@@ -1,3 +1,8 @@
+import {
+  GIST_LEAK_RE,
+  validateAndComputeEvaluation,
+  validateSemanticSpec,
+} from "./disclosure-policy.mjs";
 import { fail } from "./errors.mjs";
 import { collapseWhitespace, normalizeClassificationCode, stripWhitespace } from "./normalize.mjs";
 import {
@@ -7,10 +12,9 @@ import {
   findOrSubsumptions,
 } from "./term-hygiene.mjs";
 
+export { validateAndComputeEvaluation, validateSemanticSpec };
+
 const KEYWORD_FORBIDDEN_RE = /[\s,，;；、/\\()（）\[\]{}<>|"'`~!?！？:：_+=*&#.。·—–]/u;
-const GIST_LEAK_RE = /\[\d{4,5}\]|说明书|理解发明|特征基准|(?<![\d.])6-2(?![\d.])|权\s*\d+/u;
-const CITATION_SOURCE_LEAK_RE = /(?:权利要求\s*\d+|权\s*\d+|附图\s*\d+|(?:如|参[见考]|见)图\s*\d+|(?:^|[^\p{Script=Han}])图\s*\d+|\bFig(?:ure|\.)?\s*\d+|(?:in|see|per)\s+the\s+abstract|\bAbstract\b(?=\s*[:：]|\s*$)|\bClaim\s*\d+|(?:^|[\s，。；、（(])(?:参见|参看|见|据|根据|由|在)?(?:说明书)?摘要(?:部分|中|所述|记载|公开|[:：]|$))/iu;
-const PARAGRAPH_RANGE_RE = /^(?:\[(\d{4,5})\]|(\d{4,5}))(?:\s*[-–~]\s*(?:\[(\d{4,5})\]|(\d{4,5})))?$/;
 
 /**
  * Validate and normalize IPC/CPC classifications per element.
@@ -388,6 +392,10 @@ export function validateFeatureCharter({ claims, submittedClaims }) {
           snippet: gist.slice(0, 80),
         });
       }
+      const specCheck = validateSemanticSpec(f?.semantic_spec, featureId || expectedId);
+      if (specCheck.violations.length > 0) {
+        violations.push(...specCheck.violations);
+      }
       rows.push({
         feature_id: featureId || expectedId,
         claim_no: claimNo,
@@ -396,6 +404,7 @@ export function validateFeatureCharter({ claims, submittedClaims }) {
         is_inventive_point: f?.is_inventive_point === true ? 1 : 0,
         verbatim_text: verbatim,
         gist,
+        semantic_spec: specCheck.value,
       });
     }
   }
@@ -414,177 +423,6 @@ export function validateFeatureCharter({ claims, submittedClaims }) {
     );
   }
   return rows;
-}
-
-function normalizeParagraphRef(raw) {
-  const text = String(raw ?? "").trim();
-  const match = PARAGRAPH_RANGE_RE.exec(text);
-  if (!match) return null;
-  const start = match[1] ?? match[2];
-  const end = match[3] ?? match[4];
-  if (end !== undefined) {
-    if (Number(start) > Number(end)) return null;
-    return `[${start}]-[${end}]`;
-  }
-  return `[${start}]`;
-}
-
-/**
- * Validate per-feature evaluation rows, enforce `[NNNN]` description-only
- * citations, and deterministically compute verdict_type (`X` / `Y` / `A`).
- */
-export function validateAndComputeEvaluation({ targetFeatures, allFeatureIds, evaluations, preSearchCkIds = new Set() }) {
-  if (!Array.isArray(evaluations) || evaluations.length === 0) {
-    fail("INVALID_EVALUATION", "evaluations must be a non-empty array covering all target claim features.");
-  }
-  const allSet = new Set(allFeatureIds);
-  const targetIds = targetFeatures.map((f) => String(f.feature_id));
-  const ckSet = preSearchCkIds instanceof Set ? preSearchCkIds : new Set(preSearchCkIds ?? []);
-  const activeTargetIds = targetIds.filter((id) => !ckSet.has(id));
-  const rawInventive = targetFeatures
-    .filter((f) => Number(f.is_inventive_point) === 1 && !ckSet.has(String(f.feature_id)))
-    .map((f) => String(f.feature_id));
-  // Match set-cover.mjs: if no active inventive points are marked, treat all active target features as inventive.
-  const inventiveSet = new Set(rawInventive.length > 0 ? rawInventive : activeTargetIds);
-  const seen = new Set();
-  const violations = [];
-  const normalized = [];
-  const byId = new Map();
-
-  for (const entry of evaluations) {
-    const fid = String(entry?.feature_id ?? "").trim();
-    if (!allSet.has(fid)) {
-      violations.push({ feature_id: fid, rule: "UNKNOWN_FEATURE_ID", detail: `Unknown feature_id '${fid}'.` });
-      continue;
-    }
-    if (seen.has(fid)) {
-      violations.push({ feature_id: fid, rule: "DUPLICATE_FEATURE_ID", detail: `Duplicate evaluation for '${fid}'.` });
-      continue;
-    }
-    seen.add(fid);
-
-    const status = String(entry?.status ?? "").trim();
-    if (status !== "disclosed" && status !== "disclosed_ck" && status !== "not_disclosed") {
-      violations.push({
-        feature_id: fid,
-        rule: "INVALID_STATUS",
-        detail: `status must be 'disclosed', 'disclosed_ck', or 'not_disclosed' (no 'partial'); got '${status}'.`,
-      });
-      continue;
-    }
-
-    const summary = String(entry?.summary ?? "").trim();
-    const commonKnowledge = String(entry?.common_knowledge ?? "").trim();
-    const rawParagraphs = entry?.paragraphs ?? [];
-
-    if (status === "not_disclosed") {
-      if ((Array.isArray(rawParagraphs) && rawParagraphs.length > 0) || summary || commonKnowledge) {
-        violations.push({
-          feature_id: fid,
-          rule: "NOT_DISCLOSED_MUST_BE_EMPTY",
-          detail: `not_disclosed feature '${fid}' must have empty paragraphs, summary, and common_knowledge.`,
-        });
-      }
-      const row = { feature_id: fid, status, paragraphs: [], summary: "", common_knowledge: "" };
-      normalized.push(row);
-      byId.set(fid, row);
-      continue;
-    }
-
-    if (!Array.isArray(rawParagraphs) || rawParagraphs.length === 0) {
-      violations.push({
-        feature_id: fid,
-        rule: "MISSING_PARAGRAPH_CITATION",
-        detail: `disclosed feature '${fid}' requires at least one description paragraph number like [0012] or [0011]-[0013].`,
-      });
-    }
-    const paragraphs = [];
-    for (const p of Array.isArray(rawParagraphs) ? rawParagraphs : []) {
-      const normP = normalizeParagraphRef(p);
-      if (!normP) {
-        violations.push({
-          feature_id: fid,
-          rule: "INVALID_PARAGRAPH_REF",
-          detail: `Invalid citation '${p}' on feature '${fid}'; only 4-digit description paragraph numbers ([NNNN] or [NNNN]-[NNNN]) are allowed.`,
-        });
-      } else {
-        paragraphs.push(normP);
-      }
-    }
-    if (!summary) {
-      violations.push({
-        feature_id: fid,
-        rule: "MISSING_SUMMARY",
-        detail: `disclosed feature '${fid}' requires a concise one-sentence summary.`,
-      });
-    } else if (CITATION_SOURCE_LEAK_RE.test(summary)) {
-      violations.push({
-        feature_id: fid,
-        rule: "INVALID_SOURCE_CITATION",
-        detail: `Summary for feature '${fid}' must cite only description paragraphs [NNNN], not claims/figures/abstracts.`,
-      });
-    }
-    if (status === "disclosed_ck" && !commonKnowledge) {
-      violations.push({
-        feature_id: fid,
-        rule: "MISSING_COMMON_KNOWLEDGE",
-        detail: `disclosed_ck feature '${fid}' requires a brief common_knowledge note.`,
-      });
-    }
-    if (status === "disclosed" && commonKnowledge) {
-      violations.push({
-        feature_id: fid,
-        rule: "UNEXPECTED_COMMON_KNOWLEDGE",
-        detail: `disclosed feature '${fid}' must not include common_knowledge; use status='disclosed_ck' instead.`,
-      });
-    }
-    const row = { feature_id: fid, status, paragraphs, summary, common_knowledge: commonKnowledge };
-    normalized.push(row);
-    byId.set(fid, row);
-  }
-
-  for (const reqId of targetIds) {
-    if (!seen.has(reqId)) {
-      violations.push({
-        feature_id: reqId,
-        rule: "MISSING_TARGET_FEATURE",
-        detail: `Target claim feature '${reqId}' is missing from evaluations.`,
-      });
-    }
-  }
-
-  if (violations.length > 0) {
-    fail(
-      "INVALID_EVALUATION",
-      `Evaluation failed ${violations.length} validation rule(s). Fix all violations and resubmit.`,
-      { violations },
-    );
-  }
-
-  const disclosed = [];
-  const missing = [];
-  let disclosedInventiveCount = 0;
-  for (const tid of targetIds) {
-    const row = byId.get(tid);
-    if (row.status === "disclosed" || row.status === "disclosed_ck") {
-      disclosed.push(tid);
-      if (inventiveSet.has(tid)) disclosedInventiveCount += 1;
-    } else if (!ckSet.has(tid)) {
-      missing.push(tid);
-    }
-  }
-
-  let verdictType;
-  if (activeTargetIds.length > 0 && missing.length === 0) verdictType = "X";
-  else if (disclosedInventiveCount > 0) verdictType = "Y";
-  else verdictType = "A";
-
-  return {
-    normalized,
-    verdict_type: verdictType,
-    disclosed_features: disclosed,
-    missing_features: missing,
-  };
 }
 
 /** Detect whether two consecutive distinct queries differ ONLY in unquoted numeric proximity distances. */

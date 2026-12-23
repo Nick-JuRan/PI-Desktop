@@ -1,5 +1,6 @@
-import { computeEffectiveCover, formatScopeFeature, loadClaimScope, splitGapsByClaimScope } from "./claim-scope.mjs";
+import { computeEffectiveCover, formatClaimFeature, formatScopeFeature, loadApplicationContext, loadClaimScope, splitGapsByClaimScope } from "./claim-scope.mjs";
 import { plainRow, plainRows, withImmediateTransaction } from "./db.mjs";
+import { validateAndComputeEvaluation } from "./disclosure-policy.mjs";
 import { backfillDocMetadata, mergeDocClusters, resolveDocKey, upsertHit } from "./doc-clusters.mjs";
 import { fail } from "./errors.mjs";
 import { extractCandidateAliases, normalizeDatabase } from "./normalize.mjs";
@@ -16,7 +17,6 @@ import {
   resolveBatchCoordinates,
 } from "./reader-batches.mjs";
 import { loadEvaluatedDocs } from "./search-handlers.mjs";
-import { validateAndComputeEvaluation } from "./validators.mjs";
 
 export const DEFAULT_LEASE_TTL_MS = 15 * 60 * 1000;
 
@@ -132,6 +132,7 @@ export function handleReaderCoord(db, args, { leaseTtlMs = DEFAULT_LEASE_TTL_MS,
     const shardRow = assertShardExists(db, caseId, claimNo, database, round, shardIndex);
 
     const scope = loadClaimScope(db, caseId, claimNo);
+    const applicationContext = loadApplicationContext(db, caseId, claimNo);
     const docs = loadEvaluatedDocs(db, caseId, claimNo);
     const cover = computeEffectiveCover(
       scope.active_target_features,
@@ -161,14 +162,9 @@ export function handleReaderCoord(db, args, { leaseTtlMs = DEFAULT_LEASE_TTL_MS,
       max_docs_per_reader: MAX_DOCS_PER_READER,
       batches: loadShardBatchesSummary(db, caseId, claimNo, database, round, shardIndex),
       shard_stats: stats,
+      application_context: applicationContext,
       target_features: scope.evaluation_features.map(formatScopeFeature),
-      claim_features: scope.all_features.map((f) => ({
-        feature_id: f.feature_id,
-        claim_no: f.claim_no,
-        is_inventive_point: f.is_inventive_point === 1,
-        verbatim_text: f.verbatim_text,
-        gist: f.gist,
-      })),
+      claim_features: scope.all_features.map((f) => formatClaimFeature(f)),
       current_gaps: cover.uncovered_inventive_points,
       independent_gaps: split.independent_gaps,
       dependent_gaps: split.dependent_gaps,
@@ -599,22 +595,25 @@ export function handleReaderCoord(db, args, { leaseTtlMs = DEFAULT_LEASE_TTL_MS,
 
       const insertEval = db.prepare(`
         INSERT INTO feature_evaluations (
-          case_id, claim_no, doc_key, database, feature_id, status,
-          paragraphs_json, summary, common_knowledge, round, shard_index, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          case_id, claim_no, doc_key, database, feature_id, status, disclosure_mode,
+          paragraphs_json, summary, equivalence_note, common_knowledge, gap_note, round, shard_index, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(case_id, claim_no, doc_key, database, feature_id) DO UPDATE SET
           status = excluded.status,
+          disclosure_mode = excluded.disclosure_mode,
           paragraphs_json = excluded.paragraphs_json,
           summary = excluded.summary,
+          equivalence_note = excluded.equivalence_note,
           common_knowledge = excluded.common_knowledge,
+          gap_note = excluded.gap_note,
           round = excluded.round,
           shard_index = excluded.shard_index,
           updated_at = excluded.updated_at
       `);
       for (const ev of computed.normalized) {
         insertEval.run(
-          caseId, claimNo, docKey, database, ev.feature_id, ev.status,
-          JSON.stringify(ev.paragraphs), ev.summary, ev.common_knowledge, round, shardIndex, now,
+          caseId, claimNo, docKey, database, ev.feature_id, ev.status, ev.disclosure_mode,
+          JSON.stringify(ev.paragraphs), ev.summary, ev.equivalence_note, ev.common_knowledge, ev.gap_note, round, shardIndex, now,
         );
       }
       db.prepare(`

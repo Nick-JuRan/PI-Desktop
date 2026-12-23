@@ -118,15 +118,23 @@ test("all 8 patent subagents declare valid plugin tool names, stay under 64 KiB,
   assert.match(screener, /R1-S1-B1/);
   assert.equal(/`B[12]`/.test(screener), false, "patent-screener must not cite bare B1/B2 batch IDs");
 
-  // Verify patent-reader (Layer 3) has full_text + pw_reader_coord, NO result_page, hard-capped <=3 full texts, and evaluates whole target_claims group
+  // Verify patent-reader (Layer 3) has full_text + pw_reader_coord, NO result_page, hard-capped <=3 full texts, substantive disclosure protocol, and evaluates whole target_claims group
   const reader = readFileSync(join(repoRoot, ".agents", "subagents", "patent-reader.md"), "utf8");
   assert.match(reader, /^permission:\s*auto$/m);
   assert.match(reader, /plugin_local_fusion_search_fusion_full_text/);
   assert.match(reader, /plugin_local_patent_workflow_pw_reader_coord/);
   assert.equal(reader.includes("plugin_local_fusion_search_fusion_semantic_result_page"), false, "patent-reader must not declare fusion_semantic_result_page");
   assert.equal(reader.includes("pw_search_coord"), false, "patent-reader must not declare pw_search_coord");
+  assert.equal(reader.includes("pw_application"), false, "patent-reader must stay isolated from pw_application");
   assert.match(reader, /禁止调用 `get_shard_brief` \/ `claim_documents` \/ `finish_shard`/);
   assert.match(reader, /get_reader_batch/);
+  assert.match(reader, /application_context/);
+  assert.match(reader, /semantic_spec/);
+  assert.match(reader, /disclosure_mode/);
+  assert.match(reader, /substantive/);
+  assert.match(reader, /equivalence_note/);
+  assert.match(reader, /direct_substitution/);
+  assert.match(reader, /gap_note/);
   assert.match(reader, /batch_id/);
   assert.match(reader, /BATCH_ID_REQUIRED/);
   assert.match(reader, /record_evaluation/);
@@ -136,12 +144,30 @@ test("all 8 patent subagents declare valid plugin tool names, stay under 64 KiB,
   assert.match(reader, /LEASE_LOST/);
   assert.match(reader, /最多只精读 3 篇全文/);
   assert.match(reader, /target_claims/);
+  assert.match(reader, /数学等价/);
+  assert.match(reader, /无共同端点/);
+  assert.match(reader, /同一技术方案/);
 
-  // Verify patent-claim-charter dropped 4c table merge mode and binds Stage-1 pre_search CK
+  // Verify manifest schema aligns with JS validation for semantic_spec nullability and disclosure_mode enum
+  const charterTool = pwManifest.contributes.agentTools.find((t) => t.name === "pw_charter");
+  const specSchema = charterTool.schema.properties.claims.items.properties.features.items.properties.semantic_spec;
+  assert.deepEqual(specSchema.type, ["object", "null"]);
+  const readerTool = pwManifest.contributes.agentTools.find((t) => t.name === "pw_reader_coord");
+  const modeEnum = readerTool.schema.properties.evaluations.items.properties.disclosure_mode.enum;
+  assert.ok(modeEnum.includes(""));
+  assert.ok(modeEnum.includes("substantive"));
+
+  // Verify patent-claim-charter dropped 4c table merge mode, binds Stage-1 pre_search CK, and documents open-ended semantic_spec
   const charter = readFileSync(join(repoRoot, ".agents", "subagents", "patent-claim-charter.md"), "utf8");
   assert.equal(charter.includes("任务模式：整理总表"), false);
   assert.match(charter, /save_feature_ck_assessments/);
   assert.match(charter, /certain_ck/);
+  assert.match(charter, /semantic_spec/);
+  assert.match(charter, /meaning_and_role/);
+  assert.match(charter, /essential_elements/);
+  assert.match(charter, /non_essential_variations/);
+  assert.match(charter, /SEMANTIC_SPEC_PROCESS_LEAK/);
+  assert.match(charter, /绝不可把仅记载于实施例中的下位限定擅自并入/);
 });
 
 test("all 3 patent skills use SQLite workflow tools and drop shared Markdown orchestration", () => {
@@ -185,7 +211,7 @@ test("all 3 patent skills use SQLite workflow tools and drop shared Markdown orc
 
   const enSpec = readFileSync(join(repoRoot, "docs", "spec", "90-fork", "10-patent-workflow.md"), "utf8");
   const zhSpec = readFileSync(join(repoRoot, "docs", "zh-CN", "spec", "90-fork", "10-patent-workflow.md"), "utf8");
-  for (const token of [`v${pwManifest.version}`, "target_claims", "feature_ck_assessments", "effective_verdict", "MAX_SHARDS = 2", "R1-S1-B1", "PREMATURE_LIBRARY_STOP"]) {
+  for (const token of [`v${pwManifest.version}`, "target_claims", "feature_ck_assessments", "effective_verdict", "MAX_SHARDS = 2", "R1-S1-B1", "PREMATURE_LIBRARY_STOP", "semantic_spec_json", "disclosure_mode", "equivalence_note", "gap_note"]) {
     assert.ok(enSpec.includes(token), `EN spec must reference ${token}`);
     assert.ok(zhSpec.includes(token), `ZH spec must reference ${token}`);
   }

@@ -47,7 +47,7 @@ thinkingLevel: max
 
 ### 读取
 
-1. 调用 `pw_summary({ action: "get_case_summary", case_id, claim_no })`，获取紧凑摘要中的 `common_knowledge.unassessed_gaps`、`independent_gaps`、`dependent_gaps`、`x_documents`、`independent_x_documents`、`y_combinations` 与 `selected_documents`（含已精选文献的 `disclosed_evidence`，存在跨库分歧的 `not_disclosed` 单元格也会保留）。如需核对特定文献（包括未进入 `selected_documents` 的候选文献）的原文未截断引用或无分歧的未公开特征，按需调用 `pw_summary({ action: "get_document_evidence", case_id, claim_no, doc_keys })`（传 `include_not_disclosed: true` 可同时展示无分歧的 `not_disclosed` 特征）。
+1. 调用 `pw_summary({ action: "get_case_summary", case_id, claim_no })`，获取紧凑摘要中的 `common_knowledge.unassessed_gaps`、`independent_gaps`、`dependent_gaps`、`x_documents`、`independent_x_documents`、`y_combinations` 与 `selected_documents`（含已精选文献的 `disclosed_evidence`——附带 `disclosure_mode` 与 `equivalence_note`；存在跨库分歧的 `not_disclosed` 单元格也会保留并附 `gap_note`）。如需核对特定文献（包括未进入 `selected_documents` 的候选文献）的原文未截断引用、实质等价依据或无分歧的未公开特征及其 `gap_note`，按需调用 `pw_summary({ action: "get_document_evidence", case_id, claim_no, doc_keys })`（传 `include_not_disclosed: true` 可同时展示无分歧的 `not_disclosed` 特征及缺失点说明）。
 2. 调用 `pw_charter({ action: "get_feature_charter", case_id })` 与 `pw_analysis({ action: "get_analysis", case_id, claim_no })`，对齐各缺口特征原文与 `algorithm_flow`。
 3. 如需核对申请文件中某个算法步骤的真实技术效果，按需调用 `pw_application({ action: "get_application", case_id, include_claims: false, sections: ["summary", "embodiments"] })`。
 

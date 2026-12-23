@@ -13,12 +13,13 @@ thinkingLevel: high
 调用 `pw_reader_coord({ action: "get_shard_brief", case_id, claim_no, database, round, shard_index })`，取得：
 - `session_id`（**唯一可信来源，严禁使用简报文本里的 `session_id` 字符串**）、`assigned_pages`（只允许读这些页）、`min_reads_per_shard`、`min_reads_remaining`、`shard_stats`、`max_docs_per_reader`（固定为 `3`）
 - `batches`：初始化本地集合 `dispatched_batch_ids`；若上次尝试中断已存在 `status` 为 `pending` 或 `running` 且 `pending_count > 0` 的未完批次，先记录其 `batch_id` 准备并发重派（**不要重复派发已启动的 `batch_id`，也不要重派 `status: "abandoned"` 的已关闭批次**）。
-- `target_claims`、`target_features`（目标权项组全部待评特征，标明 `is_primary_claim`/`ck_stage`/`is_active_search_target`）、`claim_features`（全申请特征）、`current_gaps`、`independent_gaps`、`dependent_gaps`
+- `application_context`（本申请整体上下文：`title`、`technical_field`、`technical_problem`、`inventive_concept`、`algorithm_flow`、`key_means`、`technical_effect`）
+- `target_claims`、`target_features`（目标权项组全部待评特征，标明 `is_primary_claim`/`ck_stage`/`is_active_search_target`，重点特征附开放式 `semantic_spec`）、`claim_features`（全申请特征）、`current_gaps`、`independent_gaps`、`dependent_gaps`
 
 ## 粗读筛选（高召回自主推断，严禁百分比阈值）
 
 1. 按 `assigned_pages` 顺序**先扫完全部应读页面**（若本分片是因上一轮并发上限延期 `slice_status: "more"` 而重派且存在 `abandoned` 批次，**必须重新扫读 `assigned_pages`，不要跳过 `pages_read` 中已记录的页**，冻结快照为本地零开销；仅在连续两页均明显没有任何可能包含关键信息的文献时才可提前停翻）。每页调用 `fusion_semantic_result_page({ session_id, page, include_anid: true })`。
-2. 逐条对照 `target_features` 与 `independent_gaps` / `dependent_gaps`（含独权核心与实质从权特征），综合标题（`ti`）、摘要（`abview`）和主权利要求（`clms`）做**自主推断**：
+2. 逐条对照 `application_context`、`target_features`（含 `semantic_spec` 中的含义作用与核心构成点）与 `independent_gaps` / `dependent_gaps`（含独权核心与实质从权特征），综合标题（`ti`）、摘要（`abview`）和主权利要求（`clms`）做**自主推断**（关注实质相同的技术方案，勿因术语、参数命名或公式写法不同漏筛）：
    - **严禁**设定 60%/70% 之类相似度分数线、比例门槛或 `simVal` 截断。
    - **核心原则（宁多勿漏）**：摘要和主权常常省略说明书里的具体手段、参数或变形实施例。**只要根据粗读信息推断该文献全文有可能包含目标权项的任何关键信息、发明点、缺口特征或组合教导，就直接纳入候选派发给 `patent-reader` 读全文。**
    - 仅跳过能够明确判断属于完全无关技术领域、完全不同机理或不可能涉及目标特征的文献。

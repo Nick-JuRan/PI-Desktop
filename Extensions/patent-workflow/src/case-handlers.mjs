@@ -1,5 +1,6 @@
-import { handleSaveFeatureCkAssessments, loadFeatureCkAssessments, normalizeTargetClaims, resolveScopeFeatures } from "./claim-scope.mjs";
+import { formatClaimFeature, handleSaveFeatureCkAssessments, loadFeatureCkAssessments, normalizeTargetClaims, resolveScopeFeatures } from "./claim-scope.mjs";
 import { plainRow, plainRows, withImmediateTransaction } from "./db.mjs";
+import { PARAGRAPH_REF_LEAK_RE } from "./disclosure-policy.mjs";
 import { fail } from "./errors.mjs";
 import { generateCaseId, normalizeCutoffDate } from "./normalize.mjs";
 import { validateClassifications, validateFeatureCharter, validateKeywords } from "./validators.mjs";
@@ -280,6 +281,22 @@ export function handleAnalysis(db, args) {
       }
     }
     const algorithmFlow = String(args.algorithm_flow ?? "").trim();
+    const contextFields = [
+      ["technical_field", technicalField],
+      ["technical_problem", String(args.technical_problem ?? "").trim()],
+      ["inventive_concept", String(args.inventive_concept ?? "").trim()],
+      ["algorithm_flow", algorithmFlow],
+      ["key_means", String(args.key_means ?? "").trim()],
+      ["technical_effect", String(args.technical_effect ?? "").trim()],
+    ];
+    for (const [field, value] of contextFields) {
+      if (value && PARAGRAPH_REF_LEAK_RE.test(value)) {
+        fail(
+          "INVALID_INPUT",
+          `save_analysis field '${field}' must not contain paragraph citations ([NNNN] / 第N段), as it is injected into patent-reader as application_context.`,
+        );
+      }
+    }
     let preSearchCk = [];
     if (args.pre_search_ck !== undefined && args.pre_search_ck !== null) {
       if (!Array.isArray(args.pre_search_ck)) {
@@ -691,8 +708,8 @@ export function handleCharter(db, args) {
       const insert = db.prepare(`
         INSERT INTO claim_features (
           case_id, feature_id, claim_no, parent_claim_no, feature_order,
-          is_inventive_point, verbatim_text, gist
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          is_inventive_point, verbatim_text, gist, semantic_spec_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       for (const r of rows) {
         insert.run(
@@ -704,6 +721,7 @@ export function handleCharter(db, args) {
           r.is_inventive_point,
           r.verbatim_text,
           r.gist,
+          JSON.stringify(r.semantic_spec ?? {}),
         );
       }
 
@@ -743,14 +761,7 @@ export function handleCharter(db, args) {
       ok: true,
       case_id: caseId,
       frozen: rows.length > 0,
-      features: rows.map((r) => ({
-        feature_id: r.feature_id,
-        claim_no: r.claim_no,
-        parent_claim_no: r.parent_claim_no,
-        is_inventive_point: r.is_inventive_point === 1,
-        verbatim_text: r.verbatim_text,
-        gist: r.gist,
-      })),
+      features: rows.map((r) => formatClaimFeature(r, { includeParentClaim: true })),
     };
   }
 

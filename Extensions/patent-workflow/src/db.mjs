@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -96,6 +96,7 @@ CREATE TABLE IF NOT EXISTS claim_features (
   is_inventive_point INTEGER NOT NULL DEFAULT 0,
   verbatim_text TEXT NOT NULL,
   gist TEXT NOT NULL DEFAULT '',
+  semantic_spec_json TEXT NOT NULL DEFAULT '{}',
   PRIMARY KEY (case_id, feature_id),
   FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE
 );
@@ -219,9 +220,12 @@ CREATE TABLE IF NOT EXISTS feature_evaluations (
   database TEXT NOT NULL,
   feature_id TEXT NOT NULL,
   status TEXT NOT NULL,
+  disclosure_mode TEXT NOT NULL DEFAULT '',
   paragraphs_json TEXT NOT NULL DEFAULT '[]',
   summary TEXT NOT NULL DEFAULT '',
+  equivalence_note TEXT NOT NULL DEFAULT '',
   common_knowledge TEXT NOT NULL DEFAULT '',
+  gap_note TEXT NOT NULL DEFAULT '',
   round INTEGER NOT NULL DEFAULT 0,
   shard_index INTEGER NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL,
@@ -396,6 +400,22 @@ export function openDatabase(dbPath, { workspacePath } = {}) {
         const docCols = plainRows(db.prepare("PRAGMA table_info(patent_documents)").all());
         if (!docCols.some((c) => c.name === "owner_batch")) {
           db.exec("ALTER TABLE patent_documents ADD COLUMN owner_batch TEXT NOT NULL DEFAULT ''");
+        }
+        const featureCols = plainRows(db.prepare("PRAGMA table_info(claim_features)").all());
+        if (featureCols.length > 0 && !featureCols.some((c) => c.name === "semantic_spec_json")) {
+          db.exec("ALTER TABLE claim_features ADD COLUMN semantic_spec_json TEXT NOT NULL DEFAULT '{}'");
+        }
+        const evalCols = plainRows(db.prepare("PRAGMA table_info(feature_evaluations)").all());
+        if (evalCols.length > 0) {
+          if (!evalCols.some((c) => c.name === "disclosure_mode")) {
+            db.exec("ALTER TABLE feature_evaluations ADD COLUMN disclosure_mode TEXT NOT NULL DEFAULT ''");
+          }
+          if (!evalCols.some((c) => c.name === "equivalence_note")) {
+            db.exec("ALTER TABLE feature_evaluations ADD COLUMN equivalence_note TEXT NOT NULL DEFAULT ''");
+          }
+          if (!evalCols.some((c) => c.name === "gap_note")) {
+            db.exec("ALTER TABLE feature_evaluations ADD COLUMN gap_note TEXT NOT NULL DEFAULT ''");
+          }
         }
         if (!Number.isFinite(existingVer) || existingVer < SCHEMA_VERSION) {
           db.prepare(
