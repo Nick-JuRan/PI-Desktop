@@ -28,6 +28,13 @@ const forkExtensionsSubagents = {
   mcpStatusIdle: "尚未测试",
 };
 
+const forkTaskDock = {
+  circuitBreakerPausedIdenticalFailures: "连续出现相同失败，自动后台续跑已暂停（已保留 {{count}} 条待投递报告）。发送任意消息即可恢复并投递。",
+  circuitBreakerPausedConsecutiveFailures: "连续失败次数过多，自动后台续跑已暂停（已保留 {{count}} 条待投递报告）。发送任意消息即可恢复并投递。",
+  circuitBreakerPausedRapidLoop: "短时间内触发续跑过于频繁，自动后台续跑已暂停（已保留 {{count}} 条待投递报告）。发送任意消息即可恢复并投递。",
+  circuitBreakerPausedMaxConsecutive: "已达到连续自动续跑上限，自动后台续跑已暂停（已保留 {{count}} 条待投递报告）。发送任意消息即可恢复并投递。",
+};
+
 
 export const zhCN = {
   worktree: {
@@ -968,6 +975,7 @@ deleteRunningSessionBlocked: "请先停止运行中的会话，再删除它。",
     removeFailed: "无法移除这个任务。",
   },
   taskDock: {
+    ...forkTaskDock,
     title: "待办与后台任务",
     tabTodo: "待办",
     tabTasks: "后台任务",

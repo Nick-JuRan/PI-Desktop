@@ -28,6 +28,13 @@ const forkExtensionsSubagents = {
   mcpStatusIdle: "테스트 안 함",
 };
 
+const forkTaskDock = {
+  circuitBreakerPausedIdenticalFailures: "동일한 실패가 반복되어 자동 백그라운드 이어가기가 일시 중지되었습니다(대기 중인 보고서 {{count}}건 보관됨). 메시지를 보내면 재개되어 전달됩니다.",
+  circuitBreakerPausedConsecutiveFailures: "연속 실패가 발생해 자동 백그라운드 이어가기가 일시 중지되었습니다(대기 중인 보고서 {{count}}건 보관됨). 메시지를 보내면 재개되어 전달됩니다.",
+  circuitBreakerPausedRapidLoop: "짧은 시간 안에 너무 자주 실행되어 자동 백그라운드 이어가기가 일시 중지되었습니다(대기 중인 보고서 {{count}}건 보관됨). 메시지를 보내면 재개되어 전달됩니다.",
+  circuitBreakerPausedMaxConsecutive: "연속 실행 한도에 도달해 자동 백그라운드 이어가기가 일시 중지되었습니다(대기 중인 보고서 {{count}}건 보관됨). 메시지를 보내면 재개되어 전달됩니다.",
+};
+
 
 export const ko = {
   worktree: {
@@ -973,6 +980,7 @@ export const ko = {
     removeFailed: "이 작업을 제거하지 못했습니다.",
   },
   taskDock: {
+    ...forkTaskDock,
     title: "할 일 및 백그라운드 작업",
     tabTodo: "할 일",
     tabTasks: "백그라운드 작업",

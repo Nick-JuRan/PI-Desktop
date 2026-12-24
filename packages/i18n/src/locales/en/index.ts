@@ -26,6 +26,13 @@ const forkExtensionsSubagents = {
   mcpStatusIdle: "not tested",
 };
 
+const forkTaskDock = {
+  circuitBreakerPausedIdenticalFailures: "Automatic background continuation paused after repeated identical failures ({{count}} pending report(s) held). Send any message to resume and deliver them.",
+  circuitBreakerPausedConsecutiveFailures: "Automatic background continuation paused after consecutive failures ({{count}} pending report(s) held). Send any message to resume and deliver them.",
+  circuitBreakerPausedRapidLoop: "Automatic background continuation paused after rapid repeated runs ({{count}} pending report(s) held). Send any message to resume and deliver them.",
+  circuitBreakerPausedMaxConsecutive: "Automatic background continuation paused after reaching the consecutive run limit ({{count}} pending report(s) held). Send any message to resume and deliver them.",
+};
+
 export const en = {
   worktree: {
     menu: { group: "Git" },
@@ -976,6 +983,7 @@ deleteRunningSessionBlocked: "Stop the running session before deleting it.",
     removeFailed: "Could not remove this task.",
   },
   taskDock: {
+    ...forkTaskDock,
     title: "Todo and background tasks",
     tabTodo: "Todo",
     tabTasks: "Background tasks",

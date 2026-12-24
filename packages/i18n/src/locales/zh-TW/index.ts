@@ -28,6 +28,13 @@ const forkExtensionsSubagents = {
   mcpStatusIdle: "尚未測試",
 };
 
+const forkTaskDock = {
+  circuitBreakerPausedIdenticalFailures: "連續出現相同失敗，自動背景續跑已暫停（已保留 {{count}} 筆待投遞報告）。傳送任意訊息即可恢復並投遞。",
+  circuitBreakerPausedConsecutiveFailures: "連續失敗次數過多，自動背景續跑已暫停（已保留 {{count}} 筆待投遞報告）。傳送任意訊息即可恢復並投遞。",
+  circuitBreakerPausedRapidLoop: "短時間內觸發續跑過於頻繁，自動背景續跑已暫停（已保留 {{count}} 筆待投遞報告）。傳送任意訊息即可恢復並投遞。",
+  circuitBreakerPausedMaxConsecutive: "已達到連續自動續跑上限，自動背景續跑已暫停（已保留 {{count}} 筆待投遞報告）。傳送任意訊息即可恢復並投遞。",
+};
+
 
 export const zhTW = {
   worktree: {
@@ -968,6 +975,7 @@ deleteRunningSessionBlocked: "請先停止執行中的會話，再刪除它。",
     removeFailed: "無法移除這個任務。",
   },
   taskDock: {
+    ...forkTaskDock,
     title: "待辦與背景任務",
     tabTodo: "待辦",
     tabTasks: "背景任務",

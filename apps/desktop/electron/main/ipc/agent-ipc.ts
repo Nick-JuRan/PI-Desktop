@@ -1,3 +1,9 @@
+// Fork-only imports (separate statement so upstream import edits never conflict).
+import {
+  withForkSubagentDeliveryNote,
+  type ClaimedPausedDeliveries,
+  type ForkContinuationPauseManager,
+} from "../fork/continuation-guard";
 import {
   backgroundContinuationOrigin,
   backgroundBatchCompletionMessage,
@@ -71,6 +77,7 @@ export type AgentIpcDependencies = {
   modeRuns: Pick<ModeRunCoordinator, "definitionForPrompt" | "canContinue" | "prepareTurn" | "abandonTurn" | "replaceGoal" | "resetGoalInput">;
   expertServices?: ExpertServices;
   continuationCircuitBreaker?: ContinuationCircuitBreaker;
+  forkPauseManager?: ForkContinuationPauseManager; // fork
   onBackgroundWorkDrained?: (sessionId: string) => void;
 };
 
@@ -137,6 +144,7 @@ export function registerAgentIpc({
   modeRuns,
   expertServices,
   continuationCircuitBreaker,
+  forkPauseManager,
   onBackgroundWorkDrained,
 }: AgentIpcDependencies): void {
   // Sessions with a manual compaction request in flight (issue #2289).
@@ -425,9 +433,8 @@ export function registerAgentIpc({
     if (startGoal && session.task && session.task.kind !== "none") {
       throw Object.assign(new Error("Session task slot is occupied"), { errorCode: ErrorCodes.TASK_SLOT_OCCUPIED });
     }
-    if (!background && !modeOrigin) {
-      continuationCircuitBreaker?.recordUserPrompt(req.sessionId);
-    }
+    const wasBreakerPaused =
+      !background && !modeOrigin && forkPauseManager?.isPaused(req.sessionId) === true;
     if (background) {
       if (background.kind === "subagent") {
         if (!isAgentLikeMode(session.mode)) {
@@ -760,6 +767,36 @@ export function registerAgentIpc({
       ...(agentMentions ? { agentMentions } : {}),
     };
     // A Host-started continuation is not user input and is never recorded as one.
+    let pausedClaim: ClaimedPausedDeliveries | null = null;
+    let prepended: UiMessage | undefined;
+    const requeuePausedClaim = async () => {
+      if (!pausedClaim) return;
+      const claim = pausedClaim;
+      pausedClaim = null;
+      await claim.requeue().catch((error: unknown) =>
+        logger.app("session", "warn", "paused subagent delivery requeue failed", {
+          sessionId: req.sessionId,
+          data: String(error),
+        }),
+      );
+    };
+    if (wasBreakerPaused && !truncateFromMessageId && truncateBefore === undefined && !background && !modeOrigin && forkPauseManager) {
+      pausedClaim = await forkPauseManager.claimPausedSubagentDeliveries(req.sessionId);
+      if (pausedClaim) {
+        prepended = withForkSubagentDeliveryNote(
+          subagentBatchCompletionMessage(durableTurnId, pausedClaim.deliveries),
+          { turnId: durableTurnId },
+        );
+        try {
+          await host.call("session.appendMessage", { sessionId: req.sessionId, message: prepended, turnId: durableTurnId });
+          emitAgentEvent({ sessionId: req.sessionId, turnId: durableTurnId, ts: Date.now(), event: { type: "message_end", message: prepended } });
+        } catch (prependError) {
+          await requeuePausedClaim();
+          prepended = undefined;
+          logger.app("session", "warn", "paused subagent delivery prepend failed; requeued", { sessionId: req.sessionId, data: String(prependError) });
+        }
+      }
+    }
     let insertedUserMessageId: string | null | undefined;
     if (!modeOrigin && !background) try {
       const persisted = await host.call<{ insertedUserMessageId?: string | null }>("session.appendMessage", {
@@ -769,6 +806,7 @@ export function registerAgentIpc({
       });
       insertedUserMessageId = persisted?.insertedUserMessageId;
     } catch (error) {
+      await requeuePausedClaim();
       releaseUserMessageId?.();
       if (preparedMode?.modeTurn) await modeRuns.abandonTurn(req.sessionId, durableTurnId).catch(() => undefined);
       await finishTurn(
@@ -827,7 +865,7 @@ export function registerAgentIpc({
           if (getHost() !== host || getSidecar() !== sidecar || !isTurnDispatchable(req.sessionId, durableTurnId)) {
             throw new Error("Subagent continuation admission expired");
           }
-          completion = subagentBatchCompletionMessage(durableTurnId, background.deliveries);
+          completion = withForkSubagentDeliveryNote(subagentBatchCompletionMessage(durableTurnId, background.deliveries));
           await host.call("session.appendMessage", { sessionId: req.sessionId, message: completion, turnId: durableTurnId });
           emitAgentEvent({ sessionId: req.sessionId, turnId: durableTurnId, ts: Date.now(), event: { type: "message_end", message: completion } });
           if (getHost() !== host || getSidecar() !== sidecar || !isTurnDispatchable(req.sessionId, durableTurnId)) {
@@ -884,6 +922,7 @@ export function registerAgentIpc({
             !scheduledRunsBySession?.has(req.sessionId) && !isAutomationRequest(req),
           content: background ? "" : modelContent,
           ...(completion ? { backgroundCompletion: completion } : {}),
+          ...(prepended ? { forkPrependCompletion: prepended } : {}),
           ...(mcpExpansion ? { mcpServerIds: mcpExpansion.mcpServerIds, mcpToolNames: mcpExpansion.mcpToolNames } : {}),
           ...(sessionMessage ? { sessionMessage: sessionMessage.origin } : {}),
           attachments: [
@@ -913,7 +952,27 @@ export function registerAgentIpc({
           ...(modeOrigin || background ? {} : { userMessageId: userMessage.id }),
         },
       );
+      if (result.accepted) {
+        if (!background && !modeOrigin) {
+          forkPauseManager?.resumeOnUserPrompt(req.sessionId);
+          continuationCircuitBreaker?.recordUserPrompt(req.sessionId);
+        }
+        if (pausedClaim) {
+          const unacked = await pausedClaim.ack();
+          if (unacked.length > 0) {
+            logger.app("session", "warn", "paused subagent delivery ack incomplete; queued for retry", {
+              sessionId: req.sessionId,
+              data: { count: unacked.length },
+            });
+            forkPauseManager?.queuePendingAck(req.sessionId, unacked);
+          }
+          pausedClaim = null;
+        }
+      } else {
+        await requeuePausedClaim();
+      }
     } catch (e) {
+      await requeuePausedClaim();
       if (background && background.kind !== "subagent") {
         const batchIds = background.ids && background.ids.length > 0 ? background.ids : [background.id];
         for (const id of batchIds) {
@@ -1091,6 +1150,7 @@ export function registerAgentIpc({
         });
       }
       if (scope === "all") {
+        forkPauseManager?.clearSession(req.sessionId);
         onBackgroundWorkDrained?.(req.sessionId);
       }
       if (executionId) {

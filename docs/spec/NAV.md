@@ -129,6 +129,7 @@
 - [08-follow-scroll-release.md](90-fork/08-follow-scroll-release.md)
 - [09-no-builtin-subagents.md](90-fork/09-no-builtin-subagents.md)
 - [10-patent-workflow.md](90-fork/10-patent-workflow.md)
+- [11-subagent-batch-barrier-and-continuation-guard.md](90-fork/11-subagent-batch-barrier-and-continuation-guard.md)
 
 ## ADR
 - [../adr/README.md](../adr/README.md)

@@ -28,6 +28,13 @@ const forkExtensionsSubagents = {
   mcpStatusIdle: "sin probar",
 };
 
+const forkTaskDock = {
+  circuitBreakerPausedIdenticalFailures: "La continuación automática en segundo plano se pausó tras fallos idénticos repetidos ({{count}} informe(s) pendiente(s) retenido(s)). Envía cualquier mensaje para reanudar y entregarlos.",
+  circuitBreakerPausedConsecutiveFailures: "La continuación automática en segundo plano se pausó tras varios fallos consecutivos ({{count}} informe(s) pendiente(s) retenido(s)). Envía cualquier mensaje para reanudar y entregarlos.",
+  circuitBreakerPausedRapidLoop: "La continuación automática en segundo plano se pausó tras ejecuciones repetidas demasiado rápidas ({{count}} informe(s) pendiente(s) retenido(s)). Envía cualquier mensaje para reanudar y entregarlos.",
+  circuitBreakerPausedMaxConsecutive: "La continuación automática en segundo plano se pausó al alcanzar el límite de ejecuciones consecutivas ({{count}} informe(s) pendiente(s) retenido(s)). Envía cualquier mensaje para reanudar y entregarlos.",
+};
+
 
 export const es = {
   "worktree": {
@@ -966,6 +973,7 @@ export const es = {
     removeFailed: "No se pudo quitar esta tarea.",
   },
   taskDock: {
+    ...forkTaskDock,
     title: "Pendientes y tareas en segundo plano",
     tabTodo: "Pendientes",
     tabTasks: "Tareas en segundo plano",
