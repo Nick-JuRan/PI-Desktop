@@ -18,6 +18,7 @@ fork 在 upstream 之上只维护少量私有功能。相应的仓库策略是�
 - **非专利检索插件**——`Extensions/non-patent-search`，带自动 IP 登录的 CNKI 论文检索与全文工具。见 `06-non-patent-search.md`。
 - **有界的对话记录读取与顶层历史页**——渲染层只读取顶层行的有界窗口，改写由 host 执行，委派的行在打开时读取。见 `07-transcript-reads-and-history-pages.md`。
 - **专利工作流 SQLite 引擎**——`Extensions/patent-workflow`，基于 `node:sqlite` WAL 取代专利检索技能中的共享 Markdown 状态。见 `10-patent-workflow.md`。
+- **子代理批次屏障与续跑熔断保护**——在根级 `Task` 上提供可选 `delivery: "batch"` 屏障，并在续跑熔断时暂停保留待投递报告直至用户发送下一条消息。见 `11-subagent-batch-barrier-and-continuation-guard.md`。
 
 ## 3. fork 页面与 upstream 页面的关系
 

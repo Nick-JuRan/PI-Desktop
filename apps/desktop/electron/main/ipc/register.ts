@@ -343,6 +343,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
       void dependencies.expertServices?.instances.deactivateSession(sessionId).catch(() => undefined);
       void dependencies.expertServices?.confirmations.cancelForSession(sessionId).catch(() => undefined);
       dependencies.continuationCircuitBreaker?.reset(sessionId);
+      dependencies.forkPauseManager?.clearSession(sessionId);
       skillScopes.revoke(sessionId);
     },
   });
@@ -553,6 +554,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     modeRuns: dependencies.modeServices.runs,
     expertServices: dependencies.expertServices,
     continuationCircuitBreaker: dependencies.continuationCircuitBreaker,
+    forkPauseManager: dependencies.forkPauseManager,
     onBackgroundWorkDrained: dependencies.onBackgroundWorkDrained,
   });
 

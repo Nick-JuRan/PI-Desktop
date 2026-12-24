@@ -28,6 +28,13 @@ const forkExtensionsSubagents = {
   mcpStatusIdle: "test edilmedi",
 };
 
+const forkTaskDock = {
+  circuitBreakerPausedIdenticalFailures: "Yinelenen aynı hatalardan sonra otomatik arka plan devamı duraklatıldı ({{count}} bekleyen rapor tutuldu). Devam etmek ve raporları iletmek için herhangi bir mesaj gönderin.",
+  circuitBreakerPausedConsecutiveFailures: "Art arda yaşanan hatalardan sonra otomatik arka plan devamı duraklatıldı ({{count}} bekleyen rapor tutuldu). Devam etmek ve raporları iletmek için herhangi bir mesaj gönderin.",
+  circuitBreakerPausedRapidLoop: "Çok sık yinelenen çalıştırmalardan sonra otomatik arka plan devamı duraklatıldı ({{count}} bekleyen rapor tutuldu). Devam etmek ve raporları iletmek için herhangi bir mesaj gönderin.",
+  circuitBreakerPausedMaxConsecutive: "Ardışık çalıştırma sınırına ulaşıldığı için otomatik arka plan devamı duraklatıldı ({{count}} bekleyen rapor tutuldu). Devam etmek ve raporları iletmek için herhangi bir mesaj gönderin.",
+};
+
 
 export const tr = {
   worktree: {
@@ -974,6 +981,7 @@ export const tr = {
     removeFailed: "Bu görev kaldırılamadı.",
   },
   taskDock: {
+    ...forkTaskDock,
     title: "Yapılacaklar ve arka plan görevleri",
     tabTodo: "Yapılacaklar",
     tabTasks: "Arka plan görevleri",

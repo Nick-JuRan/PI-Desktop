@@ -39,6 +39,10 @@ of it is what makes `Sync fork` merge cleanly.
 - **Patent workflow SQLite engine** — `Extensions/patent-workflow`, a
   `node:sqlite` WAL plugin replacing shared Markdown state in the patent
   search skills. See `10-patent-workflow.md`.
+- **Subagent batch barrier and continuation guard** — opt-in root
+  `delivery: "batch"` barrier on `Task` plus pause-on-trip continuation
+  circuit breaking that preserves pending reports until the next user
+  prompt. See `11-subagent-batch-barrier-and-continuation-guard.md`.
 
 ## 3. How fork pages relate to upstream pages
 

@@ -56,6 +56,9 @@ function buildHarness({ hostCall, sidecarCall }) {
     setProjectInstructionRoot() {},
   };
   const agentIpc = load("../electron/main/ipc/agent-ipc.ts", {
+    "../fork/continuation-guard": {
+      withForkSubagentDeliveryNote: (message) => message,
+    },
     "../agent-host-bridge": {
       TRUSTED_STEERING_DELIVERY: Symbol("test-trusted-steering-delivery"),
       TRUSTED_AGENT_HOST_MESSAGE_ID: Symbol("test-trusted-agent-host-message-id"),

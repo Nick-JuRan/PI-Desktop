@@ -28,6 +28,13 @@ const forkExtensionsSubagents = {
   mcpStatusIdle: "nicht getestet",
 };
 
+const forkTaskDock = {
+  circuitBreakerPausedIdenticalFailures: "Automatische Hintergrundfortsetzung nach wiederholt identischen Fehlern pausiert ({{count}} ausstehende(r) Bericht(e) zurückgehalten). Sende eine Nachricht, um fortzufahren und sie zuzustellen.",
+  circuitBreakerPausedConsecutiveFailures: "Automatische Hintergrundfortsetzung nach mehreren aufeinanderfolgenden Fehlern pausiert ({{count}} ausstehende(r) Bericht(e) zurückgehalten). Sende eine Nachricht, um fortzufahren und sie zuzustellen.",
+  circuitBreakerPausedRapidLoop: "Automatische Hintergrundfortsetzung nach zu schnellen Wiederholungen pausiert ({{count}} ausstehende(r) Bericht(e) zurückgehalten). Sende eine Nachricht, um fortzufahren und sie zuzustellen.",
+  circuitBreakerPausedMaxConsecutive: "Automatische Hintergrundfortsetzung nach Erreichen des Limits aufeinanderfolgender Läufe pausiert ({{count}} ausstehende(r) Bericht(e) zurückgehalten). Sende eine Nachricht, um fortzufahren und sie zuzustellen.",
+};
+
 
 export const de = {
   "worktree": {
@@ -967,6 +974,7 @@ export const de = {
     removeFailed: "Diese Aufgabe konnte nicht entfernt werden.",
   },
   taskDock: {
+    ...forkTaskDock,
     title: "Aufgaben",
     tabTodo: "To-do",
     tabTasks: "Hintergrundaufgaben",

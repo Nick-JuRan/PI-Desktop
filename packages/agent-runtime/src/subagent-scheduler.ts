@@ -11,6 +11,12 @@
  * - Explicit `Stop All` (`suppressDelivery: true`) or `disposeSession` aborts
  *   running subagents and suppresses any pending automatic delivery.
  */
+// Fork-only imports (separate statement so upstream import edits never conflict).
+import {
+  SubagentBatchBarrier,
+  type SubagentBatchBarrierStatus,
+  type SubagentDeliveryMode,
+} from "./fork/subagent-batch-barrier.js";
 import type { SubagentDeliveryItem, SubagentLiveSummary } from "@pi-desktop/shared";
 
 const SUBAGENT_STOP_SETTLE_MS = 2_000;
@@ -40,6 +46,7 @@ export interface ScheduledDelegation {
   stopRequested: boolean;
   /** Set by `Stop All` / `disposeSession` / transcript truncate to silence auto-delivery. */
   suppressDelivery?: boolean;
+  deliveryMode?: SubagentDeliveryMode; // fork
   turns: number;
   toolCalls: number;
   lastToolName?: string;
@@ -78,6 +85,7 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
   private readonly sessions = new Map<string, SessionBucket<T>>();
   private readonly tombstones = new Map<string, Set<SessionBucket<T>>>();
   private readonly disposedSessions = new Set<string>();
+  private readonly batchBarrier = new SubagentBatchBarrier(); // fork
   private readonly hooks: SubagentSchedulerHooks;
   private readonly deliveryLeaseMs: number;
   private readonly now: () => number;
@@ -143,7 +151,38 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
     return count;
   }
 
+  registerBatchMember(sessionId: string, turnId: string, delegationId: string): void {
+    this.batchBarrier.registerMember(sessionId, turnId, delegationId);
+  }
+
+  sealBatchTurn(sessionId: string, turnId: string): void {
+    const ready = this.batchBarrier.sealTurn(sessionId, turnId);
+    if (ready.length > 0) this.enqueueReadyDeliveries(sessionId, ready);
+  }
+
+  batchBarrierStatus(sessionId: string, delegationId: string): SubagentBatchBarrierStatus | null {
+    return this.batchBarrier.statusForDelegation(sessionId, delegationId);
+  }
+
+  private enqueueReadyDeliveries(sessionId: string, ready: SubagentDeliveryItem[]): void {
+    if (ready.length === 0 || this.disposedSessions.has(sessionId)) return;
+    const current = this.sessions.get(sessionId);
+    if (current?.disposing) return;
+    const entry = current ?? this.bucket(sessionId);
+    let added = false;
+    for (const item of ready) {
+      const record = entry.delegations.get(item.delegationId);
+      if (record?.suppressDelivery || record?.reportDelivered || entry.suppressedIds.delete(item.delegationId)) {
+        continue;
+      }
+      entry.pendingDeliveries.set(item.delegationId, item);
+      added = true;
+    }
+    if (added) this.hooks.onDeliveriesReady?.(sessionId);
+  }
+
   hasActiveOrPending(sessionId: string): boolean {
+    if (this.batchBarrier.hasPending(sessionId)) return true;
     for (const entry of this.sessionBuckets(sessionId)) {
       this.sweepExpiredLeases(sessionId, entry);
       if (entry.pendingDeliveries.size > 0 || entry.inFlight.size > 0) return true;
@@ -194,15 +233,20 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
   recordSettled(sessionId: string, record: T): void {
     const tombstone = this.findTombstone(sessionId, record.delegationId);
     if (tombstone) {
+      this.batchBarrier.completeWithoutDelivery(sessionId, record.delegationId);
       tombstone.delegations.delete(record.delegationId);
       tombstone.suppressedIds.delete(record.delegationId);
       this.finalizeTombstone(sessionId, tombstone);
       return;
     }
     const existing = this.sessions.get(sessionId);
-    if (!existing && this.disposedSessions.has(sessionId)) return;
+    if (!existing && this.disposedSessions.has(sessionId)) {
+      this.batchBarrier.completeWithoutDelivery(sessionId, record.delegationId);
+      return;
+    }
     const entry = existing ?? this.bucket(sessionId);
     if (entry.disposing) {
+      this.batchBarrier.completeWithoutDelivery(sessionId, record.delegationId);
       entry.delegations.delete(record.delegationId);
       entry.suppressedIds.delete(record.delegationId);
       this.finalizeDisposedSession(sessionId, entry);
@@ -226,7 +270,7 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
           : record.result.report
         : defaultReport;
 
-      entry.pendingDeliveries.set(record.delegationId, {
+      const deliveryItem: SubagentDeliveryItem = {
         delegationId: record.delegationId,
         agentName: record.agentName,
         status: record.status,
@@ -238,8 +282,17 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
         ...(record.parentToolCallId ? { parentToolCallId: record.parentToolCallId } : {}),
         ...(record.taskTurnId ? { originTurnId: record.taskTurnId } : {}),
         ...(record.result?.error ? { error: record.result.error } : {}),
-      });
-      this.hooks.onDeliveriesReady?.(sessionId);
+      };
+      const held = this.batchBarrier.holdIfMember(sessionId, record.delegationId, deliveryItem);
+      if (held.handled) {
+        if (held.ready?.length) this.enqueueReadyDeliveries(sessionId, held.ready);
+      } else {
+        entry.pendingDeliveries.set(record.delegationId, deliveryItem);
+        this.hooks.onDeliveriesReady?.(sessionId);
+      }
+    } else if (suppressed) {
+      const ready = this.batchBarrier.completeWithoutDelivery(sessionId, record.delegationId);
+      if (ready.length > 0 && !entry.disposing) this.enqueueReadyDeliveries(sessionId, ready);
     }
 
     this.notifyStatusChanged(sessionId);
@@ -247,10 +300,11 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
 
   /** Counts pending deliveries and claimed-but-unacknowledged deliveries. */
   outstandingDeliveryCount(sessionId: string): number {
+    const held = this.batchBarrier.heldCount(sessionId);
     const entry = this.sessions.get(sessionId);
-    if (!entry) return 0;
+    if (!entry) return held;
     this.sweepExpiredLeases(sessionId, entry);
-    return entry.pendingDeliveries.size + entry.inFlight.size;
+    return entry.pendingDeliveries.size + entry.inFlight.size + held;
   }
 
   listPendingDeliveries(sessionId?: string): Array<{ sessionId: string; ids: string[] }> {
@@ -339,6 +393,7 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
   }
 
   suppressPendingDeliveries(sessionId: string): void {
+    this.batchBarrier.suppressSession(sessionId);
     const entry = this.sessions.get(sessionId);
     if (!entry) return;
     this.suppressBucketDeliveries(entry);
@@ -409,6 +464,7 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
 
   private finalizeDisposedSession(sessionId: string, entry: SessionBucket<T>): boolean {
     if (!entry.disposing || !this.settledBucket(entry)) return false;
+    this.batchBarrier.suppressSession(sessionId);
     this.clearBucket(entry);
     if (this.sessions.get(sessionId) === entry) this.sessions.delete(sessionId);
     this.disposedSessions.add(sessionId);
@@ -481,6 +537,7 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
     notFound: string[];
   }> {
     if (suppress && (!delegationIds || delegationIds.length === 0)) {
+      this.batchBarrier.suppressSession(sessionId);
       this.suppressBucketDeliveries(entry);
     }
 
@@ -502,18 +559,25 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
     }
 
     const active: T[] = [];
+    const barrierReady: SubagentDeliveryItem[] = [];
     for (const record of targets) {
       if (suppress) {
         record.suppressDelivery = true;
         entry.suppressedIds.add(record.delegationId);
         entry.pendingDeliveries.delete(record.delegationId);
         entry.inFlight.delete(record.delegationId);
+        if (delegationIds && delegationIds.length > 0) {
+          barrierReady.push(...this.batchBarrier.completeWithoutDelivery(sessionId, record.delegationId));
+        }
       }
       if (record.status === "running") {
         record.stopRequested = true;
         record.abort();
         active.push(record);
       }
+    }
+    if (barrierReady.length > 0 && !entry.disposing) {
+      this.enqueueReadyDeliveries(sessionId, barrierReady);
     }
     this.scheduleLeaseTimer(sessionId, entry);
 
@@ -543,6 +607,7 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
 
   /** Permanently tear down all subagents for a deleted or closed session. */
   async disposeSession(sessionId: string): Promise<void> {
+    this.batchBarrier.suppressSession(sessionId);
     const current = this.sessions.get(sessionId);
     if (current) {
       current.disposing = true;

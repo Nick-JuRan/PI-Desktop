@@ -202,6 +202,7 @@ type RuntimeParams = {
   infiniteProviderRetry?: boolean;
   backgroundJobContinuationEnabled?: boolean;
   backgroundCompletion?: UiMessage;
+  forkPrependCompletion?: UiMessage; // fork
   /** Session `/fast` switch AND the model's opt-in, resolved by main (ADR 0334). */
   fastMode?: boolean;
   /** Opt-in TypeSafe classifier credential resolved by Electron main. */
@@ -383,7 +384,7 @@ async function runtimeFor(
   const { history, compaction, checkpointAnchorIndex } = await restoreSessionHistory(hostProxy, sessionId, {
     currentPrompt,
     userMessageId: params.userMessageId,
-    backgroundCompletionId: params.backgroundCompletion?.id,
+    backgroundCompletionId: params.backgroundCompletion?.id ?? params.forkPrependCompletion?.id,
     hostStartedTurn: Boolean(params.backgroundCompletion) || (modeTurn !== undefined && modeTurn.origin !== "user"),
     attachmentContext: {
       scratchDir: params.scratchDir,
@@ -664,6 +665,7 @@ async function handle(method: string, params: any): Promise<unknown> {
         text: content,
         cacheWarmingEligible: params.cacheWarmingEligible === true,
         ...(params.backgroundCompletion ? { backgroundCompletion: params.backgroundCompletion } : {}),
+        ...(params.forkPrependCompletion ? { forkPrependCompletion: params.forkPrependCompletion } : {}),
         mcpServerIds: parseMcpServerIds(params.mcpServerIds),
         mcpToolNames: parseMcpToolNames(params.mcpToolNames),
         attachments,
@@ -758,6 +760,7 @@ async function handle(method: string, params: any): Promise<unknown> {
       const runtime = runtimes.get(sessionId);
       if (scope === "all") {
         await hostProxy.call("plans.abort", { sessionId, ...(turnId ? { turnId } : {}) }).catch(() => undefined);
+        subagentScheduler.suppressPendingDeliveries(sessionId);
         if (runtime && runtimes.get(sessionId) === runtime) {
           await runtime.abort();
         }
