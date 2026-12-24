@@ -788,6 +788,8 @@ export function handleSearchCoord(db, args) {
         preliminary: preliminary === 1,
         rounds: sessions.length,
         sessions: sessions.map((s) => s.session_id),
+        x_count: xDocs.length,
+        y_count: yDocs.length,
         x_list: xDocs.map((d) => d.display_pn),
         y_list: yDocs.map((d) => ({
           pn: d.display_pn,

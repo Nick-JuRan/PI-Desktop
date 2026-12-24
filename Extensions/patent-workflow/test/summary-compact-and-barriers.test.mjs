@@ -243,10 +243,21 @@ test("173-doc stress case (79 A + 94 Y x 28 features): compact summary < 50 KB v
     assert.equal(compact.merged_matrix, undefined);
     assert.equal("merged_matrix" in compact, false);
     assert.deepEqual(compact.dedup_stats.verdict_counts, { X: 0, Y: 94, A: 79 });
-    assert.equal(compact.selected_documents.length, 7); // 2 combo docs + 5 supplemental Y docs
+    // Top-2 D1/combo signatures (YY_DOC_001, YY_DOC_002) + 5 supplemental Y docs (incl. YY_DOC_003)
+    assert.equal(compact.selected_documents.length, 7);
     assert.equal(compact.omitted_matrix_documents, 166);
     assert.ok(compact.selected_documents.some((d) => d.doc_key === "YY_DOC_001"));
     assert.ok(compact.selected_documents.some((d) => d.doc_key === "YY_DOC_002"));
+    assert.ok(compact.selected_documents.some((d) => d.doc_key === "YY_DOC_003"));
+    assert.deepEqual(compact.omitted_d1_doc_keys, []);
+    assert.equal(compact.d1_combinations.length, 3);
+    assert.deepEqual(compact.scope_semantics, {
+      primary_claim_no: 1,
+      target_claims: [1],
+      x_requires_all_target_claims: true,
+      independent_x_requires_primary_claim: true,
+      substantive_counts_as_disclosed: true,
+    });
     for (const doc of compact.selected_documents) {
       assertNoNotDisclosedOrEmptyStrings(doc.disclosed_evidence, doc.doc_key);
     }
@@ -303,9 +314,18 @@ test("selected_documents includes independent-X, unique combo Y, and determinist
     insertEvaluatedDoc(db, { caseId, docKey: "Y_SUPP_2INV_3TOT", primaryPn: "CN12A", verdict: "Y", disclosedIds: ["1.1", "2.1", "2.3"], allFeatureIds: allFids });
 
     const cap0 = handleSummary(db, { action: "get_case_summary", case_id: caseId, claim_no: 1, max_candidate_docs: 0 });
-    assert.deepEqual(cap0.selected_documents.map((d) => d.doc_key), ["IND_FAM", "Y_COMBO_B"]);
+    // Mandatory: independent-X, combo Y, plus top-2 D1 candidates (IND_FAM, Y_SUPP_2INV_3TOT); lower ranks listed in omitted_d1_doc_keys.
+    assert.deepEqual(cap0.selected_documents.map((d) => d.doc_key), [
+      "IND_FAM",
+      "Y_COMBO_B",
+      "Y_SUPP_2INV_3TOT",
+    ]);
+    assert.deepEqual(cap0.omitted_d1_doc_keys, ["Y_SUPP_1INV_2TOT", "Y_SUPP_2INV_2TOT_A"]);
 
-    const cap3 = handleSummary(db, { action: "get_case_summary", case_id: caseId, claim_no: 1, max_candidate_docs: 3 });
+    const cap0D1 = handleSummary(db, { action: "get_case_summary", case_id: caseId, claim_no: 1, max_candidate_docs: 0, max_d1_candidates: 1 });
+    assert.deepEqual(cap0D1.selected_documents.map((d) => d.doc_key), ["IND_FAM", "Y_COMBO_B"]);
+
+    const cap3 = handleSummary(db, { action: "get_case_summary", case_id: caseId, claim_no: 1, max_candidate_docs: 3, max_d1_candidates: 1 });
     assert.deepEqual(cap3.selected_documents.slice(2).map((d) => d.doc_key), [
       "Y_SUPP_2INV_3TOT",
       "Y_SUPP_2INV_2TOT_A",

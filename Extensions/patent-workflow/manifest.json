@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "id": "local.patent-workflow",
   "name": "专利检索工作流引擎",
-  "version": "0.3.0",
-  "description": "SQLite WAL state engine for multi-agent patent search workflows: structured storage, open-ended feature semantic anchoring, substantive disclosure policy validation, cross-library and patent-family deduplication, atomic reader leases, shard math, exact Set-Cover Y-combination solving, and cross-library summary reduction.",
+  "version": "0.4.0",
+  "description": "SQLite WAL state engine for multi-agent patent search workflows: structured storage, open-ended feature semantic anchoring, substantive disclosure policy validation, cross-library and patent-family deduplication, atomic reader leases, shard math, exact dominance-pruned Set-Cover Y/D1 synthesis solving, and cross-library summary reduction.",
   "main": "main.cjs",
   "contributes": {
     "agentTools": [
@@ -494,7 +494,7 @@
       },
       {
         "name": "pw_summary",
-        "description": "Deterministic cross-library Map-Reduce summary (compact by default with full opt-in), targeted document evidence lookup, and workflow status checker. Replaces manual Step 4c table merging and Step 5 Set-Cover calculation.",
+        "description": "Deterministic cross-library Map-Reduce summary (compact by default with full opt-in), D1-anchored global synthesis packages with scope semantics, targeted document evidence lookup, and workflow status checker. Replaces manual Step 4c table merging and Step 5 Set-Cover calculation.",
         "risk": "low",
         "schema": {
           "type": "object",
@@ -506,6 +506,7 @@
             "claim_no": { "type": "integer", "minimum": 1, "default": 1 },
             "detail": { "type": "string", "enum": ["compact", "full"] },
             "max_candidate_docs": { "type": "integer", "minimum": 0, "maximum": 30 },
+            "max_d1_candidates": { "type": "integer", "minimum": 1, "maximum": 10, "default": 5 },
             "max_attention_items": { "type": "integer", "minimum": 1, "maximum": 100 },
             "doc_keys": {
               "type": "array",
