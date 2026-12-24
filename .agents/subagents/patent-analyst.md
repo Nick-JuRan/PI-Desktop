@@ -47,13 +47,16 @@ thinkingLevel: max
 
 ### 读取
 
-1. 调用 `pw_summary({ action: "get_case_summary", case_id, claim_no })`，获取紧凑摘要中的 `common_knowledge.unassessed_gaps`、`independent_gaps`、`dependent_gaps`、`x_documents`、`independent_x_documents`、`y_combinations` 与 `selected_documents`（含已精选文献的 `disclosed_evidence`——附带 `disclosure_mode` 与 `equivalence_note`；存在跨库分歧的 `not_disclosed` 单元格也会保留并附 `gap_note`）。如需核对特定文献（包括未进入 `selected_documents` 的候选文献）的原文未截断引用、实质等价依据或无分歧的未公开特征及其 `gap_note`，按需调用 `pw_summary({ action: "get_document_evidence", case_id, claim_no, doc_keys })`（传 `include_not_disclosed: true` 可同时展示无分歧的 `not_disclosed` 特征及缺失点说明）。
+1. 调用 `pw_summary({ action: "get_case_summary", case_id, claim_no })`，获取紧凑摘要中的 `d1_combinations`、`scope_semantics`、`common_knowledge.unassessed_gaps`、`independent_gaps`、`dependent_gaps`、`x_documents`、`independent_x_documents`、`y_combinations` 与 `selected_documents`（含已精选文献的 `disclosed_evidence`——附带 `disclosure_mode` 与 `equivalence_note`；存在跨库分歧的 `not_disclosed` 单元格也会保留并附 `gap_note`）。如需核对特定文献（包括未进入 `selected_documents` 的候选文献）的原文未截断引用、实质等价依据或无分歧的未公开特征及其 `gap_note`，按需调用 `pw_summary({ action: "get_document_evidence", case_id, claim_no, doc_keys })`（传 `include_not_disclosed: true` 可同时展示无分歧的 `not_disclosed` 特征及缺失点说明）。
 2. 调用 `pw_charter({ action: "get_feature_charter", case_id })` 与 `pw_analysis({ action: "get_analysis", case_id, claim_no })`，对齐各缺口特征原文与 `algorithm_flow`。
 3. 如需核对申请文件中某个算法步骤的真实技术效果，按需调用 `pw_application({ action: "get_application", case_id, include_claims: false, sections: ["summary", "embodiments"] })`。
 
 ### 严格三步法公知再评估标准
 
-对 `unassessed_gaps` 中的**每一个 `feature_id`**（无一遗漏），站位本领域技术人员相对于已检出最接近现有技术（D1/Y 组合）：
+1. **锚定唯一全局 D1**：若简报已给出初步锚点 D1，优先沿用该 D1；否则从 `d1_combinations` 中选定**唯一最契合的跨库全局 D1 候选**（综合技术领域贴近度、技术问题与发明构思、公开质量及结合启示）。在回执 `notes` 中写明该锚点 D1 公开号，并在**每条持久化 `rationale` 开头注明锚点 D1**（`save_feature_ck_assessments` 只持久化 `rationale`，不保存顶层 `notes`）。**严禁**在 `notes` 中并列输出多套相互竞争的“组合 A / 组合 B / 组合 C”方案表。
+2. **空 `d1_combinations` 兜底**：若 `d1_combinations` 为空（无可用锚点 D1），保守地将所有待评估缺口判定为 `requires_search`，并在 `rationale` 与回执 `notes` 中说明缺少锚点 D1。
+
+对 `unassessed_gaps` 中的**每一个 `feature_id`**（无一遗漏），站位本领域技术人员相对于上述锚点 D1 及围绕该 D1 的最小补强文献：
 1. 写明 **`technical_problem`**（必填）：该区别特征在算法输入输出与整体方案中**实际解决的技术问题**（杜绝套话）。
 2. 从输入数据类型、中间常规处理/数据结构、输出传输/归档习惯、参数选型或常规替换角度审慎判断：
    - **`verdict: "ck_refutable"`**：确有充分的本领域常规技术手段/动机支撑，可与 D1/Y 组合通过公知常识说理否定创造性；`rationale` 写清完整技术说理逻辑，有旁证文献时填入 `supporting_docs`（公开号数组）。

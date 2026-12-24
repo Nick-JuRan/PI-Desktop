@@ -75,11 +75,21 @@ test("all 8 patent subagents declare valid plugin tool names, stay under 64 KiB,
   assert.match(analyst, /save_feature_ck_assessments/);
   assert.match(analyst, /ck_refutable/);
   assert.match(analyst, /requires_search/);
+  assert.match(analyst, /d1_combinations/);
+  assert.match(analyst, /每条持久化 `rationale` 开头注明锚点 D1/);
+  assert.match(analyst, /严禁.*组合 A \/ 组合 B \/ 组合 C/);
+  assert.match(analyst, /空 `d1_combinations` 兜底/);
 
-  // Verify patent-searcher delegates to patent-screener (without pasting session_id), keeps permission: auto, and absorbs claim-group gaps + two-layer feedback
+  // Verify patent-searcher delegates to patent-screener (without pasting session_id), keeps permission: auto, de-noises receipt, and absorbs claim-group gaps + two-layer feedback
   const searcher = readFileSync(join(repoRoot, ".agents", "subagents", "patent-searcher.md"), "utf8");
   assert.equal(searcher.includes("1✓ 2✓"), false);
   assert.equal(searcher.includes("plugin_local_patent_workflow_pw_summary"), false);
+  assert.equal(searcher.includes("x_list:"), false, "patent-searcher receipt must replace x_list with x_count");
+  assert.equal(searcher.includes("y_list:"), false, "patent-searcher receipt must replace y_list with y_count");
+  assert.match(searcher, /x_count:/);
+  assert.match(searcher, /y_count:/);
+  assert.match(searcher, /严禁.*最接近现有技术/);
+  assert.match(searcher, /单库最优 Y 组合/);
   assert.match(searcher, /^permission:\s*auto$/m);
   assert.match(searcher, /cutoff_date/);
   assert.match(searcher, /element_id/);
@@ -190,6 +200,18 @@ test("all 3 patent skills use SQLite workflow tools and drop shared Markdown orc
   assert.match(wf, /needs_ck_reassessment/);
   assert.match(wf, /requires_search_features/);
   assert.match(wf, /effective_verdict/);
+  assert.match(wf, /delivery:\s*"batch"/);
+  assert.match(wf, /不得提前调用 `pw_summary\(get_case_summary\)`/);
+  assert.match(wf, /d1_combinations/);
+  assert.match(wf, /scope_semantics/);
+  assert.match(wf, /per_claim_coverage/);
+  assert.match(wf, /equivalent_alternatives/);
+  assert.match(wf, /all_target_claims_closed/);
+  assert.match(wf, /omitted_d1_doc_keys/);
+  assert.match(wf, /若为单篇 X 则无补强/);
+  assert.match(wf, /锚点一致性闭环/);
+  assert.match(wf, /统一单套主方案契约/);
+  assert.match(wf, /严禁.*分库组合/);
   assert.ok(wf.includes(`local.patent-workflow >= ${pwManifest.version}`), `workflow skill must require local.patent-workflow >= ${pwManifest.version}`);
   assert.ok(wf.includes(`local.fusion-search >= ${fsManifest.version}`), `workflow skill must require local.fusion-search >= ${fsManifest.version}`);
 
@@ -211,7 +233,7 @@ test("all 3 patent skills use SQLite workflow tools and drop shared Markdown orc
 
   const enSpec = readFileSync(join(repoRoot, "docs", "spec", "90-fork", "10-patent-workflow.md"), "utf8");
   const zhSpec = readFileSync(join(repoRoot, "docs", "zh-CN", "spec", "90-fork", "10-patent-workflow.md"), "utf8");
-  for (const token of [`v${pwManifest.version}`, "target_claims", "feature_ck_assessments", "effective_verdict", "MAX_SHARDS = 2", "R1-S1-B1", "PREMATURE_LIBRARY_STOP", "semantic_spec_json", "disclosure_mode", "equivalence_note", "gap_note"]) {
+  for (const token of [`v${pwManifest.version}`, "target_claims", "feature_ck_assessments", "effective_verdict", "MAX_SHARDS = 2", "R1-S1-B1", "PREMATURE_LIBRARY_STOP", "semantic_spec_json", "disclosure_mode", "equivalence_note", "gap_note", "d1_combinations", "scope_semantics", "omitted_d1_doc_keys", "equivalent_alternatives_total", "pruneDominatedGroups", "E2E-PLUGIN-patent-workflow-d1-global-synthesis"]) {
     assert.ok(enSpec.includes(token), `EN spec must reference ${token}`);
     assert.ok(zhSpec.includes(token), `ZH spec must reference ${token}`);
   }

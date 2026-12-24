@@ -47,7 +47,26 @@ trees across the `patent-analyse`, `patent-presearch`, and
   `explicit` / `substantive` / `direct_substitution` modes, required
   `equivalence_note` on `substantive`, citation-free `gap_note` on
   `not_disclosed`), automatic `X`/`Y`/`A` verdict derivation,
-  shard math, exact BigInt-bitmask Set-Cover Y-combination solving,
+  shard math, exact dominance-pruned BigInt-bitmask Set-Cover Y-combination
+  solving (`pruneDominatedGroups`, `MAX_EXACT_K = 5`, `MAX_EXACT_GROUPS = 40`,
+  locally sorted for sound upper bounds, stream-capped results, and redundant
+  zero-contribution pruning on greedy fallback, solving over `reachableInvMask`
+  so partial-coverage cases still return exact optimal covers while keeping
+  `complete_inventive_cover` strictly `false` when gaps remain), unified
+  cross-library D1-anchored global synthesis (`solveD1AnchoredCombinations`,
+  `d1_combinations`, `max_d1_candidates` default 5 / range 1–10, treating
+  database strictly as metadata, using `{ checkExplicit: true }` dominance
+  pruning, grouping D1 slots by `(allInvMask, allActiveMask, allEvalMask)`,
+  guarding cross-library primary-DB cells with `STATUS_POLICY` default mode on
+  legacy empty `disclosure_mode`, excluding `0`-inventive-point docs from D1
+  slots when inventive hits exist, and ranking candidates by target-claim
+  coverage, primary coverage, inventive coverage, `totalEvalCount` including
+  `pre_search_ck`, and `explicit_count`, with minimal supplemental covers over
+  `reachableInvMask & ~d1.allInvMask`, capped `equivalent_alternatives` plus
+  `equivalent_alternatives_total`, and per-claim coverage tables where
+  `disclosed_features` holds active features while `disclosed_total_features`,
+  `explicit_count`, `substantive_count`, and
+  `per_claim_coverage[].docs_used[].features` cover all `evaluationFeatures`),
   closed-loop adaptive stop & two-layer screener/reader feedback evaluation (no
   early stop on `allShardsExhausted` alone, automatic round extension from
   `max_rounds` 6 to `hard_max_rounds` 10 when 0 usable X/Y docs exist,
@@ -67,9 +86,12 @@ trees across the `patent-analyse`, `patent-presearch`, and
   optional bonus citations during one-pass evaluation of all `target_claims`.
   Stage-2 `save_feature_ck_assessments(stage: "post_search")` records
   `ck_refutable` or `requires_search` with a required `technical_problem`.
-  `pw_summary(get_case_summary)` reports both strict literature fields
-  (`x_documents`, `independent_x_documents`, `y_combinations`,
-  `independent_gaps`, `dependent_gaps`) and CK/effective fields
+  `pw_summary(get_case_summary)` reports `scope_semantics`
+  (`primary_claim_no`, `target_claims`, `x_requires_all_target_claims`,
+  `independent_x_requires_primary_claim`, `substantive_counts_as_disclosed`),
+  `d1_combinations` (single unified cross-library pool), strict literature
+  fields (`x_documents`, `independent_x_documents`, `y_combinations`,
+  `independent_gaps`, `dependent_gaps`), and CK/effective fields
   (`common_knowledge`: `pre_search_certain_ck`, `post_search_reassessments`,
   `needs_ck_reassessment`, `unassessed_gaps`, `requires_search_features`;
   `effective_verdict`: `all_target_claims_refuted`,
@@ -77,11 +99,15 @@ trees across the `patent-analyse`, `patent-presearch`, and
   `refuted_by_literature` / `refuted_with_ck` / `not_refuted`). To avoid
   flooding orchestrator context, `get_case_summary` defaults to
   `detail: "compact"` (omitting `merged_matrix` in favor of `selected_documents`
-  containing only disclosed evidence for mandatory X, independent-X, and
-  `y_combinations` docs (matched by exact `doc_key`, including
-  `independent_x_doc_keys`) plus up to `max_candidate_docs` ranked supplemental
-  Y docs, surrogate-safe 240-char truncation on notes/titles/disclosed-cell
-  summaries/equivalence_note/gap_note/conflict disagreements, `X > Y > A`
+  containing only disclosed evidence for mandatory X, independent-X,
+  `y_combinations`, and `d1` / `supplemental_docs` entries from the **top 2
+  ranks** of `d1_combinations` docs (matched by exact `doc_key`, including
+  `independent_x_doc_keys`; omitted lower-rank D1-package keys appear in
+  `omitted_d1_doc_keys` for on-demand `get_document_evidence` lookup) plus up
+  to `max_candidate_docs` ranked supplemental Y docs, surrogate-safe 240-char
+  truncation on notes/titles/disclosed-cell
+  summaries/equivalence_note/gap_note/conflict disagreements and
+  `d1_combinations` titles, `X > Y > A`
   conflict ordering (keeping `evalSignature` on `(status, sorted paragraphs)`
   so `explicit` vs `substantive` agreement never triggers spurious conflicts),
   `dedup_stats.verdict_counts`, and capped `manual_attention` lists with
@@ -105,13 +131,13 @@ trees across the `patent-analyse`, `patent-presearch`, and
 | `pw_charter` | `save_feature_charter`, `get_feature_charter` | Frozen `x.n` feature charter with verbatim checks and open-ended `semantic_spec` anchors |
 | `pw_search_coord` | `save_baseline`, `get_baseline`, `get_search_context`, `compile_query`, `record_search_round`, `get_round_summary`, `finish_library` | Search-round state, query compilation & quality gate, shard math, Set Cover, stop decisions |
 | `pw_reader_coord` | `get_shard_brief`, `claim_documents`, `get_reader_batch`, `record_evaluation`, `finish_reader_batch`, `finish_shard` | Atomic claiming, family dedup, balanced `<=3`-doc batching, `application_context` + `semantic_spec` injection, validated substantive evaluations, batch/shard lease cleanup |
-| `pw_summary` | `get_case_summary`, `get_workflow_status`, `get_document_evidence` | Cross-library compact/full reduction, on-demand document evidence, `common_knowledge`, `effective_verdict`, and stage status |
+| `pw_summary` | `get_case_summary`, `get_workflow_status`, `get_document_evidence` | Cross-library compact/full reduction, `d1_combinations`, `scope_semantics`, `omitted_d1_doc_keys`, on-demand document evidence, `common_knowledge`, `effective_verdict`, and stage status |
 
 ## 3. E2E scenarios
 
 #### E2E-PLUGIN-patent-workflow-parallel-dedup-and-reduction
 
-- **Preconditions**: `local.patent-workflow` v0.3.0 is loaded in the plugin
+- **Preconditions**: `local.patent-workflow` v0.4.0 is loaded in the plugin
   runtime; Node 22+ or Electron 43+ provides `node:sqlite` (`DatabaseSync`).
 - **Steps**: 1) Save an application, analysis, deduplicated IPC/CPC
   classifications, unit-grouped keywords, and frozen feature charter. 2) Save
@@ -145,7 +171,7 @@ trees across the `patent-analyse`, `patent-presearch`, and
 
 #### E2E-PLUGIN-patent-workflow-claim-group-and-ck
 
-- **Preconditions**: `local.patent-workflow` v0.3.0 is loaded with Schema v5.
+- **Preconditions**: `local.patent-workflow` v0.4.0 is loaded with Schema v5.
 - **Steps**: 1) Save a multi-claim application and `save_analysis` with
   `target_claims: [1, 2, 3]`, `algorithm_flow`, `core` +
   `dependent_substantive` elements, and `pre_search_ck`. 2) Save charter and
@@ -172,7 +198,7 @@ trees across the `patent-analyse`, `patent-presearch`, and
 
 #### E2E-PLUGIN-patent-workflow-substantive-disclosure
 
-- **Preconditions**: `local.patent-workflow` v0.3.0 is loaded with Schema v5.
+- **Preconditions**: `local.patent-workflow` v0.4.0 is loaded with Schema v5.
 - **Steps**: 1) Save application, analysis, and feature charter attaching
   open-ended `semantic_spec` (`meaning_and_role`, `essential_elements`,
   `non_essential_variations`). 2) Inspect `get_shard_brief` and
@@ -194,3 +220,32 @@ trees across the `patent-analyse`, `patent-presearch`, and
   partial-disclosure leakage, lossless v4→v5 upgrade and family merge
 - **Status**: Covered by `disclosure-policy.test.mjs` and
   `prompts-contract.test.mjs`
+
+#### E2E-PLUGIN-patent-workflow-d1-global-synthesis
+
+- **Preconditions**: `local.patent-workflow` v0.4.0 is loaded with Schema v5.
+- **Steps**: 1) Persist a multi-claim case across five databases with active
+  inventive points, `pre_search_ck` disclosures, partial literature coverage
+  (e.g., 11/12 inventive points covered), 50+ filler Y documents, and a
+  single-feature post-search CK gap. 2) Call `pw_summary(get_case_summary)`
+  before and after Stage-2 `post_search` CK reassessment (`ck_refutable`), plus
+  check single-doc `X` fast-track, legacy single-claim `[1]`, zero
+  `independent_x_documents`, and `max_d1_candidates` clamping.
+- **Expected**: `solveOptimalYCombinations` returns exact optimal
+  minimum-cardinality covers over `reachableInvMask` after lossless dominance
+  pruning (`complete_inventive_cover: false` while any inventive point stays
+  unreachable). `d1_combinations` treats database purely as metadata, surfaces
+  distinct D1 anchors ranked with `totalEvalCount` (including `pre_search_ck`)
+  and `explicit_count`, pairs each D1 with the minimal supplemental `[D2, D3…]`
+  ordered by net contribution plus `equivalent_alternatives` and
+  `equivalent_alternatives_total`, flips `all_target_claims_closed` from `false`
+  to `true` after `ck_refutable` reassessment (never refuting a 0-literature
+  claim by CK alone), populates `scope_semantics`, forces top-2 `d1_combinations`
+  package keys into compact `selected_documents`, and lists omitted lower-rank
+  keys in `omitted_d1_doc_keys`.
+- **Specs linked**: this page; `Extensions/patent-workflow/README.md`
+- **Acceptance**: Exact partial-cover Set Cover, unified cross-library D1
+  synthesis, single-package report alignment, and backward-compatible schema
+- **Status**: Covered by `d1-global-synthesis.test.mjs`,
+  `set-cover-and-sharding.test.mjs`, `summary-compact-and-barriers.test.mjs`,
+  and `prompts-contract.test.mjs`

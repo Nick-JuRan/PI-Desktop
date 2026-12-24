@@ -112,8 +112,31 @@ transactions and deterministic validation/reduction logic.
   orphan leases without disturbing sibling batches.
 - **Shared irrelevant / unavailable status** so dismissed patents are skipped
   immediately across all five databases.
-- **Exact BigInt-bitmask Set-Cover** for minimum Y combinations and remaining
-  inventive-point gaps.
+- **Exact dominance-pruned BigInt-bitmask Set-Cover & D1-anchored global synthesis (`v0.4.0`)**:
+  `pruneDominatedGroups` losslessly removes strictly dominated equivalence
+  groups (preserving identical twins in `docs`; `checkExplicit: true` keeps
+  `max(explicitSum)` tie-breaking exact inside `solveD1AnchoredCombinations`)
+  before exact DFS (`MAX_EXACT_K = 5`, `MAX_EXACT_GROUPS = 40`, locally sorted
+  for sound upper bounds and stream-capped in `solveOptimalYCombinations`) over
+  `reachableInvMask`, with redundant zero-contribution pruning on greedy
+  fallbacks, so partial-coverage cases still return exact optimal
+  minimum-cardinality covers while keeping `complete_inventive_cover` strictly
+  `false` when gaps remain. `solveD1AnchoredCombinations` evaluates all X/Y
+  documents across every library as one unified pool (database is metadata
+  only; `doc_key` deduplicated; `0`-inventive-point docs excluded from D1 slots
+  unless no doc covers any inventive point), groups D1 slots by
+  `(allInvMask, allActiveMask, allEvalMask)`, ranks by claim coverage, primary
+  inventive points, total inventive points, `totalEvalCount` (including
+  `pre_search_ck` disclosures), and `explicit_count` (falling back to
+  `STATUS_POLICY` default mode when a legacy disclosed row has empty
+  `disclosure_mode`), solves the exact minimal supplemental cover for
+  `reachableInvMask & ~d1.allInvMask`, and attaches `per_claim_coverage` plus
+  capped `equivalent_alternatives` (max 10) with
+  `equivalent_alternatives_total`. Field scopes: `disclosed_features` holds
+  active target features (excl. `pre_search_ck`); `disclosed_total_features`,
+  `explicit_count`, `substantive_count`, and
+  `per_claim_coverage[].docs_used[].features` cover all `evaluationFeatures`
+  (incl. `pre_search_ck`).
 - **Round & library completion barriers**: `record_search_round` rejects
   starting round `N+1` with `PREVIOUS_ROUND_INCOMPLETE` while any earlier
   round (`round <= N`, i.e., `round < N+1`) in the same database still has non-completed
@@ -133,7 +156,11 @@ transactions and deterministic validation/reduction logic.
   `finish_library` calls with `PREMATURE_LIBRARY_STOP`.
 - **Compact cross-library reduction & targeted evidence lookup**:
   `pw_summary(get_case_summary)` defaults to `detail: "compact"`, omitting
-  `merged_matrix`, returning `dedup_stats.verdict_counts` (`{ X, Y, A }`),
+  `merged_matrix`, returning `scope_semantics` (`primary_claim_no`,
+  `target_claims`, `x_requires_all_target_claims`,
+  `independent_x_requires_primary_claim`, `substantive_counts_as_disclosed`),
+  `d1_combinations` (with compact titles truncated to 240 chars),
+  `dedup_stats.verdict_counts` (`{ X, Y, A }`),
   surrogate-safely truncating `libraries[].notes`, `selected_documents[].title`,
   `disclosed_evidence` cell/disagreement strings (including `equivalence_note`
   and `gap_note` when non-empty), and compact
@@ -141,8 +168,11 @@ transactions and deterministic validation/reduction logic.
   prioritizing conflicts `X` > `Y` > `A`, capping `manual_attention.conflicts`
   and `unavailable_documents` at `max_attention_items` (default 20, max 100) with
   `*_total` counts, and emitting `selected_documents` (all X, independent-X via
-  exact `independent_x_doc_keys`, and best Y-combination docs plus up to
-  `max_candidate_docs` ranked Y docs, default 5, max 30) with empty-string
+  exact `independent_x_doc_keys`, best Y-combination docs, and `d1` /
+  `supplemental_docs` entries from the **top 2 ranks** of `d1_combinations`
+  plus up to `max_candidate_docs` ranked Y docs, default 5, max 30; lower-rank
+  D1-package keys excluded from `selected_documents` are returned in
+  `omitted_d1_doc_keys` for on-demand `get_document_evidence` lookup) with empty-string
   fields and disagreement-free `not_disclosed` cells stripped (primary
   `not_disclosed` cells with cross-library `disagreements` are preserved). Pass
   `detail: "full"` to opt back into the complete verbatim `merged_matrix`, or

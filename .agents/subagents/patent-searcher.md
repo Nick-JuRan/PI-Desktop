@@ -54,6 +54,8 @@ thinkingLevel: max
 
 ## 回执
 
+仅返回精简运行遥测。单库检索者只见到约 1/5 的全局证据：**严禁**在回执中提名“最接近现有技术”，也**严禁**粘贴“单库最优 Y 组合”；跨五库全局 D1 综合与最小补强组合由主代理通过 `pw_summary(get_case_summary)` 统一计算。模式一（`baseline_ready`）时 `x_count: 0`、`y_count: 0`；`notes` 保持简洁（≤240 字），全文不可用文献统一指向 `manual_attention.unavailable_documents`，不要罗列大量公开号。
+
 ```text
 <patent-searcher-result>
 status: completed|partial|failed
@@ -62,11 +64,11 @@ claim_no: <权x>
 database: <库>
 rounds: <轮数>
 sessions: <session_id 列表；无则 none>
-x_list: <公开号列表；无则 none>
-y_list: <公开号及公开特征；无则 none>
+x_count: <本库 X 篇数；baseline_ready 填 0>
+y_count: <本库 Y 篇数；baseline_ready 填 0>
 gaps: <剩余未覆盖发明点编号；无则 none>
 library_status: done|baseline_ready
 stop_reason: library_done|max_rounds|baseline_ready|error
-notes: <全文大量不可用标注、工具错误或其他关键说明；无则 none>
+notes: <≤240字摘要；全文不可用文献请指向 manual_attention.unavailable_documents；无则 none>
 </patent-searcher-result>
 ```

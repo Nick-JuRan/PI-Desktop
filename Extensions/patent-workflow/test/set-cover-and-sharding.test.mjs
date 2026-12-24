@@ -85,13 +85,17 @@ test("solveOptimalYCombinations finds exact minimum cover, breaks ties by total 
   // A+C covers 1.0,1.1,1.2,1.3 (4 total) while A+B covers 1.1,1.2,1.3 (3 total)
   assert.deepEqual(res.best_combinations[0].doc_keys, ["A", "C"]);
 
-  // Partial cover reports remaining gaps
+  // Partial cover reports remaining gaps while returning exact optimal reachable cover
   const partial = solveOptimalYCombinations({
     targetFeatures,
-    yDocuments: [{ doc_key: "D", display_pn: "CN4D", disclosed_feature_ids: ["1.1"] }],
+    yDocuments: [
+      { doc_key: "TRAP", display_pn: "CN5T", disclosed_feature_ids: ["1.1"] },
+      { doc_key: "D", display_pn: "CN4D", disclosed_feature_ids: ["1.0", "1.1"] },
+    ],
   });
   assert.equal(partial.complete_inventive_cover, false);
   assert.deepEqual(partial.uncovered_inventive_points, ["1.2", "1.3"]);
+  assert.deepEqual(partial.best_combinations[0].doc_keys, ["D"]);
 
   // >64 features using BigInt bitmasks
   const bigFeatures = Array.from({ length: 70 }, (_, i) => ({

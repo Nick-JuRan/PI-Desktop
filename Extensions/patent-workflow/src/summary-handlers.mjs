@@ -1,7 +1,11 @@
 import { computeClaimGroupVerdicts, computeEffectiveCover, loadClaimScope } from "./claim-scope.mjs";
 import { plainRow, plainRows } from "./db.mjs";
+import { STATUS_POLICY } from "./disclosure-policy.mjs";
 import { resolveDocKey } from "./doc-clusters.mjs";
 import { fail } from "./errors.mjs";
+import { solveD1AnchoredCombinations } from "./set-cover.mjs";
+
+const MAX_SELECTED_D1_RANKS = 2;
 
 function parseJsonArray(text) {
   try {
@@ -108,7 +112,7 @@ function buildFeatureCells(doc, docEvals) {
   return { featureCells, docConflicts };
 }
 
-function selectDocuments({ mergedMatrix, xDocuments, independentXDocKeys, cover, targetFeatures, maxCandidateDocs, maxTextLen = 0 }) {
+function selectDocuments({ mergedMatrix, xDocuments, independentXDocKeys, cover, d1Combinations, targetFeatures, maxCandidateDocs, maxTextLen = 0 }) {
   const rowByDocKey = new Map(mergedMatrix.map((row) => [row.doc_key, row]));
   const mandatoryKeys = [];
   const mandatorySet = new Set();
@@ -121,6 +125,10 @@ function selectDocuments({ mergedMatrix, xDocuments, independentXDocKeys, cover,
   for (const dk of independentXDocKeys) addMandatory(dk);
   for (const combo of cover.best_combinations) {
     for (const dk of combo.doc_keys ?? []) addMandatory(dk);
+  }
+  for (const pkg of (d1Combinations ?? []).slice(0, MAX_SELECTED_D1_RANKS)) {
+    addMandatory(pkg.d1?.doc_key);
+    for (const s of pkg.supplemental_docs ?? []) addMandatory(s.doc_key);
   }
 
   const uncoveredInvSet = new Set((cover.uncovered_inventive_points ?? []).map(String));
@@ -311,10 +319,12 @@ export function handleSummary(db, args) {
     const detail = args?.detail === "full" ? "full" : "compact";
     const maxCandidateDocs = Number.isSafeInteger(args?.max_candidate_docs) && args.max_candidate_docs >= 0 ? Math.min(args.max_candidate_docs, 30) : 5;
     const maxAttentionItems = Number.isSafeInteger(args?.max_attention_items) && args.max_attention_items >= 1 ? Math.min(args.max_attention_items, 100) : 20;
+    const maxD1Candidates = Number.isSafeInteger(args?.max_d1_candidates) && args.max_d1_candidates >= 1 ? Math.min(args.max_d1_candidates, 10) : 5;
 
     const scope = loadClaimScope(db, caseId, claimNo);
     const analysisRow = plainRow(db.prepare("SELECT algorithm_flow FROM claim_analyses WHERE case_id = ? AND claim_no = ?").get(caseId, claimNo));
     const targetFeatures = scope.active_target_features;
+    const evalFeatureIdSet = new Set(scope.evaluation_features.map((f) => String(f.feature_id)));
     const docs = plainRows(db.prepare("SELECT * FROM patent_documents WHERE case_id = ? AND claim_no = ? ORDER BY doc_key ASC").all(caseId, claimNo));
     const hits = plainRows(db.prepare("SELECT * FROM document_library_hits WHERE case_id = ? AND claim_no = ? ORDER BY database ASC, round ASC").all(caseId, claimNo));
     const evals = plainRows(db.prepare("SELECT * FROM feature_evaluations WHERE case_id = ? AND claim_no = ? ORDER BY doc_key ASC, database ASC, feature_id ASC").all(caseId, claimNo));
@@ -327,6 +337,7 @@ export function handleSummary(db, args) {
     const conflicts = [];
     const xDocuments = [];
     const yDocuments = [];
+    const xyDocs = [];
     const unavailableDocs = [];
     const verdictCounts = { X: 0, Y: 0, A: 0 };
 
@@ -356,6 +367,34 @@ export function handleSummary(db, args) {
       };
       mergedMatrix.push(row);
 
+      if (doc.verdict_type === "X" || doc.verdict_type === "Y") {
+        let explicitCount = 0;
+        let substantiveCount = 0;
+        const disclosedFromCells = [];
+        for (const [fid, cell] of Object.entries(featureCells)) {
+          if (cell.database !== doc.evaluated_database) continue;
+          if (!evalFeatureIdSet.has(fid)) continue;
+          if (cell.status !== "disclosed" && cell.status !== "disclosed_ck") continue;
+          disclosedFromCells.push(fid);
+          const rawMode = String(cell.disclosure_mode || "").trim();
+          const mode = rawMode || STATUS_POLICY[cell.status]?.defaultMode || "";
+          if (mode === "explicit") explicitCount += 1;
+          else if (mode === "substantive" || mode === "direct_substitution") substantiveCount += 1;
+        }
+        const filteredRowDisclosed = row.disclosed_features.filter((fid) => evalFeatureIdSet.has(String(fid)));
+        xyDocs.push({
+          doc_key: doc.doc_key,
+          display_pn: doc.primary_pn,
+          title: doc.title,
+          verdict_type: doc.verdict_type,
+          primary_database: doc.evaluated_database,
+          libraries_hit: libLabels,
+          disclosed_feature_ids: [...new Set([...filteredRowDisclosed, ...disclosedFromCells])],
+          explicit_count: explicitCount,
+          substantive_count: substantiveCount,
+        });
+      }
+
       if (doc.verdict_type === "X") {
         xDocuments.push({
           doc_key: doc.doc_key,
@@ -381,15 +420,44 @@ export function handleSummary(db, args) {
     const groupVerdicts = computeClaimGroupVerdicts({ scope, docs, evalsByDoc });
     const isCompact = detail === "compact";
     const compactTextCap = isCompact ? 240 : 0;
+    const rawD1Combinations = solveD1AnchoredCombinations({
+      targetFeatures,
+      evaluationFeatures: scope.evaluation_features,
+      primaryFeatureIds: scope.primary_feature_ids,
+      primaryClaimNo: claimNo,
+      targetClaims: scope.target_claims,
+      perClaimFeatures: scope.per_claim_features,
+      preSearchCkIds: scope.pre_search_ck_ids,
+      postSearchCkMap: scope.post_search_ck_map,
+      evaluatedDocs: xyDocs,
+      maxD1Candidates,
+    });
+    const d1Combinations = isCompact
+      ? rawD1Combinations.map((pkg) => ({
+        ...pkg,
+        d1: { ...pkg.d1, title: truncateText(pkg.d1.title, compactTextCap) },
+        supplemental_docs: pkg.supplemental_docs.map((s) => ({ ...s, title: truncateText(s.title, compactTextCap) })),
+      }))
+      : rawD1Combinations;
     const selectedDocuments = selectDocuments({
       mergedMatrix,
       xDocuments,
       independentXDocKeys: groupVerdicts.independent_x_doc_keys,
       cover,
+      d1Combinations,
       targetFeatures,
       maxCandidateDocs,
       maxTextLen: compactTextCap,
     });
+    const selectedKeySet = new Set(selectedDocuments.map((d) => d.doc_key));
+    const omittedD1KeySet = new Set();
+    for (const pkg of d1Combinations) {
+      if (pkg.d1?.doc_key && !selectedKeySet.has(pkg.d1.doc_key)) omittedD1KeySet.add(pkg.d1.doc_key);
+      for (const s of pkg.supplemental_docs ?? []) {
+        if (s.doc_key && !selectedKeySet.has(s.doc_key)) omittedD1KeySet.add(s.doc_key);
+      }
+    }
+    const omittedD1DocKeys = isCompact ? [...omittedD1KeySet].sort(compareStringsAsc) : [];
 
     const libStatsMap = new Map();
     for (const h of hits) {
@@ -446,9 +514,17 @@ export function handleSummary(db, args) {
       title: caseRow.title,
       cutoff_date: caseRow.cutoff_date,
       libraries,
+      scope_semantics: {
+        primary_claim_no: claimNo,
+        target_claims: scope.target_claims,
+        x_requires_all_target_claims: true,
+        independent_x_requires_primary_claim: true,
+        substantive_counts_as_disclosed: true,
+      },
       x_documents: xDocuments,
       independent_x_documents: groupVerdicts.independent_x_documents,
       y_combinations: cover.best_combinations,
+      d1_combinations: d1Combinations,
       complete_inventive_cover: cover.complete_inventive_cover,
       uncovered_inventive_points: cover.uncovered_inventive_points,
       independent_gaps: groupVerdicts.independent_gaps,
@@ -485,6 +561,7 @@ export function handleSummary(db, args) {
         duplicate_reads_prevented: totalReused,
       },
       selected_documents: selectedDocuments,
+      omitted_d1_doc_keys: omittedD1DocKeys,
       omitted_matrix_documents: isCompact ? Math.max(0, mergedMatrix.length - selectedDocuments.length) : 0,
       ...(isCompact ? {} : { merged_matrix: mergedMatrix }),
     };
