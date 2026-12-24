@@ -23,6 +23,13 @@ import {
   TASKWAIT_MAX_TIMEOUT_SECONDS,
   withNestedTaskWaitTimeoutNote,
 } from "./fork/nested-delegation-convergence.js";
+import {
+  formatBatchBarrierNote,
+  normalizeSubagentDeliveryMode,
+  withBatchDeliveryGuidance,
+  withBatchDeliveryParam,
+  type SubagentDeliveryMode,
+} from "./fork/subagent-batch-barrier.js";
 import { SUBAGENT_WAIT_TOOL_NAME } from "./subagent.js";
 import { acceptsCodemodePreference, appendLocalFileReferenceContext } from "@pi-desktop/shared";
 import { checkModelRequestBudget, prepareModelRequestContext, validateModelRequestContext, withModelToolDeclarations } from "./model-request-context.js";
@@ -424,6 +431,7 @@ export type RuntimePrompt = {
   cacheWarmingEligible?: boolean;
   /** Trusted Main delivery, already recorded as a tool row. */
   backgroundCompletion?: UiMessage;
+  forkPrependCompletion?: UiMessage; // fork
   /** Explicit user selection, resolved against the host-provided tool catalog. */
   mcpServerIds?: string[];
   mcpToolNames?: string[];
@@ -660,6 +668,7 @@ export type DelegationRecord = {
   stopRequested: boolean;
   /** Set by `Stop All` / `disposeSession` / transcript truncate to silence auto-delivery. */
   suppressDelivery?: boolean;
+  deliveryMode?: SubagentDeliveryMode; // fork
   /** System interruption preserves resume eligibility; explicit Stop wins. */
   parentErrorInterrupted?: boolean;
   turns: number;
@@ -5262,7 +5271,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
     return {
       name: SUBAGENT_TOOL_NAME,
       label: "Task",
-      description: [
+      description: withBatchDeliveryGuidance([
         "Start one subagent in the background and return immediately. Agent mode delivers its final report automatically after this turn ends.\n\nPrefer doing the work yourself. Only delegate when it saves significant context or enables genuine parallelism — not for tasks you can finish in a few tool calls.",
         withoutBuiltinRoleExemplars("Use it only when the work is genuinely separable and substantial: parallel exploration of independent directions that each need many tool calls (one Task per direction in the same assistant message), a large multi-file implementation with a complete spec (fixer), an adversarial read-only review of a non-trivial change you already finished (code-reviewer), or a wide search whose raw output would fill this context (explorer, test-runner). A single file lookup or a small edit does not warrant delegation."), // fork: no builtin roles to recommend (90-fork/09)
         "Do not delegate what you can finish in a couple of tool calls, and do not delegate anything that needs the user — a subagent cannot ask a question or propose a plan on your behalf.",
@@ -5282,8 +5291,8 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
         "Use `scope.write` on a new Task to narrow the role's existing access to workspace paths or explicit absolute paths in this session's scratch directory. Relative paths are workspace-only. Tools such as Bash that cannot enforce the boundary are withheld. An empty write list forbids writing; omitting scope keeps existing behavior.",
         `Make several Task calls in one assistant message to run them concurrently. ${BACKGROUND_HANDOFF} Use TaskSend for corrections and TaskStop to cancel. For a settled delegate, pass its \`resume\` delegationId and omit \`model\`, \`thinkingLevel\`, and \`scope\`; its original role and restrictions still apply.`,
         `Available subagents:\n${catalog}`,
-      ].join("\n\n"),
-      parameters: Type.Object({
+      ].join("\n\n"), !scope.ownerDelegationId),
+      parameters: Type.Object(withBatchDeliveryParam({
         agent: Type.String({
           description: `Name of the subagent to run: ${names.join(", ")}.`,
         }),
@@ -5319,7 +5328,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
               "delegationId of a settled subagent in this conversation to continue. Omit to start a new session.",
           }),
         ),
-      }),
+      }, !scope.ownerDelegationId)),
       // Set in `rebuildToolCatalog`, which owns every execution mode; repeated
       // here so the intent survives a tool built outside that path.
       executionMode: "parallel",
@@ -5573,6 +5582,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
           resumedFrom: resumedChain,
         });
         const inbox = new DelegationInbox();
+        const deliveryMode = rootTask ? normalizeSubagentDeliveryMode(args.delivery) : "immediate";
         const record: DelegationRecord = {
           delegationId,
           ...(scope.ownerDelegationId
@@ -5580,6 +5590,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
             // TaskWait / idle convergence, never to the root auto-delivery queue.
             ? { parentDelegationId: scope.ownerDelegationId, suppressDelivery: true }
             : {}),
+          ...(deliveryMode === "batch" ? { deliveryMode } : {}),
           depth: scope.depth + 1,
           parentToolCallId: toolCallId,
           writable: declaredToolNames.some((name) => PATH_MUTATING_TOOLS.has(name)),
@@ -5608,6 +5619,9 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
           ...(modelChangedFrom ? { modelChangedFrom } : {}),
         };
         this.delegations.set(delegationId, record);
+        if (deliveryMode === "batch" && record.taskTurnId) {
+          this.subagentScheduler.registerBatchMember(this.sessionId, record.taskTurnId, delegationId);
+        }
         const delegateScope: DelegationScope = {
           // A resumed parent gets a new public delegation id, but its chain
           // remains the same logical direct parent for existing children.
@@ -6508,7 +6522,12 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
           delegations.length === 0
             ? "No subagents have been started in this session."
             : delegations
-                .map((record) => `- ${formatDelegationHeartbeat(record)}; delegationIds=${JSON.stringify([record.delegationId])} ${delegationInstructionNote(record)}`.trimEnd())
+                .map((record) => {
+                  const barrierNote = !scope.ownerDelegationId && record.status !== "running"
+                    ? formatBatchBarrierNote(this.subagentScheduler.batchBarrierStatus(this.sessionId, record.delegationId))
+                    : "";
+                  return `- ${formatDelegationHeartbeat(record)}; delegationIds=${JSON.stringify([record.delegationId])} ${delegationInstructionNote(record)}${barrierNote}`.trimEnd();
+                })
                 .join("\n"),
           this.delegationChains.resumableBlock({ runningDelegationIds, parentDelegationId: scope.ownerDelegationId }),
         ]
@@ -9498,6 +9517,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
       const result = await this.trackTurnOperation(turnId, async () => {
         try { return await this.promptTurn(input, userMessageId, turnId); }
         finally {
+          this.subagentScheduler.sealBatchTurn(this.sessionId, turnId);
           this.suppressExpertCheckRunEnd = false;
           this.expertGateSettledTurn = false;
           // The run claim belongs to this turn only.
@@ -9631,6 +9651,10 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
       await this.prepareInstructions(modePromptChanged);
       const completion = typeof input === "string" ? undefined : input.backgroundCompletion;
       const completionEntries = completion ? this.historyToEntries([completion]) : [];
+      const forkPrepend = !completion && typeof input !== "string" ? input.forkPrependCompletion : undefined;
+      const forkPrependAlreadyPresent = forkPrepend ? this.fullEntries.some((entry) => entry.id === forkPrepend.id) : true;
+      const forkPrependEntries = forkPrepend && !forkPrependAlreadyPresent ? this.historyToEntries([forkPrepend]) : [];
+      const forkPrependMessages = forkPrependEntries.map((entry) => entry.message);
       if (typeof modelInput !== "string" && modelInput.attachments?.some(attachment => attachment.lineRange !== undefined)) {
         modelInput = await this.resolveFileLineReferences(modelInput);
       }
@@ -9640,34 +9664,58 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
         content,
         timestamp: Date.now(),
       };
-      const incomingMessages = completion ? completionEntries.map(entry => entry.message) : [incomingUserMessage];
+      const incomingMessages = completion
+        ? completionEntries.map(entry => entry.message)
+        : [...forkPrependMessages, incomingUserMessage];
       try {
         await this.prepareUpcomingModelRequest("completed_turn", incomingMessages);
         this.checkFirstRequestBudget(incomingMessages);
       } catch (error) {
         if (classifyAgentError(error).code === "TURN_ABORTED") {
-          if (!completion) this.keepPreflightUserMessage(incomingUserMessage);
+          if (!completion) {
+            for (const entry of forkPrependEntries) this.appendLiveEntry(entry.id, entry.message);
+            this.keepPreflightUserMessage(incomingUserMessage);
+          }
           throw error;
+        }
+        if (!completion) {
+          for (const entry of forkPrependEntries) this.appendLiveEntry(entry.id, entry.message);
         }
         this.failBeforeProviderRequest(completion ? undefined : incomingUserMessage, classifyAgentError(error));
         return { turnId: this.turnId };
       }
-      await this.extensionBeforeAgentStart(modelInput);
+      try {
+        await this.extensionBeforeAgentStart(modelInput);
+      } catch (error) {
+        if (!completion) {
+          for (const entry of forkPrependEntries) this.appendLiveEntry(entry.id, entry.message);
+        }
+        throw error;
+      }
       if (this.runCancelled || this.disposed) {
-        if (!completion) this.keepPreflightUserMessage(incomingUserMessage);
+        if (!completion) {
+          for (const entry of forkPrependEntries) this.appendLiveEntry(entry.id, entry.message);
+          this.keepPreflightUserMessage(incomingUserMessage);
+        }
         throw turnAbortedError("Turn aborted during extension hooks");
       }
       if (completion) {
         for (const entry of completionEntries) this.appendLiveEntry(entry.id, entry.message);
         this.setAgentMessages([...this.agent.state.messages, ...incomingMessages]);
         await this.agent.continue();
-      } else if (typeof modelInput === "string") {
-        await this.agent.prompt(modelInput);
       } else {
-        // pi's `(text, images)` form appends every image after the text; the
-        // message form keeps an inline image block where the user placed it,
-        // which is the same content `promptContent` already built above.
-        await this.agent.prompt(incomingUserMessage);
+        if (forkPrependEntries.length > 0) {
+          for (const entry of forkPrependEntries) this.appendLiveEntry(entry.id, entry.message);
+          this.setAgentMessages([...this.agent.state.messages, ...forkPrependMessages]);
+        }
+        if (typeof modelInput === "string") {
+          await this.agent.prompt(modelInput);
+        } else {
+          // pi's `(text, images)` form appends every image after the text; the
+          // message form keeps an inline image block where the user placed it,
+          // which is the same content `promptContent` already built above.
+          await this.agent.prompt(incomingUserMessage);
+        }
       }
       await this.waitForIdleAndSteering();
       void this.extensionRunner?.emit("agent_settled", { type: "agent_settled" });

@@ -203,6 +203,8 @@ export function createBackgroundContinuationCoordinator(deps: {
   circuitBreaker?: ContinuationCircuitBreaker;
   onSettledNotify?: (sessionId: string, count: number) => void;
   onCircuitBreakerTripped?: (sessionId: string) => void;
+  isBreakerPaused?: (sessionId: string) => boolean;
+  onCircuitBreakerBlock?: (sessionId: string, pendingIds: readonly string[]) => Promise<"pause" | "suppress"> | "pause" | "suppress";
   onSessionSettledWithoutStart?: (sessionId: string) => void;
   debounceMs?: number;
 }) {
@@ -275,12 +277,17 @@ export function createBackgroundContinuationCoordinator(deps: {
       for (const [sessionId, sessionTasks] of bySession) {
         if (disposed || deps.isQuitting() || deps.getHost() !== host) break;
         const ids = sessionTasks.map((t) => t.id);
-        const freshCount = ids.filter((id) => !notifiedIds.has(id)).length;
-        if (freshCount > 0) {
-          for (const id of ids) notifiedIds.add(id);
-          deps.onSettledNotify?.(sessionId, freshCount);
-        }
         if (deps.circuitBreaker && !deps.circuitBreaker.canContinue(sessionId)) {
+          if (deps.isBreakerPaused?.(sessionId)) {
+            continue;
+          }
+          if (deps.onCircuitBreakerBlock) {
+            const action = await deps.onCircuitBreakerBlock(sessionId, ids);
+            if (action === "pause") {
+              deps.onSessionSettledWithoutStart?.(sessionId);
+              continue;
+            }
+          }
           deps.onCircuitBreakerTripped?.(sessionId);
           for (const id of ids) {
             notifiedIds.delete(id);
@@ -290,6 +297,11 @@ export function createBackgroundContinuationCoordinator(deps: {
           }
           deps.onSessionSettledWithoutStart?.(sessionId);
           continue;
+        }
+        const freshCount = ids.filter((id) => !notifiedIds.has(id)).length;
+        if (freshCount > 0) {
+          for (const id of ids) notifiedIds.add(id);
+          deps.onSettledNotify?.(sessionId, freshCount);
         }
         const allFailed =
           sessionTasks.length > 0 && sessionTasks.every((t) => t.state === "failed");

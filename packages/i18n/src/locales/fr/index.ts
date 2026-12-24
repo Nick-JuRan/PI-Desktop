@@ -28,6 +28,13 @@ const forkExtensionsSubagents = {
   mcpStatusIdle: "non testé",
 };
 
+const forkTaskDock = {
+  circuitBreakerPausedIdenticalFailures: "La reprise automatique en arrière-plan est en pause après des échecs identiques répétés ({{count}} rapport(s) en attente conservé(s)). Envoyez un message pour reprendre et les livrer.",
+  circuitBreakerPausedConsecutiveFailures: "La reprise automatique en arrière-plan est en pause après des échecs consécutifs ({{count}} rapport(s) en attente conservé(s)). Envoyez un message pour reprendre et les livrer.",
+  circuitBreakerPausedRapidLoop: "La reprise automatique en arrière-plan est en pause après des exécutions trop rapprochées ({{count}} rapport(s) en attente conservé(s)). Envoyez un message pour reprendre et les livrer.",
+  circuitBreakerPausedMaxConsecutive: "La reprise automatique en arrière-plan est en pause après avoir atteint la limite d'exécutions consécutives ({{count}} rapport(s) en attente conservé(s)). Envoyez un message pour reprendre et les livrer.",
+};
+
 
 export const fr = {
   "worktree": {
@@ -967,6 +974,7 @@ export const fr = {
     removeFailed: "Impossible de retirer cette tâche.",
   },
   taskDock: {
+    ...forkTaskDock,
     title: "À faire et tâches en arrière-plan",
     tabTodo: "À faire",
     tabTasks: "Tâches en arrière-plan",

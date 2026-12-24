@@ -1,3 +1,8 @@
+// Fork-only imports (separate statement so upstream import edits never conflict).
+import {
+  createForkContinuationCircuitBreaker,
+  createForkContinuationPauseManager,
+} from "./fork/continuation-guard";
 import { createAsyncContinuationServices } from "./runtime/subagent-continuations";
 import {
   app,
@@ -731,6 +736,18 @@ const onBackgroundWorkDrained = (sessionId: string) => {
   void planRuntime.reconcileScheduledRun(sessionId);
   void modeServices.runs.resumeIfDeferred(sessionId);
 };
+const forkContinuationBreaker = createForkContinuationCircuitBreaker();
+const forkPauseManager = createForkContinuationPauseManager({
+  getHost,
+  getSidecar,
+  sendToast: (message) => sendToRenderer(IPC.event.toast, { message }),
+  emitAgentEvent: (envelope) => emitAgentEvent(envelope),
+  getLocale: () => mainState.updaterLocale,
+  log: (message, error) => logger.app("session", "warn", message, { data: String(error) }),
+  circuitBreaker: forkContinuationBreaker,
+  onAckPending: (sessionId, ids) =>
+    continuationServices.subagentContinuations.rememberPendingAck(sessionId, ids),
+});
 const continuationServices = createAsyncContinuationServices({
   getHost,
   getSidecar,
@@ -744,6 +761,10 @@ const continuationServices = createAsyncContinuationServices({
   sendToast: (message) => sendToRenderer(IPC.event.toast, { message }),
   getLocale: () => mainState.updaterLocale,
   onSessionDrained: onBackgroundWorkDrained,
+  circuitBreaker: forkContinuationBreaker,
+  isBreakerPaused: (sessionId) => forkPauseManager.isPaused(sessionId),
+  onCircuitBreakerBlock: (sessionId, pendingIds) =>
+    forkPauseManager.pauseOnCircuitBreak(sessionId, pendingIds),
 });
 const { circuitBreaker: continuationCircuitBreaker, hasPendingBackgroundWork, backgroundContinuations, subagentContinuations } = continuationServices;
 
@@ -1106,6 +1127,7 @@ function registerIpc() {
     executeNativeMenuAction,
     scheduledRunsBySession,
     continuationCircuitBreaker,
+    forkPauseManager,
     onBackgroundWorkDrained,
     isQuitting: () => mainState.quitting,
     isDevelopmentBuild,
@@ -1270,7 +1292,7 @@ registerShutdownHandlers({
   disposePowerSaveBlockers,
   liveCallService,
   disposeSystemProxyRelay,
-  disposeContinuations: () => continuationServices.dispose(),
+  disposeContinuations: () => { forkPauseManager.dispose(); continuationServices.dispose(); },
 });
 
 registerApplicationActivation({

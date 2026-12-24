@@ -83,6 +83,8 @@ export function createSubagentContinuationCoordinator(deps: {
   circuitBreaker?: ContinuationCircuitBreaker;
   onSettledNotify?: (sessionId: string, deliveries: readonly SubagentDeliveryItem[]) => void;
   onCircuitBreakerTripped?: (sessionId: string) => void;
+  isBreakerPaused?: (sessionId: string) => boolean;
+  onCircuitBreakerBlock?: (sessionId: string, pendingIds: readonly string[]) => Promise<"pause" | "suppress"> | "pause" | "suppress";
   onSessionSettledWithoutStart?: (sessionId: string) => void;
   debounceMs?: number;
 }) {
@@ -170,6 +172,16 @@ export function createSubagentContinuationCoordinator(deps: {
         if (entry.ids.length === 0) continue;
 
         if (deps.circuitBreaker && !deps.circuitBreaker.canContinue(entry.sessionId)) {
+          if (deps.isBreakerPaused?.(entry.sessionId)) {
+            continue;
+          }
+          if (deps.onCircuitBreakerBlock) {
+            const action = await deps.onCircuitBreakerBlock(entry.sessionId, entry.ids);
+            if (action === "pause") {
+              deps.onSessionSettledWithoutStart?.(entry.sessionId);
+              continue;
+            }
+          }
           let suppressed = false;
           for (let attempt = 0; attempt < 3; attempt += 1) {
             if (disposed || deps.isQuitting() || deps.getSidecar() !== sidecar) break;
@@ -331,6 +343,11 @@ export function createSubagentContinuationCoordinator(deps: {
 
   return {
     wake,
+    rememberPendingAck(sessionId: string, ids: readonly string[]) {
+      if (ids.length === 0) return;
+      rememberPendingAck(sessionId, ids);
+      wake();
+    },
     dispose() {
       disposed = true;
       clearTimeout(timer);
@@ -346,7 +363,9 @@ export async function sessionHasPendingBackgroundWork(
   sessionId: string,
   getSidecar: () => RpcClient | null,
   getHost: () => RpcClient | null,
+  options?: { isBreakerPaused?: (sessionId: string) => boolean },
 ): Promise<boolean> {
+  const breakerPaused = options?.isBreakerPaused?.(sessionId) === true;
   let uncertain = false;
   const sidecar = getSidecar();
   if (sidecar) {
@@ -367,9 +386,9 @@ export async function sessionHasPendingBackgroundWork(
     }
     if (
       info &&
-      (info.hasActiveOrPending === true ||
-        (info.pendingDeliveryCount ?? 0) > 0 ||
-        info.subagents?.some((item) => item.status === "running"))
+      (info.subagents?.some((item) => item.status === "running") ||
+        (!breakerPaused &&
+          (info.hasActiveOrPending === true || (info.pendingDeliveryCount ?? 0) > 0)))
     ) {
       return true;
     }
@@ -397,7 +416,7 @@ export async function sessionHasPendingBackgroundWork(
     ) {
       return true;
     }
-    if (pendingContinuations?.tasks?.some((task) => task.sessionId === sessionId)) {
+    if (!breakerPaused && pendingContinuations?.tasks?.some((task) => task.sessionId === sessionId)) {
       return true;
     }
   }
@@ -419,11 +438,16 @@ export function createAsyncContinuationServices(deps: {
   sendToast: (message: string) => void;
   getLocale: () => string;
   onSessionDrained: (sessionId: string) => void;
+  circuitBreaker?: ContinuationCircuitBreaker;
+  isBreakerPaused?: (sessionId: string) => boolean;
+  onCircuitBreakerBlock?: (sessionId: string, pendingIds: readonly string[]) => Promise<"pause" | "suppress"> | "pause" | "suppress";
 }) {
-  const circuitBreaker = createContinuationCircuitBreaker();
+  const circuitBreaker = deps.circuitBreaker ?? createContinuationCircuitBreaker();
   const catalog = () => catalogs[resolveLocale(deps.getLocale())].taskDock;
   const hasPendingBackgroundWork = (sessionId: string) =>
-    sessionHasPendingBackgroundWork(sessionId, deps.getSidecar, deps.getHost);
+    sessionHasPendingBackgroundWork(sessionId, deps.getSidecar, deps.getHost, {
+      isBreakerPaused: deps.isBreakerPaused,
+    });
 
   const notifyCircuitBreaker = (sessionId: string) => {
     if (deps.shouldNotifySession(sessionId)) {
@@ -447,6 +471,8 @@ export function createAsyncContinuationServices(deps: {
       );
     },
     onCircuitBreakerTripped: notifyCircuitBreaker,
+    isBreakerPaused: deps.isBreakerPaused,
+    onCircuitBreakerBlock: deps.onCircuitBreakerBlock,
     onSessionSettledWithoutStart: deps.onSessionDrained,
   });
 
@@ -467,6 +493,8 @@ export function createAsyncContinuationServices(deps: {
       );
     },
     onCircuitBreakerTripped: notifyCircuitBreaker,
+    isBreakerPaused: deps.isBreakerPaused,
+    onCircuitBreakerBlock: deps.onCircuitBreakerBlock,
     onSessionSettledWithoutStart: deps.onSessionDrained,
   });
 
