@@ -111,7 +111,7 @@ export function createReportSeries() {
     const expected = summary(checks.map((c) => c.report));
     const messages = await until(async () => {
       if (received.length !== batches.length || !(await idle())) return false;
-      const { session } = (await invoke("sessionGet", { id: sessionId })).data;
+      const { session } = (await invoke("sessionGet", { id: sessionId, messageLimit: 1000, topLevelOnly: true })).data;
       const parent = session.messages.filter((m) => !m.parentToolCallId);
       return parent.some((m) => m.role === "assistant" && m.content === expected) && parent;
     }, "the parent summarized every finding from its actual model inputs");
