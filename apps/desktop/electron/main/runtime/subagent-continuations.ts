@@ -317,11 +317,13 @@ export async function sessionHasPendingBackgroundWork(
   sessionId: string,
   getSidecar: CoordinatorDeps["getSidecar"],
   getHost: CoordinatorDeps["getHost"],
-  acceptedDeliveryIds: string[] = [],
+  acceptedDeliveryIdsOrOptions: string[] | { isBreakerPaused?: (sessionId: string) => boolean } = [],
   sources?: Set<string>,
   options?: { isBreakerPaused?: (sessionId: string) => boolean },
 ) {
-  const breakerPaused = options?.isBreakerPaused?.(sessionId) === true;
+  const acceptedDeliveryIds = Array.isArray(acceptedDeliveryIdsOrOptions) ? acceptedDeliveryIdsOrOptions : [];
+  const resolvedOptions = Array.isArray(acceptedDeliveryIdsOrOptions) ? options : acceptedDeliveryIdsOrOptions;
+  const breakerPaused = resolvedOptions?.isBreakerPaused?.(sessionId) === true;
   const sidecar = getSidecar(), host = getHost();
   let pending = false;
   if (sidecar) {
@@ -341,9 +343,10 @@ export async function sessionHasPendingBackgroundWork(
     for (const task of intents.value?.pending ?? []) {
       if (task.sessionId === sessionId && task.sourceTurnId) sources?.add(task.sourceTurnId);
     }
-    if (intents.value?.pending?.some(task => task.sessionId === sessionId) ||
-        (!intents.value?.pending && list.value?.tasks?.some(task => task.sessionId === sessionId && task.state === "running" && task.kind === "yielded")) ||
-        (!breakerPaused && intents.value?.tasks?.some(task => task.sessionId === sessionId))) return true;
+    const runningYielded = list.value?.tasks?.some(task => task.sessionId === sessionId && task.state === "running" && task.kind === "yielded") ?? false;
+    if (runningYielded ||
+        (!breakerPaused && (intents.value?.pending?.some(task => task.sessionId === sessionId) ||
+          intents.value?.tasks?.some(task => task.sessionId === sessionId)))) return true;
   }
   return pending;
 }
