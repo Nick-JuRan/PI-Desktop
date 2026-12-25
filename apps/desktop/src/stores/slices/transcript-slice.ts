@@ -10,6 +10,7 @@ import type {
 } from "@pi-desktop/shared";
 import { isRenderableAttachment } from "@pi-desktop/shared";
 import { api } from "../../lib/api";
+import { requestPrompt } from "../../lib/continuation-source";
 import { resolveComposerSmartStop } from "../../lib/composer-smart-stop";
 import {
   clearSessionPermissions,
@@ -115,23 +116,12 @@ export function createTranscriptSlice({
       if (index < 0) return;
       const target = state.messages[index];
       if (target.role !== "assistant") return;
-      let userIndex = -1;
-      for (let i = index - 1; i >= 0; i -= 1) {
-        const candidate = state.messages[i];
-        if (
-          candidate.role === "user" &&
-          (candidate.content.trim() || candidate.attachments?.length)
-        ) {
-          userIndex = i;
-          break;
-        }
-      }
-      if (userIndex < 0) return;
-      const rootId = state.messages[userIndex].id;
+      const promptRoot = requestPrompt(state.messages, index);
+      if (!promptRoot) return;
       // The window's copy of the root may be display-capped; the retry sends
       // the prompt text, so it has to be the canonical one.
-      const rootPrepared = await prepareTranscriptAction({ get, set }, runtime, rootId);
-      const root = rootPrepared?.messages.find((message) => message.id === rootId);
+      const rootPrepared = await prepareTranscriptAction({ get, set }, runtime, promptRoot.id);
+      const root = rootPrepared?.messages.find((message) => message.id === promptRoot.id);
       if (!rootPrepared || !root || rootPrepared.activeSessionId !== state.activeSessionId) return;
       await get().editUserMessage(root.id, root.content, root.attachments);
     },
@@ -678,6 +668,12 @@ export function createTranscriptSlice({
               ),
       }));
       const state = get();
+      if (abortScope === "turn" && abortResult.value && typeof abortResult.value === "object" &&
+          "requestPending" in abortResult.value && abortResult.value.requestPending === true) {
+        submittedDraft?.resolveAbort?.(false);
+        if (runtime.submittedComposerDrafts.get(sessionId) === submittedDraft) runtime.submittedComposerDrafts.delete(sessionId);
+        return;
+      }
       if (state.activeSessionId !== sessionId) {
         submittedDraft?.resolveAbort?.(false);
         runtime.submittedComposerDrafts.delete(sessionId);

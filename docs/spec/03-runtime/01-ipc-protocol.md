@@ -134,10 +134,32 @@ returned as `legacy` single-root groups. Group memory and instructions are
 shared by all sessions whose primary path belongs to the group. The first
 selected root is primary at creation; `project-group/update` may promote any
 other selected root by naming it as `primary`, and the host then stores that
-root first. The primary path is the default builtin-tool workspace. The runtime
-advertises all registered roots; an absolute path under an additional root is
-canonicalized and executed against that root, while arbitrary external paths
-still require the ordinary permission flow.
+root first. A folder can be registered as an additional root in several
+groups, including when one group owns it as `primary`. Session group context
+prefers the primary owner and falls back to a sole exact secondary membership.
+The primary path is the default builtin-tool workspace. The runtime advertises
+all registered roots; an absolute path under an additional root of that group
+is canonicalized and executed against that root under the normal session
+permission mode, while arbitrary external paths still require the ordinary
+permission flow. Windows case-insensitive fallback for workspace roots requires
+a single primary match with no distinct registered spelling of the same folded
+path, and an exact registered spelling always resolves that registration first.
+Project deletion distinguishes primary conflicts (`details.ownerName`) and
+shared membership (`details.reason = "SHARED_ROOT"`) from busy sessions or tasks.
+Adding a folder that still owns chats, memory, or scheduled work without a stored
+owner — its own standalone project, or only another project's additional folder —
+is refused with `details.reason = "INDEPENDENT_OWNER"` or
+`"SECONDARY_WITHOUT_OWNER"` and `details.ownerName`, because that project keeps
+what it owns and the folder has to become a primary folder first. Another group
+cannot make a standalone project's folder its primary folder
+(`INDEPENDENT_OWNER`) either; creating a group or upgrading that project itself
+still merges it. A folder without a primary owner that several groups register
+accepts neither a primary claim nor another registration until one of them
+promotes it. Detaching a root another project still registers returns
+`details.reason = "SHARED_ROOT_IN_USE"` and that project's name. Group ownership,
+membership, and deletion compare one identity key: the normalized stored
+spelling, with case left to `canonicalize`, so two spellings of one folder never
+become two owners.
 
 Desktop compares registered roots after normalizing separators, trailing
 slashes and Windows extended drive and UNC prefixes. Preserve drive roots,
@@ -313,10 +335,13 @@ existing runtime. They do not run launch configuration, `runtimeFor`, or
 `session.beginTurn`. Steering cannot change the active model, permission mode,
 workspace, or approved execution. Slash text is literal input on this channel.
 
-After accepted steering, status activity may be `waiting-tool-stop` while the
-current turn waits for a tool to settle. Local foreground shell and read calls
-receive cancellation; the activity does not assert that a process has exited.
-Remote or uncertain external operations retain their settlement fence.
+After acceptance, `steering-pending` reports the oldest queued input's `since`
+and optional `toolName` until the runtime consumes it. Compaction keeps its own
+activity. This is neither a cancellation nor a provider receipt. The response
+may include `messageId` when Main had to replace the optimistic id. Retract
+only the provisional object on replacement or refusal. A matching authoritative
+turn echo takes precedence over a lost response. Retain `waiting-tool-stop`
+for legacy senders.
 
 Accepted input is echoed as ordinary user message events with the current
 `turnId`, main-prepared attachment refs, and `UiMessage.steering: true`. This
@@ -954,7 +979,8 @@ Main sends two events:
 - `pi-desktop/notification/event/changed` after `session.endTurn` returns a
   newly inserted record. Renderer merges the record into its bounded local list
   and recalculates the exact unread count. A terminal result already visible in
-  the focused current chat, repeated terminal updates, and aborted turns emit
+  the focused current chat, a `completed` turn whose session still has a running
+  background subagent, repeated terminal updates, and aborted turns emit
   nothing.
 - The durable `id` is the renderer and Electron native-delivery idempotency key.
   A repeated `notification.changed` payload for an id already present in the
@@ -1196,7 +1222,10 @@ Minimal interface:
   `WORKTREE_*` code
 - `session/open(sessionId)` — validate and select an existing durable session
   through the reviewed desktop-control path; it does not create or mutate the
-  session
+  session. When trusted plugin UI input starts an open synchronously in the
+  plugin callback and the open succeeds, the host restores, shows, and focuses
+  the main window before delivering one selection event. Deferred plugin calls,
+  MCP callers, and other non-gesture calls remain focus-neutral.
 - `session/fork({ sessionId, title?, throughMessageId? }) -> { session: SessionDetail }`
 - `session/get({ id, messageBefore?, messageAround?, messageLimit?, contentLimit? })` —
   always a bounded window for the renderer: Electron main fills in
@@ -2170,7 +2199,9 @@ Renderer IPC kept for the Plan-safe preview facade and URL fallback:
   and the match names the folder that answered. Inside one root an exact path
   beats a shorthand; a shorthand matches only when its complete supplied suffix
   identifies one safe file. It never degrades to a shorter suffix, and an
-  ambiguous match returns `match: null`. Relative and indexed candidates must
+  ambiguous match returns `match: null`. Workspace shorthand lookup uses the
+  cached listing shared with `fs/search`, beyond the 8000-entry `fs/index`
+  snapshot, with the same listing bounds and ignore rules. Relative and indexed candidates must
   resolve to regular files whose real paths remain inside their answering root; an exact path through an
   escaping or dangling link cannot fall back to a same-name indexed file. The
   files-panel ignore set applies. An absolute reference may also name a store
@@ -2839,6 +2870,16 @@ semantics are unchanged. Native terminal completion follows SDK settlement,
 not intermediate retry/compaction loop ends. Native abort never rewrites or
 deletes transcript rows and reloads a bounded page of durable detail after
 abort returns.
+
+### Model context preference
+
+`pi-desktop/providers/setModelContextPercent({ providerId, modelId, percent })`
+accepts a whole percentage from 1 through 100 and returns `{ provider }` with
+public fields only. Main validates the request and supplies trusted catalog
+or account metadata for missing bindings. Host `providers.setModelContextPercent`
+owns the write. The route is not available through MCP control. Saving does
+not start a turn; applying to a running local session uses the existing
+request-boundary model configuration flow.
 
 ### Provider ordering
 

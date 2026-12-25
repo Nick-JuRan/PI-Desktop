@@ -8,6 +8,7 @@ import { ErrorCodes } from "../../../packages/shared/src/errors.ts";
 import { IPC, IPC_WHITELIST } from "../../../packages/shared/src/protocol.ts";
 register(new URL("./helpers/ts-import-hooks.mjs", import.meta.url));
 const transcript = await import("../src/lib/session-transcript.ts");
+const continuationSource = await import("../src/lib/continuation-source.ts");
 const safety = await import("../src/lib/remote-session-safety.ts");
 const retiredSettings = await import("../src/lib/retired-settings.ts");
 const transcriptDisplayMode = await import("../src/lib/transcript-display-mode.ts");
@@ -50,6 +51,7 @@ function harness(overrides = {}) {
     "../../lib/remote-session-safety": safety, "@pi-desktop/shared": {},
     "../../lib/composer-smart-stop": smartStop, "../../lib/pending-permissions": permissions,
     "../../lib/session-transcript": transcript, "../../lib/workspace-review": {},
+    "../../lib/continuation-source": continuationSource,
     "../../lib/context-usage": { settleStoppedAssistantMetrics: (message) => message }, "../runtime/transcript-action": {},
     "../../lib/transcript-reading": transcriptReading, // fork
     "../../fork/delegate-rows/unload": delegateRowsUnload, // fork

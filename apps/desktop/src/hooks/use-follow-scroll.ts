@@ -19,6 +19,7 @@ import {
 import { readScrollInputContext, stopSmoothScroll } from "../lib/scroll-input";
 import type { DisclosureAnchorNotifier } from "../lib/disclosure-anchor-context";
 import { useDisclosureAnchor } from "./use-disclosure-anchor";
+import { useUpwardWheelIntent } from "./use-upward-wheel-intent";
 
 export type FollowScroll = {
   scrollRef: RefObject<HTMLDivElement | null>;
@@ -48,6 +49,7 @@ export function useFollowScroll(): FollowScroll {
   const pinnedRef = useRef(true);
   const lastScrollTopRef = useRef(0);
   const lastScrollGestureAtRef = useRef(-Infinity);
+  const upwardWheel = useUpwardWheelIntent();
   const followFrameRef = useRef(0);
   const [showJump, setShowJump] = useState(false);
 
@@ -96,10 +98,11 @@ export function useFollowScroll(): FollowScroll {
       );
       if (!isScrollGestureInput(event.type as ScrollInputType, input)) return;
       stopSmoothScroll(scrollRef.current);
+      upwardWheel.note(event, scrollRef.current?.scrollTop ?? 0);
       lastScrollGestureAtRef.current = performance.now();
       releaseDisclosureAnchor();
     },
-    [releaseDisclosureAnchor],
+    [releaseDisclosureAnchor, upwardWheel],
   );
 
   useEffect(() => {
@@ -162,7 +165,7 @@ export function useFollowScroll(): FollowScroll {
     const gesturing = isRecentScrollGesture(
       performance.now(),
       lastScrollGestureAtRef.current,
-    );
+    ) || upwardWheel.consume(lastScrollTopRef.current, el.scrollTop);
     const transition = reduceTranscriptScroll({
       previousScrollTop: lastScrollTopRef.current,
       scrollTop: el.scrollTop,
@@ -184,7 +187,7 @@ export function useFollowScroll(): FollowScroll {
       pinnedRef.current = transition.pinned;
       setShowJump(transition.showJump);
     }
-  }, [cancelFollowScroll, scheduleFollowScroll]);
+  }, [cancelFollowScroll, scheduleFollowScroll, upwardWheel]);
 
   useEffect(() => {
     const content = contentRef.current;
@@ -197,6 +200,7 @@ export function useFollowScroll(): FollowScroll {
   }, [followScrollNow]);
 
   const jumpToLatest = useCallback(() => {
+    upwardWheel.clear();
     releaseDisclosureAnchor();
     pinnedRef.current = true;
     setShowJump(false);
@@ -205,7 +209,7 @@ export function useFollowScroll(): FollowScroll {
         ? "auto"
         : "smooth",
     );
-  }, [releaseDisclosureAnchor, scrollToBottom]);
+  }, [releaseDisclosureAnchor, scrollToBottom, upwardWheel]);
 
   const releaseFollow = useCallback(() => {
     stopSmoothScroll(scrollRef.current);

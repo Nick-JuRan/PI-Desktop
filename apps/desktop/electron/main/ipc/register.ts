@@ -60,6 +60,7 @@ import type { createTraySessions } from "../tray-sessions";
 import { registerLanWebUiIpc } from "../lan-webui/ipc";
 
 export type RegisterIpcDependencies = {
+  subagentContinuations?: import("../runtime/subagent-handoff").DeliveryView;
   isQuitting: () => boolean;
   ipcMain: IpcMain;
   getMainWindow: () => BrowserWindow | null;
@@ -315,6 +316,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     enrichSession, plugins, isTurnDispatchable, approvedExecutionIdsBySession,
     getTurnFinalization: dependencies.getTurnFinalization, resolveSessionModel: dependencies.resolveSessionModel });
   registerSessionIpc({
+    requestActivity: () => getAgentHostBridge()?.requests?.activity() ?? {},
     registrar,
     getHost,
     getSidecar,
@@ -333,6 +335,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     modeCatalog: dependencies.modeServices.catalog,
     getExpertServices: () => dependencies.expertServices ?? null,
     onSessionMoved: (id) => skillScopes.revoke(id),
+    cancelSubagentDeliveries: dependencies.subagentContinuations?.cancel,
     onSessionDeleted: (sessionId) => {
       pluginViews.closeContext({ sessionId });
       getAgentHostBridge()?.agentHost.forgetSession(sessionId);
@@ -340,6 +343,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
       // catalog probe or serve stale tool names, and the map must not grow for
       // the app's lifetime (90-fork/02-subagent-tool-selection.md).
       agentExtensions.clearSession(sessionId);
+      getAgentHostBridge()?.requests?.forget(sessionId);
       void dependencies.expertServices?.instances.deactivateSession(sessionId).catch(() => undefined);
       void dependencies.expertServices?.confirmations.cancelForSession(sessionId).catch(() => undefined);
       dependencies.continuationCircuitBreaker?.reset(sessionId);
@@ -381,7 +385,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
   registerGoalsIpc({
     registrar,
     getHost,
-    continueRun: (sessionId) => dependencies.modeServices.runs.continueResumedGoal(sessionId),
+    continueRun: (sessionId, result) => dependencies.modeServices.runs.continueResumedGoal(sessionId, result),
   });
   const invalidateCacheWarming = async () => {
     await getSidecar()?.call("agent.invalidateCacheWarming", { all: true }).catch(() => undefined);
@@ -554,6 +558,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     modeRuns: dependencies.modeServices.runs,
     expertServices: dependencies.expertServices,
     continuationCircuitBreaker: dependencies.continuationCircuitBreaker,
+    subagentContinuations: dependencies.subagentContinuations,
     forkPauseManager: dependencies.forkPauseManager,
     onBackgroundWorkDrained: dependencies.onBackgroundWorkDrained,
   });
