@@ -368,7 +368,6 @@ export function createAsyncContinuationServices(deps: CoordinatorDeps & {
     ...deps, circuitBreaker,
     onCircuitBreakerTripped: notifyCircuitBreaker,
     isBreakerPaused: deps.isBreakerPaused,
-    onCircuitBreakerBlock: deps.onCircuitBreakerBlock,
     onSessionSettledWithoutStart: deps.onSessionDrained,
   });
   const subagentContinuations = createSubagentContinuationCoordinator({

@@ -73,14 +73,11 @@ export function shellScenario(daemon) {
       await until(async () => (await jobs())[0].continuation === "cancelled", "normal daemon shutdown revokes delivery");
       assert.equal((await jobs())[0].exitCode, 0);
     } else {
-      const warnings = Object.values(catalogs).flatMap(catalog => [
-        catalog.taskDock.toastCircuitBreakerTripped,
-        catalog.taskDock.circuitBreakerPausedIdenticalFailures?.replace(/\{\{count\}\}/g, "1"),
-      ].filter(Boolean));
+      const warnings = Object.values(catalogs).map(catalog => catalog.taskDock.toastCircuitBreakerTripped);
       await until(() => page.evaluate(`Array.from(document.querySelectorAll('.toast-message'))
         .filter(node => node.getClientRects().length && ${JSON.stringify(warnings)}.includes(node.textContent)).length === 1`), "one visible breaker warning");
       assert.equal((await jobs()).filter(task => task.state === "failed" && task.exitCode === 17).length, 4);
-      assert.equal((await jobs()).filter(task => task.continuation === "failed" || task.continuation === "pending").length, 1);
+      assert.equal((await jobs()).filter(task => task.continuation === "failed").length, 1);
     }
     const history = await rows();
     const reports = history.filter(row => row.toolResult?.details?.automaticBackgroundCompletion);
