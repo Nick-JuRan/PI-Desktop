@@ -696,7 +696,7 @@ async function runDesktop() {
   await series.run({ invoke, sessionId: seriesId, until });
   await until(async () => !(await invoke("sessionList", {})).data.runningSessionIds.includes(seriesId), "request drained");
   assert.equal((await completions(seriesId)).length, 1, "forty batches produce one success");
-  const seriesRows = (await invoke("sessionGet", { id: seriesId })).data.session.messages;
+  const seriesRows = (await invoke("sessionGet", { id: seriesId, messageLimit: 1000, topLevelOnly: true })).data.session.messages;
   const seriesReports = seriesRows.filter(message => message.toolName === "TaskReport");
   assert.equal(seriesReports.length, 40);
   assert.equal(new Set(seriesReports.map(message => message.toolResult.details.requestId)).size, 1);
@@ -736,10 +736,10 @@ async function runDesktop() {
   await until(() => page.evaluate(`${pane}?.querySelectorAll('.assistant-turn').length === 1 &&
     ${pane}.querySelectorAll('.turn-process').length === 1 && ${pane}.innerText.includes('40 batches, 41 findings')`), "restore one request after reload");
   assert.equal((await completions(seriesId)).length, 1);
-  assert.equal(await verifyUsage((await invoke("sessionGet", { id: seriesId })).data.session.messages), tokens);
+  assert.equal(await verifyUsage((await invoke("sessionGet", { id: seriesId, messageLimit: 1000, topLevelOnly: true })).data.session.messages), tokens);
   await interruption.prepareRestart({ invoke, until, workspace, setup });
   await restart();
-  const restored = (await invoke("sessionGet", { id: seriesId })).data.session.messages;
+  const restored = (await invoke("sessionGet", { id: seriesId, messageLimit: 1000, topLevelOnly: true })).data.session.messages;
   assert.deepEqual(restored.map(row => [row.id, row.turnId]), seriesRows.map(row => [row.id, row.turnId]));
   await page.evaluate("window.__PI_DESKTOP__.skipStartupOverlays()");
   await page.evaluate(`window.__PI_DESKTOP__.selectSession(${JSON.stringify(seriesId)})`);
@@ -751,7 +751,7 @@ async function runDesktop() {
     assert.equal(state.answered, true);
     return true;
   }, "restore the grouped answer after restarting all processes");
-  assert.equal(await verifyUsage((await invoke("sessionGet", { id: seriesId })).data.session.messages), tokens);
+  assert.equal(await verifyUsage((await invoke("sessionGet", { id: seriesId, messageLimit: 1000, topLevelOnly: true })).data.session.messages), tokens);
   assert.equal((await completions(seriesId)).length, 1);
   assert.ok(!(await invoke("sessionList", {})).data.runningSessionIds.includes(seriesId));
   console.log(`PASS reload and full restart preserve one notification and ${tokens} request tokens`);
