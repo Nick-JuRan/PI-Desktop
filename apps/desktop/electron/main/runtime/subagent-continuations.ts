@@ -360,10 +360,8 @@ export function createAsyncContinuationServices(deps: CoordinatorDeps & {
 }) {
   const circuitBreaker = deps.circuitBreaker ?? createContinuationCircuitBreaker();
   const catalog = () => catalogs[resolveLocale(deps.getLocale())].taskDock;
-  const notifyCircuitBreaker = (sessionId: string) => {
-    if (deps.shouldNotifySession(sessionId)) {
-      deps.sendToast(catalog().toastCircuitBreakerTripped);
-    }
+  const notifyCircuitBreaker = () => {
+    deps.sendToast(catalog().toastCircuitBreakerTripped);
   };
   const backgroundContinuations = createBackgroundContinuationCoordinator({
     ...deps, circuitBreaker,
