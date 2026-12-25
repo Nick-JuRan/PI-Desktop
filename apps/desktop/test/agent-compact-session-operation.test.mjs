@@ -81,6 +81,9 @@ function buildHarness({ hostCall, sidecarCall, subagentContinuations }) {
     },
     "../runtime/subagent-handoff": load("../electron/main/runtime/subagent-handoff.ts", {
       "./background-continuations": {},
+      "../fork/continuation-guard": {
+        withForkSubagentDeliveryNote: (message) => message,
+      },
     }),
     "../runtime/background-continuations": {
       backgroundContinuationOrigin: () => undefined,

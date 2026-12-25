@@ -180,7 +180,13 @@ export function withForkSubagentDeliveryNote(
   const block = resultRecord.content[textIndex] as { type: "text"; text: string };
   if (block.text.includes(FORK_TASK_REPORT_NOTE)) return next;
   const nextContent = resultRecord.content.slice();
-  nextContent[textIndex] = { ...block, text: `${block.text}\n\n${FORK_TASK_REPORT_NOTE}` };
+  const lines = block.text.split("\n");
+  const lastLine = lines.at(-1)?.trim() ?? "";
+  const updatedText =
+    lines.length > 1 && lastLine.startsWith("{") && lastLine.endsWith("}")
+      ? `${lines.slice(0, -1).join("\n")}\n\n${FORK_TASK_REPORT_NOTE}\n${lines.at(-1)}`
+      : `${block.text}\n\n${FORK_TASK_REPORT_NOTE}`;
+  nextContent[textIndex] = { ...block, text: updatedText };
   return {
     ...next,
     toolResult: {

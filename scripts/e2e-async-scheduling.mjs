@@ -428,6 +428,19 @@ async function runDesktop() {
   assert.ok((await invoke("mcpList", { projectPath: workspace })).ok);
   assert.equal((await invoke("mcpList", { projectPath: workspace })).data.servers.length, 0);
   assert.equal((await invoke("subagentList")).data.subagents.length, 0);
+  // Fork ships no builtin subagents (90-fork/09-no-builtin-subagents.md);
+  // register a user-owned explorer fixture so delegation tests can launch it.
+  assert.equal(
+    (
+      await invoke("subagentCreate", {
+        name: "explorer",
+        description: "Fixture explorer subagent",
+        body: "You are a fixture explorer.",
+        tools: ["Read"],
+      })
+    ).ok,
+    true,
+  );
   await page.evaluate("window.__PI_DESKTOP__.skipStartupOverlays()");
   assert.equal(
     (

@@ -107,7 +107,6 @@ export function createSubagentContinuationCoordinator(deps: CoordinatorDeps & {
     const { sessionId, deliveries } = batch;
     try {
       await deps.start(sessionId, bindReportBatch(batch, host, sidecar));
-      deps.circuitBreaker?.recordContinuation(sessionId);
     } catch (error) {
       if (!current(batch)) return;
       if (batch.acceptedTurnId) return finish(batch);
@@ -198,15 +197,14 @@ export function createSubagentContinuationCoordinator(deps: CoordinatorDeps & {
         if (!valid(sessionId)) continue;
         const fresh = ids.filter(id => !reserved.has(recovery.key(sessionId, id)));
         if (!fresh.length) continue;
-        if (deps.circuitBreaker && !deps.circuitBreaker.canContinue(sessionId)) {
+        if (deps.onCircuitBreakerBlock && deps.circuitBreaker && !deps.circuitBreaker.canContinue(sessionId)) {
           if (deps.isBreakerPaused?.(sessionId)) continue;
-          if (deps.onCircuitBreakerBlock) {
-            const action = await deps.onCircuitBreakerBlock(sessionId, fresh);
-            if (action === "pause") {
-              deps.onSessionSettledWithoutStart?.(sessionId);
-              continue;
-            }
+          const action = await deps.onCircuitBreakerBlock(sessionId, fresh);
+          if (action === "pause") {
+            deps.onSessionSettledWithoutStart?.(sessionId);
+            continue;
           }
+          await sidecar.call("agent.suppressSubagentDeliveries", { sessionId, ids: fresh }).catch(() => undefined);
           deps.onCircuitBreakerTripped?.(sessionId);
           continue;
         }

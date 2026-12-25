@@ -26,10 +26,7 @@ import {
   type RuntimeProviderConfig,
 } from "./runtime.js";
 import { catalogProbeUiResponse } from "./extensions/catalog-probe-ui.js";
-import {
-  TrustedExtensionRunner,
-  type TrustedExtensionBridge,
-} from "./extensions/runner.js";
+import type { TrustedExtensionBridge } from "./extensions/runner.js";
 import { getSidecarHealth } from "./sidecar-health.js";
 import { SubagentScheduler } from "./subagent-scheduler.js";
 import { dispatchSubagentSchedulerRpc } from "./sidecar-subagent-rpc.js";
@@ -509,6 +506,7 @@ async function handle(method: string, params: any, admission?: ReportAdmission):
           ? params.reservedToolNames.filter((name: unknown): name is string => typeof name === "string")
           : [],
       );
+      const { TrustedExtensionRunner } = await import("./extensions/runner.js");
       const runner = new TrustedExtensionRunner({
         specs,
         bridge: catalogProbeBridge(cwd),
