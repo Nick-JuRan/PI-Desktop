@@ -295,7 +295,11 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
       return;
     }
     const entry = this.sessions.get(sessionId);
-    if (entry?.delegations.get(record.delegationId) !== record) return;
+    if (!entry) {
+      this.batchBarrier.completeWithoutDelivery(sessionId, record.delegationId);
+      return;
+    }
+    if (entry.delegations.get(record.delegationId) !== record) return;
     this.settled.add(record);
     if (entry.disposing) {
       this.batchBarrier.completeWithoutDelivery(sessionId, record.delegationId);

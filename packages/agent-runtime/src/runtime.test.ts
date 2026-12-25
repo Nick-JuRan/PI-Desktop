@@ -11558,25 +11558,8 @@ describe("DesktopAgentRuntime subagents", () => {
       instance.settled = true;
       instance.resolve(result);
     };
-    const completedChild = {
-      agentName: "explorer",
-      status: "completed",
-      report: "First child report.",
-      turns: 1,
-      toolCalls: 0,
-    };
-    settleInstance(1, completedChild);
-    await vi.waitFor(() =>
-      expect((runtime as any).delegations.get(childId).status).toBe("completed"),
-    );
-
-    const childWait = await firstWait.execute("first-wait", {
-      delegationIds: [childId],
-    });
-    expect(childWait.content[0].text).toContain("First child report.");
-
-    // Give the resumed child one transcript row so the real chain replay path
-    // is exercised instead of only starting a fresh child.
+    // Give the child one transcript row while running so the real chain replay
+    // path is exercised on resume (post-settlement events are ignored).
     childOptions.onEvent({
       sessionId: "session-1",
       turnId: "turn-1",
@@ -11594,6 +11577,22 @@ describe("DesktopAgentRuntime subagents", () => {
         },
       },
     });
+    const completedChild = {
+      agentName: "explorer",
+      status: "completed",
+      report: "First child report.",
+      turns: 1,
+      toolCalls: 0,
+    };
+    settleInstance(1, completedChild);
+    await vi.waitFor(() =>
+      expect((runtime as any).delegations.get(childId).status).toBe("completed"),
+    );
+
+    const childWait = await firstWait.execute("first-wait", {
+      delegationIds: [childId],
+    });
+    expect(childWait.content[0].text).toContain("First child report.");
     const resumed = await firstTask.execute("child-resume", {
       agent: "explorer",
       task: "Re-check the changed line and report the delta.",

@@ -31,6 +31,7 @@ const reasons: Record<string, string> = {
   SUBAGENT_IDLE_TIMEOUT: "The subagent reported an idle timeout.",
   SUBAGENT_DURATION_TIMEOUT: "The subagent reported a duration timeout.",
   SUBAGENT_TIMEOUT: "The subagent timed out.",
+  SUBAGENT_UNFINISHED_CHILDREN: "The subagent exited before its direct child delegations converged.",
 };
 
 export function safeDelegationFailure(cause?: Partial<Failure>): Failure {
