@@ -110,9 +110,9 @@ and transient 5xx envelopes retain their existing classifications.
 | `TURN_ABORTED` | no | turn aborted by user/system |
 | `BACKGROUND_STOP_FAILED` | yes | transcript rewrite could not confirm that running subagents and pending background continuations stopped; the rewrite was aborted and may be retried after background work settles |
 | `AGENT_SIDECAR_CRASHED` | no | the Node agent sidecar process died mid-turn; the owning turn settles as aborted with this code instead of an unrelated plan-approval code (issue #1077) |
-| `AGENT_SIDECAR_OOM` | no | the sidecar died after its JavaScript heap hit the configured cap, diagnosed from the V8 fatal-error banner in its stderr tail; the same turn fails the same way until the input shrinks (issue #1077) |
+| `AGENT_SIDECAR_OOM` | no | the shared sidecar died after its JavaScript heap hit the configured cap, diagnosed from the V8 fatal-error banner in its stderr tail; every active turn on the process settles as aborted with this code, and the user-facing copy describes shared-runtime exhaustion and an interrupted turn instead of blaming one conversation (issues #1077, #3131) |
 | `MODEL_NOT_CONFIGURED` | no | no usable model selected, or provider rejects the selected model as unknown |
-| `PROVIDER_ERROR` | yes | upstream provider failure; retryable 5xx gateway errors get up to ten same-turn retries, while malformed 400/422 requests, adapter-refused options, HTTP 402, and explicit billing, credit, spend, usage, or disk exhaustion (including `insufficient_quota` and insufficient-credits wording) are terminal |
+| `PROVIDER_ERROR` | yes | upstream provider failure; retryable 5xx gateway errors get up to ten same-turn retries, while malformed 400/422 requests, adapter-refused options or invalid adapter/model configuration, non-network JavaScript runtime errors (`TypeError`, `RangeError`, `ReferenceError`, `URIError`, `EvalError`), HTTP 402, and explicit billing, credit, spend, usage, or disk exhaustion (including `insufficient_quota` and insufficient-credits wording) are terminal |
 | `PROVIDER_UNAUTHORIZED` | no | bad/missing provider credentials |
 | `PROVIDER_RATE_LIMITED` | yes | temporary provider throughput limit; runtime retries up to ten times across setup/stream. Explicit billing/account exhaustion remains terminal `PROVIDER_ERROR`, including when returned with HTTP 429 |
 | `CONTEXT_TOO_LARGE` | no | prompt/context still exceeds the safe model budget after recovery, the second provider overflow occurred, or automatic recovery is disabled |
@@ -127,6 +127,7 @@ and transient 5xx envelopes retain their existing classifications.
 | `SUBAGENT_IDLE_TIMEOUT` | no | withdrawn (D328): idle watchdogs are not armed; the code remains for stored results |
 | `SUBAGENT_DURATION_TIMEOUT` | no | withdrawn (D328): duration watchdogs are not armed; the code remains for stored results |
 | `SUBAGENT_CONTEXT_OVERFLOW` | no | a delegate's own model context exceeded its safe budget and neither automatic turn-boundary compaction nor the degraded retry that keeps only the task brief and the most recent messages brought it back below the limit; the failure names the actionable recovery instead of the provider's overflow text |
+| `SUBAGENT_RETRY_NOT_APPROVED` | no | the next attempt on a repeatedly failing delegation chain was not approved; no work started, summarize existing results instead of automatically retrying |
 | `SUBAGENT_OUTPUT_TRUNCATED` | no | a delegate's report ended at the model output-token limit; the partial report is preserved for diagnosis, but the run is failed rather than presented as a completed delegation |
 | `SUBAGENT_PARENT_FAILED` | no | parent failure interrupted a running delegate; its chain remains manually resumable with Task, subject to the existing history and read-budget gates |
 ### 3.3 Workspace / tools / permissions
@@ -495,8 +496,25 @@ HTTP-date headers before client backoff and caps a wait at 30 seconds; the
 non-429 path applies the same precedence with an 8-second cap and otherwise
 waits 1, 2, 4, then remains at 8 seconds for later retries. Only the failed
 request is replayed; the session and its tool state are untouched. A
-non-retryable `PROVIDER_ERROR` from a
-malformed 400/422 request never enters either budget. The persisted
+non-retryable `PROVIDER_ERROR` from a malformed 400/422 request, a deterministic
+adapter option/mapping validation error, or a non-network JavaScript runtime
+error (`TypeError`, `RangeError`, `ReferenceError`, `URIError`, `EvalError`)
+never enters either budget. Deterministic JavaScript runtime messages
+(including SDK `"Connection error.: <msg>"` wrappers) and non-`TypeError`
+runtime instances classify as non-retryable `PROVIDER_ERROR` before transport,
+timeout, rate-limit, and stream checks when no HTTP status is present, and skip
+loose mid-string status probes (`(NNN)` / `status code NNN`). When an assistant
+error envelope has an empty, whitespace-only, or absent `errorMessage` and an
+`Error` `cause` with non-empty text, classification reads `cause.message`.
+Remaining `TypeError` instances keep recognized transport classifications
+(`fetch failed`, `Failed to fetch`, `Load failed`, `NetworkError`,
+`Network request failed`, `error sending request for url`, socket
+connection/close failures), timeout wording, and explicit stream-termination
+wording (`STREAM_TERMINATION_PATTERN`, including `TypeError: terminated` and
+`Premature close`), then fall back to terminal `PROVIDER_ERROR` before generic
+`/stream/i`. `SyntaxError` JSON parse failures keep their existing retryable
+classification, and missing local provider credentials map to terminal
+`PROVIDER_UNAUTHORIZED`. The persisted
 `infiniteProviderRetry` setting is false by default; when true it removes only
 the retry-count ceiling for the admitted transient/network classes (including
 429). Backoff, `Retry-After`, cancellation, and terminal classification remain

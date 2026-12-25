@@ -228,7 +228,8 @@ Status: Automated (unit / component / Electron E2E):
   inactive tab and choose Close Other Tabs; verify the pointed-to tab remains
   and becomes active, and that the action is disabled with one tab. Reopen
   multiple artifacts, then right-click and choose Close All Tabs; confirm the
-  panel remains open on the New launcher. Reopen resources before checking
+  panel collapses and reopening it shows the New launcher. Reopen resources
+  before checking
   hover/focus `×`, middle-click, drag reorder, insertion indicators, and edge
   auto-scroll. Open a tab menu with Shift+F10, navigate its items with arrows,
   and press Escape to leave the tabs unchanged. With only one or two tabs, drag
@@ -243,7 +244,8 @@ Status: Automated (unit / component / Electron E2E):
   gutter prevents label shifts, and there is no horizontal overflow or scroll
   chaining into the shell. Repeat with no explicit tab, a `+`-created New tab,
   few/no plugins, and light/dark themes in English and Chinese. Activate the
-  last tool, close its view, and confirm the complete launcher returns.
+  last tool, close its view, confirm the panel collapses, reopen it, and
+  confirm the complete launcher returns.
   Open Browser and confirm its native surface opens at unchanged
   bounds. Open its context menu and verify the native popup appears above Browser
   chrome while the page remains visible. With Browser active, right-click another
@@ -251,7 +253,8 @@ Status: Automated (unit / component / Electron E2E):
   the menu must remain anchored to the pointer. Escape closes it without hiding
   the page or changing bounds. Close the window while a native menu is open and
   confirm the pending request settles. 5) Close active middle/edge tabs, verify neighbor selection,
-  then close the final tab and confirm New remains. 6) Collapse/reopen the panel
+  then close the final tab and confirm the panel collapses; reopen it and
+  confirm New remains. 6) Collapse/reopen the panel
   and trigger an artifact. In session A, leave Browser open; switch to B and
   create another tab set, then switch repeatedly between sessions and select a
   project without an active conversation. Generate a background artifact. 7)
@@ -296,7 +299,7 @@ Status: Automated (unit / component / Electron E2E):
   right neighbor then left. A localized, keyboard-navigable tab context menu
   offers Close Tab, Close Other Tabs, and Close All Tabs. Close Other Tabs
   retains and activates its target and is disabled for one tab; Close All Tabs
-  closes Browser resources and leaves the panel open on New. For an active
+  closes Browser resources and collapses the panel, and reopening it shows New. For an active
   Browser/plugin view, the tab context menu is a Main-owned native popup above
   Browser chrome; the page stays visible and its bounds do not change. When
   Browser is active, right-clicking another tab also selects this native path.
@@ -1071,6 +1074,10 @@ Status: Automated (unit / component / Electron E2E):
     existing shadows/focus rings. Prose ink mixes follow `--ds-text-primary`,
     and the `one-dark-pro` / `one-light` Shiki plate and its ink stay with the
     Shiki theme by design. This batch does not change plugin APIs.
+  - On built-in themes (no `data-plugin-theme`), `.thread-scroll` has no
+    full-viewport `mask-image` and `.composer-dock-docked::before` paints the
+    bottom fade scrim; when `data-plugin-theme` is active, the scrim hides and
+    `.thread-scroll` restores its two-stop `--composer-dock-height` mask.
 - **Specs linked**: `04-ux/07-ui-design-system.md`, `04-ux/08-component-spec.md`
 - **Acceptance**: D148
 - **Milestone**: M5
@@ -1544,6 +1551,19 @@ Status: Automated (unit / component / Electron E2E):
 - The chat home shows no first-run checklist.
 
 ## US-UI-24b Release update cards and modal cooperation
+
+On 0.25.2 beta, open Settings → About and check that 0.25.2 is upcoming.
+Open its single 11-card stack, step back and forward, close at 11/11 and
+reopen at 1/11. Verify no stable seen id was saved. Repeat in English and
+Simplified Chinese with reduced motion. On stable, expect no upcoming badge
+and one automatic display even if the beta preview was opened.
+- In normal motion, verify Plan selection, expert submenu avatars and versions,
+  the selected draft chip and its hover card, the PTC explanation, queued model,
+  open compression choices, picked HTML attachment and scheduled chat. Check
+  that each holds the result, with no menu outside the stage or focus change.
+  Usage shows speed, cache rate and estimated cost together; changes, artifacts
+  and mobile comparisons are also static. Revisit a card to restart it. In
+  reduced motion, expect only the final states. No draft or settings change.
 - With 0.25.0-beta.3 already seen, walk the five 0.25.0-beta.5 cards in
   English and Simplified Chinese. Check the usage total (6,420), 14 days,
   Codex style, joined status and example Chrome profile. Examples are inert:
@@ -2076,6 +2096,12 @@ Status: Automated (unit / component / Electron E2E):
   idle native macOS window must show no continuous frames from these markers.
   Start a new turn and reopen the hover card: the bounded animation can play again.
   GPU measurements must distinguish app frame submissions from whole-system load.
+- Repeat that scenario with a background subagent: end the main turn while the
+  delegate keeps running and expect the same orange dot, title, and accessible
+  name on the parent row only. A pending permission still outranks it, running
+  background Bash alone paints no dot, and host running state stays unchanged.
+  When the sidecar restarts, the stale dot clears and its late replies cannot
+  restore it while running Bash counts stay.
 - Repeat with the three idle-reachable indicators, one per idle window: leave a
   session parked on a tool approval request, turn plan mode on, and raise a
   backend warning banner. After 3.2 seconds none of the permission dot, the
@@ -2466,8 +2492,8 @@ independent
   4) Click `+` to create a New launcher tab, activate the same view from its
      body, and confirm it selects the existing tab rather than creating a
      second one.
-  5) Close the view tab and confirm the panel remains open on the New launcher
-     when it was the last tab; press `Cmd/Ctrl + J` again and confirm it hides.
+  5) Close the view tab and confirm the panel collapses when it was the last
+     tab; press `Cmd/Ctrl + J` and confirm it reveals the New launcher.
   6) Repeat step 1 in Chinese and in both light and dark themes. Resize from
      244px to 360px and wider: the cards stay 224px wide with an 8px gap.
      Below the regular minimum, check that cards retain 10px side insets and
@@ -2475,7 +2501,8 @@ independent
 - **Expected**: `Cmd/Ctrl + J` reveals the panel without creating a tab, and the
   New launcher lists the same Review/plugin-view entries as its `+`-created
   page; a row creates or selects that singleton view. Each `+` click creates a
-  separate closable New tab. Closing the final tab leaves the panel open on New.
+  separate closable New tab. Closing the final tab collapses the panel; an
+  explicit reopen shows the New launcher.
   The no-tab empty body is not exposed as a `tabpanel`; explicit New tabs are
   labelled tabpanels. Their rows are buttons in a `role="group"` labelled
   Tools & panels. Individual tool empty states share the app's empty-state
