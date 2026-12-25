@@ -364,18 +364,19 @@ export function createAsyncContinuationServices(deps: CoordinatorDeps & {
   const notifyCircuitBreaker = () => {
     deps.sendToast(catalog().toastCircuitBreakerTripped);
   };
+  const { onCircuitBreakerBlock, ...sharedDeps } = deps;
   const backgroundContinuations = createBackgroundContinuationCoordinator({
-    ...deps, circuitBreaker,
+    ...sharedDeps, circuitBreaker,
     onCircuitBreakerTripped: notifyCircuitBreaker,
     isBreakerPaused: deps.isBreakerPaused,
     onSessionSettledWithoutStart: deps.onSessionDrained,
   });
   const subagentContinuations = createSubagentContinuationCoordinator({
-    ...deps,
+    ...sharedDeps,
     circuitBreaker,
     onCircuitBreakerTripped: notifyCircuitBreaker,
     isBreakerPaused: deps.isBreakerPaused,
-    onCircuitBreakerBlock: deps.onCircuitBreakerBlock,
+    onCircuitBreakerBlock,
     onSessionSettledWithoutStart: deps.onSessionDrained,
     onAcknowledged: deps.onSessionDrained,
   });
