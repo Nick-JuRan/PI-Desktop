@@ -86,6 +86,7 @@ import { mkdirSync } from "node:fs";
 import {
   delegationInstructionNote,
   delegationSummary,
+  delegationInstructionDetails,
   settledDelegationMessage,
   taskMessageSnapshot,
 } from "./delegation-message.js";

@@ -1,7 +1,7 @@
 import type { ToolTokenUsage, UiMessage } from "@pi-desktop/shared";
 import type { DelegationRecord } from "./runtime.js";
 
-function delegationInstructionDetails(record: DelegationRecord) {
+export function delegationInstructionDetails(record: DelegationRecord) {
   const instructions = record.instructions?.snapshot();
   return instructions && Object.values(instructions).some(ids => ids.length) ? { instructions } : {};
 }

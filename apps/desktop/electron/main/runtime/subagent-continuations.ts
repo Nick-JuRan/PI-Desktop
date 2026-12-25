@@ -1,7 +1,7 @@
 import type { AgentEventEnvelope, SubagentDeliveryItem, SubagentLiveSummary } from "@pi-desktop/shared";
 import type { TrustedBackgroundContinuation } from "@pi-desktop/agent-host";
 import { catalogs, resolveLocale } from "@pi-desktop/i18n";
-import { createBackgroundContinuationCoordinator, createContinuationCircuitBreaker } from "./background-continuations";
+import { createBackgroundContinuationCoordinator, createContinuationCircuitBreaker, type ContinuationCircuitBreaker } from "./background-continuations";
 import { bindReportBatch, newBatch, observePromptReceipt, type DeliveryClient, type ReportBatch } from "./subagent-handoff";
 import { createSubagentRecovery } from "./subagent-recovery";
 
