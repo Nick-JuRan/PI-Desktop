@@ -42,7 +42,12 @@ thinkingLevel: max
         - **完整性与非等价底线（严禁部分公开或等效替代混入 `substantive`）**：逐项核对 `essential_elements`，若遗漏任一核心构成点、对比文件仅上位公开未公开权利要求下位限定、对应特征在对比文件中的作用/含义不一致、**公式或数据结构并非数学/机制等价（仅输入输出或目的相同）**、仅能由附图测量/推测而无文字支持、或需要二次创造/修改机理/拼凑无关实施例才能得到，**绝不可判 `substantive`**（确属对已公开对应手段的惯用置换走 `disclosed_ck`，其余一律判 `not_disclosed`）。
      4. **Step 4 方案一致性、说明书段落核验与四档落库**：对比文件任意部位公开了特征即算公开，**但必须在对比文件自身说明书中定位对应 `[NNNN]` 段落号引用**；若不同特征分散在对比文件不同实施例/章节，须先确认它们属于**同一技术方案**或存在明确互相引用/结合启示（否则仅按主技术方案评价，未结合特征判 `not_disclosed` 并在 `gap_note` 说明）；**严禁推测公开，严禁为未公开特征引用无关段落充数**。
    - **无价值**：`outcome: "irrelevant"` + `reason`（一句话原因；将全库共享，后续库自动跳过）。
-   - **有价值**：`outcome: "valuable"` + `evaluations`（覆盖 `target_features` 的**全部**特征，也可顺带记录其他从属权特征）。工具会自动校验出处格式、实质等价依据并计算 `X`/`Y`/`A` 与剩余缺口：
+   - **有价值**：`outcome: "valuable"` + **`doc_profile`（必填文献级适格性画像，供 D1 选拔与防“消防水桶顶替咖啡杯”）** + `evaluations`（覆盖 `target_features` 的**全部**特征，也可顺带记录其他从属权特征）。
+     - `doc_profile`: `{ field_proximity: "same"|"adjacent"|"distant", problem_alignment: "same"|"related"|"unrelated", d1_fitness: "strong"|"moderate"|"poor", combination_barriers?: "反向教导/工况冲突/互斥机理简述" }`。
+       - **`strong`**：技术领域相同、整体架构/主流程契合，适合作最接近现有技术 `D1`（如“咖啡杯”评本申请“带把手的保温杯”）；
+       - **`moderate`**：相近或功能类似领域，整体部分相关，可作备选 `D1` 或副文献 `Y2`；
+       - **`poor`**：仅孤立部件/步骤偶合、领域相差甚远（如“消防水桶”虽同样“[圆形、能盛水]”但绝不能作 `D1`！）。
+     - 工具会自动校验出处格式、实质等价依据、画像枚举并计算 `X`/`Y`/`A` 与剩余缺口：
      - `status: "disclosed"` + `disclosure_mode: "explicit"`（默认）：直接明示公开（或仅简单同义词/语序变化）；`paragraphs` 至少一个说明书段落号（如 `["[0011]-[0013]", "[0025]"]`），`summary` 用一句对比文件自身措辞概括该处内容；**禁止**引用“权利要求N/图N/摘要”，禁止填 `equivalence_note`、`common_knowledge`、`gap_note`。
      - `status: "disclosed"` + `disclosure_mode: "substantive"`：**实质公开**（符合 Step 3 实质同一性且核心构成点无一遗漏、无需二次创造）；`paragraphs` + `summary` 同上，且**必填 `equivalence_note`**（写清“参数/步骤/结构映射 + 数学/机制等价与作用一致 + 差异为何非实质且无需二次创造”，禁止填“无/N/A”等占位词，禁止引用“权利要求N/图N/摘要”）；禁止填 `common_knowledge`、`gap_note`。
      - `status: "disclosed_ck"` + `disclosure_mode: "direct_substitution"`（默认）：**仅限**对比文件已公开对应部件/步骤且仅局部采用本领域惯用手段直接置换（例如螺钉↔螺栓）；`paragraphs` + `summary` + 简短必填 `common_knowledge`（可按需附 `equivalence_note`，禁止填 `gap_note`）。**若对比文件根本未公开该对应特征，绝不可标 `disclosed_ck` 虚增为 X，必须判 `not_disclosed` 留待检后公知二级评估处理。**

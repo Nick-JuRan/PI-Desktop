@@ -49,7 +49,15 @@ per hashed auth token and cleared on token refresh. Overview and result-page
 rows with missing or wrapped `ti` fall back to `"(untitled)"` instead of
 failing the whole search (missing `pnId` still throws `REMOTE_RESPONSE_INVALID`).
 
-Before any network request or search history creation, `src/query-linter.mjs` enforces deterministic syntax and query-hygiene rules locally (database-to-field `/BA` vs `/BI`, database language checks, CPC-only Y-section and 2000-series codes requiring `/CPC`, balanced quotes/parentheses, forbidden `IPC:`/`CPC:`/`IC:` prefixes, spaces in codes, history references, forbidden `*` wildcard — use `?`/`+`/`#`, mixed operator precedence, chained `NOTF`/`NOTP`/`NOTS`, incomplete `OR` field scope, intra-OR substring/wildcard subsumption, ultra-generic single-character guards, strict `PD < "YYYY.MM.DD"` date format). Any failure returns `{ ok: false, error: { code: "QUERY_LINT_FAILED", message, violations: [...] } }` with every violation reported in one pass.
+In v0.7.3, `src/query-linter.mjs` externalizes database field policies and
+technical-acronym wildcard rules into `config/linter-policy.json`, adds
+per-block `/TI`, `/AB`, `/CLMS`, and `/TX` field validation (`DWPI`/`VEN`
+forbid `/CLMS`/`/TX`), and allows uppercase/numeric/hyphen technical acronym
+wildcards (such as `MOS+`, `5G+`, `H26#`, `Wi-?Fi`, `Type-?C`, `YOLOv+`,
+`LiFePO+`) in Chinese databases while continuing to reject ordinary English
+words (`temperatur+`, `Sensor+`) with `DATABASE_LANGUAGE_MISMATCH`.
+
+Before any network request or search history creation, `src/query-linter.mjs` enforces deterministic syntax and query-hygiene rules locally (database-to-field `/BA` vs `/BI`, `/TI`/`/AB`/`/CLMS`/`/TX` per database, database language checks with technical-acronym wildcard exemption, CPC-only Y-section and 2000-series codes requiring `/CPC`, balanced quotes/parentheses, forbidden `IPC:`/`CPC:`/`IC:` prefixes, spaces in codes, history references, forbidden `*` wildcard — use `?`/`+`/`#`, mixed operator precedence, chained `NOTF`/`NOTP`/`NOTS`, incomplete `OR` field scope, intra-OR substring/wildcard subsumption, ultra-generic single-character guards, strict `PD < "YYYY.MM.DD"` date format). Any failure returns `{ ok: false, error: { code: "QUERY_LINT_FAILED", message, violations: [...] } }` with every violation reported in one pass.
 
 `session_id` is the opaque provider `ssId`, not a visible history number such
 as `mixSsNum`. It can be passed to the result-page API to retrieve pages from
