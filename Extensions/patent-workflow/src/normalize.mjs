@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
+import { getSupportedDatabases, WORKFLOW_CONFIG } from "./config.mjs";
 import { fail } from "./errors.mjs";
 
-export const SUPPORTED_DATABASES = Object.freeze(["CNTXT", "ENTXT", "ENTXTC", "DWPI", "VEN"]);
+export const SUPPORTED_DATABASES = Object.freeze(getSupportedDatabases());
 const DB_SET = new Set(SUPPORTED_DATABASES);
 
 const CLASS_PREFIX_RE = /^(?:IPC|CPC|IC)\s*:/i;
@@ -21,7 +22,7 @@ export function normalizeDatabase(raw) {
     fail("INVALID_INPUT", `database must be one of ${SUPPORTED_DATABASES.join(", ")}`);
   }
   const upper = raw.trim().toUpperCase();
-  const canonical = upper === "CTTXT" ? "CNTXT" : upper;
+  const canonical = WORKFLOW_CONFIG.databaseAliases?.[upper] ?? upper;
   if (!DB_SET.has(canonical)) {
     fail("INVALID_INPUT", `database must be one of ${SUPPORTED_DATABASES.join(", ")}`);
   }

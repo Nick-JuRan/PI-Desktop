@@ -353,8 +353,8 @@ export function splitGapsByClaimScope(uncoveredIds, primaryFeatureIds) {
  * Solve optimal Y combinations while letting any X document satisfy the full
  * active inventive/feature coverage (preserving `best_combinations` from Y docs).
  */
-export function computeEffectiveCover(activeTargetFeatures, xDocs, yDocs) {
-  const cover = solveOptimalYCombinations({ targetFeatures: activeTargetFeatures, yDocuments: yDocs });
+export function computeEffectiveCover(activeTargetFeatures, xDocs, yDocs, { maxTextLen = 0 } = {}) {
+  const cover = solveOptimalYCombinations({ targetFeatures: activeTargetFeatures, yDocuments: yDocs, maxTextLen });
   if (Array.isArray(xDocs) && xDocs.length > 0) {
     return {
       ...cover,
@@ -389,11 +389,28 @@ export function computeClaimGroupVerdicts({ scope, docs, evalsByDoc }) {
   // Match set-cover.mjs: if no active inventive points remain, treat all active features as inventive.
   const rawInvFeatures = scope.active_target_features.filter((f) => f.is_inventive_point === 1);
   const invPool = rawInvFeatures.length > 0 ? rawInvFeatures : scope.active_target_features;
-  const effectiveUncoveredInventive = invPool
+  const invUncovered = invPool
     .filter((f) => !disclosedByFeature.has(String(f.feature_id)))
     .map((f) => String(f.feature_id));
+
+  const hasLiteraturePriorArt = docs.some(
+    (d) => d.status === "evaluated" && (d.verdict_type === "X" || d.verdict_type === "Y"),
+  );
+  const activeTargetIdSet = new Set(scope.active_target_features.map((f) => String(f.feature_id)));
+  const unassessedGaps = [...activeTargetIdSet]
+    .filter((fid) => !disclosedByFeature.has(fid) && !scope.post_search_ck_map.has(fid));
+  const requiresSearchFeatures = scope.post_search_ck_list
+    .filter((item) => item.verdict === "requires_search" && activeTargetIdSet.has(item.feature_id) && !disclosedByFeature.has(item.feature_id))
+    .map((item) => item.feature_id);
+  const unclosedNonInventiveFeatures = scope.active_target_features
+    .filter((f) => f.is_inventive_point !== 1)
+    .map((f) => String(f.feature_id))
+    .filter((fid) => !disclosedByFeature.has(fid) && scope.post_search_ck_map.get(fid)?.verdict !== "ck_refutable");
+  // Include non-inventive active features flagged `requires_search` so Phase-2
+  // searches never report empty gaps when a structural/interface feature remains open.
+  const effectiveUncoveredSearchTargets = [...new Set([...invUncovered, ...requiresSearchFeatures])];
   const { independent_gaps: independentGaps, dependent_gaps: dependentGaps } = splitGapsByClaimScope(
-    effectiveUncoveredInventive,
+    effectiveUncoveredSearchTargets,
     scope.primary_feature_ids,
   );
 
@@ -413,15 +430,6 @@ export function computeClaimGroupVerdicts({ scope, docs, evalsByDoc }) {
     }
   }
 
-  const hasLiteraturePriorArt = docs.some(
-    (d) => d.status === "evaluated" && (d.verdict_type === "X" || d.verdict_type === "Y"),
-  );
-  const activeTargetIdSet = new Set(scope.active_target_features.map((f) => String(f.feature_id)));
-  const unassessedGaps = [...activeTargetIdSet]
-    .filter((fid) => !disclosedByFeature.has(fid) && !scope.post_search_ck_map.has(fid));
-  const requiresSearchFeatures = scope.post_search_ck_list
-    .filter((item) => item.verdict === "requires_search" && activeTargetIdSet.has(item.feature_id) && !disclosedByFeature.has(item.feature_id))
-    .map((item) => item.feature_id);
   const needsCkReassessment = hasLiteraturePriorArt && unassessedGaps.length > 0;
 
   const perClaimVerdicts = [];
@@ -481,6 +489,8 @@ export function computeClaimGroupVerdicts({ scope, docs, evalsByDoc }) {
   return {
     independent_gaps: independentGaps,
     dependent_gaps: dependentGaps,
+    unclosed_non_inventive_features: unclosedNonInventiveFeatures,
+    effective_uncovered_search_targets: effectiveUncoveredSearchTargets,
     independent_x_documents: independentXDocs,
     independent_x_doc_keys: independentXDocKeys,
     needs_ck_reassessment: needsCkReassessment,
@@ -489,5 +499,89 @@ export function computeClaimGroupVerdicts({ scope, docs, evalsByDoc }) {
     all_target_claims_refuted: perClaimVerdicts.length > 0 && perClaimVerdicts.every((v) => v.verdict !== "not_refuted"),
     remaining_unclosed_features: [...remainingUnclosedSet],
     per_claim_verdicts: perClaimVerdicts,
+  };
+}
+
+/**
+ * Reconcile preliminary literature+CK verdicts with blind full-text arbitration.
+ * - Qualified arbiter verdict becomes authoritative for `effective_verdict`.
+ * - If all arbitration packs are disqualified, `all_target_claims_refuted` is
+ *   forced false and exposed gaps are surfaced for rebound search.
+ */
+export function applyArbitrationToVerdicts({ baseGroupVerdicts, arbitrationSummary }) {
+  if (!arbitrationSummary || arbitrationSummary.status === "not_started" || arbitrationSummary.status === "pending") {
+    return {
+      all_target_claims_refuted: baseGroupVerdicts.all_target_claims_refuted,
+      remaining_unclosed_features: baseGroupVerdicts.remaining_unclosed_features,
+      requires_search_features: baseGroupVerdicts.requires_search_features,
+      per_claim_verdicts: baseGroupVerdicts.per_claim_verdicts,
+      arbitration_verified: false,
+      arbitration_partial: false,
+      disqualified_by_arbiter: false,
+    };
+  }
+  if ((arbitrationSummary.status === "qualified" || arbitrationSummary.status === "qualified_partial") && arbitrationSummary.winning_verdict) {
+    const win = arbitrationSummary.winning_verdict;
+    const confirmedDocs = new Set(
+      [win.confirmed_d1_doc_key, ...(win.confirmed_supp_doc_keys ?? [])].map(String).filter(Boolean),
+    );
+    const provenDisclosed = new Set();
+    for (const vf of win.verified_features ?? []) {
+      if (
+        vf
+        && confirmedDocs.has(String(vf.doc_key))
+        && (vf.status === "disclosed" || vf.status === "disclosed_ck")
+      ) {
+        provenDisclosed.add(String(vf.feature_id));
+      }
+    }
+    const perClaim = Array.isArray(win.per_claim_verdicts) && win.per_claim_verdicts.length > 0
+      ? win.per_claim_verdicts
+      : baseGroupVerdicts.per_claim_verdicts;
+    const remaining = [...new Set(
+      perClaim
+        .flatMap((c) => (Array.isArray(c.unclosed_features) ? c.unclosed_features : []))
+        .map(String)
+        .filter((fid) => !provenDisclosed.has(fid)),
+    )];
+    const requiresSearch = (baseGroupVerdicts.requires_search_features ?? [])
+      .map(String)
+      .filter((fid) => !provenDisclosed.has(fid));
+    return {
+      all_target_claims_refuted: Boolean(win.all_target_claims_refuted),
+      remaining_unclosed_features: remaining,
+      requires_search_features: requiresSearch,
+      per_claim_verdicts: perClaim,
+      arbitration_verified: true,
+      arbitration_partial: arbitrationSummary.status === "qualified_partial",
+      disqualified_by_arbiter: false,
+      winning_pack_id: win.pack_id,
+      winning_verdict_type: win.final_verdict,
+    };
+  }
+  if (arbitrationSummary.status === "all_disqualified") {
+    const exposed = arbitrationSummary.rebound_recommendation?.arbiter_exposed_gaps ?? [];
+    const remaining = [...new Set([...baseGroupVerdicts.remaining_unclosed_features, ...exposed])];
+    return {
+      all_target_claims_refuted: false,
+      remaining_unclosed_features: remaining,
+      requires_search_features: [...new Set([...(baseGroupVerdicts.requires_search_features ?? []), ...exposed])],
+      per_claim_verdicts: baseGroupVerdicts.per_claim_verdicts.map((c) => ({
+        ...c,
+        verdict: "not_refuted",
+      })),
+      arbitration_verified: true,
+      arbitration_partial: false,
+      disqualified_by_arbiter: true,
+    };
+  }
+  return {
+    all_target_claims_refuted: baseGroupVerdicts.all_target_claims_refuted,
+    remaining_unclosed_features: baseGroupVerdicts.remaining_unclosed_features,
+    requires_search_features: baseGroupVerdicts.requires_search_features,
+    per_claim_verdicts: baseGroupVerdicts.per_claim_verdicts,
+    arbitration_verified: false,
+    arbitration_partial: false,
+    disqualified_by_arbiter: false,
   };
 }

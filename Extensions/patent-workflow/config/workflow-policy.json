@@ -1,0 +1,142 @@
+{
+  "schemaVersion": 1,
+  "databases": {
+    "CNTXT": {
+      "language": "zh",
+      "defaultTextField": "BA",
+      "allowedTextFields": ["BA", "TI", "AB", "CLMS", "TX"],
+      "contentTier": "full_text",
+      "fullTextPriority": 0
+    },
+    "ENTXTC": {
+      "language": "zh",
+      "defaultTextField": "BA",
+      "allowedTextFields": ["BA", "TI", "AB", "CLMS", "TX"],
+      "contentTier": "full_text",
+      "fullTextPriority": 1
+    },
+    "ENTXT": {
+      "language": "en",
+      "defaultTextField": "BA",
+      "allowedTextFields": ["BA", "TI", "AB", "CLMS", "TX"],
+      "contentTier": "full_text",
+      "fullTextPriority": 2
+    },
+    "DWPI": {
+      "language": "en",
+      "defaultTextField": "BI",
+      "allowedTextFields": ["BI", "TI", "AB"],
+      "contentTier": "abstract_only"
+    },
+    "VEN": {
+      "language": "en",
+      "defaultTextField": "BI",
+      "allowedTextFields": ["BI", "TI", "AB"],
+      "contentTier": "abstract_only"
+    }
+  },
+  "databaseAliases": {
+    "CTTXT": "CNTXT"
+  },
+  "rescuePrefixRules": {
+    "CNTXT": { "includePrefixes": ["CN"] },
+    "ENTXTC": { "excludePrefixes": ["CN"] },
+    "ENTXT": { "excludePrefixes": ["CN"] }
+  },
+  "shardingAndStop": {
+    "maxRetainedHits": 400,
+    "pageSize": 20,
+    "maxShards": 2,
+    "targetPagesPerShard": 10,
+    "minFullTextPerLibrary": 10,
+    "defaultMaxRounds": 6,
+    "adaptiveExtensionRounds": 4,
+    "arbiterReboundRounds": 3,
+    "earlyStopLateRoundRatio": 0.67,
+    "earlyStopMaxYComboCardinalityEarly": 2,
+    "earlyStopMaxYComboCardinalityLate": 3,
+    "earlyStopRequireQualifiedD1": true
+  },
+  "readerAndLeases": {
+    "maxDocsPerReader": 3,
+    "leaseTtlMs": 900000,
+    "maxHintsPerBatch": 10,
+    "maxCombinationBarriersLength": 1000
+  },
+  "queryCompiler": {
+    "maxOperandDepth": 3,
+    "maxUnitTerms": 10,
+    "l1MaxAndBlocks": 3,
+    "proximityCaps": {
+      "L1": { "zh": 10, "en": 20 },
+      "L2": { "zh": 15, "en": null },
+      "L3": { "zh": null, "en": null }
+    },
+    "allowedPhraseOperators": ["W", "D", "S", "P", "F", "OR"],
+    "allowedExclusionOperators": ["NOTS", "NOTP", "NOTF"],
+    "allowedExtraFilterFields": ["PA", "IN", "PN"],
+    "autoPruneWildcardSubsumptions": true,
+    "maxChineseWildcardHanLength": 5,
+    "minEnglishWildcardPrefixLength": 3,
+    "minAcronymWildcardPrefixLength": 2,
+    "craftCoaching": {
+      "enabled": true,
+      "minStemmableWordLength": 7,
+      "minDerivationalTermsForHint": 2
+    }
+  },
+  "synthesisAndSetCover": {
+    "maxExactK": 5,
+    "preferredMaxYCardinality": 3,
+    "maxExactGroups": 40,
+    "maxSameCoverageAlternatives": 10,
+    "topExposedAlternativesPerSlot": 3,
+    "defaultMaxD1Candidates": 5,
+    "maxD1CandidatesCap": 10,
+    "docProfileScores": {
+      "fieldProximity": {
+        "same": 30,
+        "adjacent": 15,
+        "unknown": 10,
+        "distant": -25
+      },
+      "problemAlignment": {
+        "same": 25,
+        "related": 12,
+        "unknown": 8,
+        "unrelated": -15
+      },
+      "d1Fitness": {
+        "strong": 35,
+        "moderate": 15,
+        "unknown": 10,
+        "poor": -40
+      }
+    }
+  },
+  "arbitration": {
+    "defaultMaxPacks": 3,
+    "maxPacksCap": 4,
+    "maxDocsPerPack": 3,
+    "includeTopXVerification": true,
+    "enableBlindParagraphRecheck": true,
+    "maxReboundCycles": 1,
+    "minRationaleLengths": {
+      "d1Qualification": 10,
+      "objectiveTechnicalProblem": 10,
+      "combinationMotivation": 20,
+      "compatibilityAndTeachingAway": 15,
+      "unexpectedEffect": 10,
+      "reboundSearchDirection": 10
+    },
+    "antiCircularitySnippetLength": 12
+  },
+  "summary": {
+    "compactTextCap": 240,
+    "maxSelectedD1Ranks": 2,
+    "defaultMaxCandidateDocs": 5,
+    "maxCandidateDocsCap": 30,
+    "defaultMaxAttentionItems": 20,
+    "maxAttentionItemsCap": 100
+  }
+}

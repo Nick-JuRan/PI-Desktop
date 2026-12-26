@@ -3,10 +3,98 @@
  * disclosure-mode taxonomy, citation hygiene, and deterministic X/Y/A
  * evaluation validation.
  */
+import { WORKFLOW_CONFIG } from "./config.mjs";
 import { fail } from "./errors.mjs";
 
 export const EVALUATION_STATUSES = Object.freeze(["disclosed", "disclosed_ck", "not_disclosed"]);
 export const DISCLOSURE_MODES = Object.freeze(["explicit", "substantive", "direct_substitution"]);
+export const FIELD_PROXIMITIES = Object.freeze(["same", "adjacent", "distant", "unknown"]);
+export const PROBLEM_ALIGNMENTS = Object.freeze(["same", "related", "unrelated", "unknown"]);
+export const D1_FITNESS_LEVELS = Object.freeze(["strong", "moderate", "poor", "unknown"]);
+
+const FIELD_PROXIMITY_SET = new Set(FIELD_PROXIMITIES);
+const PROBLEM_ALIGNMENT_SET = new Set(PROBLEM_ALIGNMENTS);
+const D1_FITNESS_SET = new Set(D1_FITNESS_LEVELS);
+const CONTROL_CHAR_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F]/g;
+
+/**
+ * Validate optional examiner document-level suitability profile (`doc_profile`).
+ * Omitted/null profiles degrade to `"unknown"` defaults for backward compatibility.
+ */
+export function validateDocProfile(rawProfile) {
+  const defaults = {
+    field_proximity: "unknown",
+    problem_alignment: "unknown",
+    d1_fitness: "unknown",
+    combination_barriers: "",
+  };
+  if (rawProfile === undefined || rawProfile === null) {
+    return { value: defaults, violations: [] };
+  }
+  if (!isPlainObject(rawProfile)) {
+    return {
+      value: defaults,
+      violations: [{
+        rule: "INVALID_DOC_PROFILE",
+        detail: "doc_profile must be an object containing field_proximity, problem_alignment, d1_fitness, and optional combination_barriers.",
+      }],
+    };
+  }
+  const allowedKeys = new Set(["field_proximity", "problem_alignment", "d1_fitness", "combination_barriers"]);
+  const violations = [];
+  for (const key of Object.keys(rawProfile)) {
+    if (!allowedKeys.has(key)) {
+      violations.push({
+        rule: "INVALID_DOC_PROFILE",
+        detail: `doc_profile contains unknown key '${key}'. Allowed keys: ${[...allowedKeys].join(", ")}.`,
+      });
+    }
+  }
+  const readEnum = (field, allowedSet) => {
+    if (rawProfile[field] === undefined || rawProfile[field] === null || rawProfile[field] === "") return "unknown";
+    const val = typeof rawProfile[field] === "string" ? rawProfile[field].trim().toLowerCase() : "";
+    if (!allowedSet.has(val)) {
+      violations.push({
+        rule: "INVALID_DOC_PROFILE",
+        detail: `doc_profile.${field} must be one of [${[...allowedSet].join(", ")}]; got '${String(rawProfile[field])}'.`,
+      });
+      return "unknown";
+    }
+    return val;
+  };
+  const fieldProximity = readEnum("field_proximity", FIELD_PROXIMITY_SET);
+  const problemAlignment = readEnum("problem_alignment", PROBLEM_ALIGNMENT_SET);
+  const d1Fitness = readEnum("d1_fitness", D1_FITNESS_SET);
+
+  let combinationBarriers = "";
+  if (rawProfile.combination_barriers !== undefined && rawProfile.combination_barriers !== null) {
+    if (typeof rawProfile.combination_barriers !== "string") {
+      violations.push({
+        rule: "INVALID_DOC_PROFILE",
+        detail: "doc_profile.combination_barriers must be a string.",
+      });
+    } else {
+      combinationBarriers = rawProfile.combination_barriers.replace(CONTROL_CHAR_RE, "").trim();
+      const maxLen = WORKFLOW_CONFIG.readerAndLeases.maxCombinationBarriersLength;
+      if (combinationBarriers.length > maxLen) {
+        violations.push({
+          rule: "INVALID_DOC_PROFILE",
+          detail: `doc_profile.combination_barriers exceeds ${maxLen} characters.`,
+        });
+      }
+    }
+  }
+
+  return {
+    value: {
+      field_proximity: fieldProximity,
+      problem_alignment: problemAlignment,
+      d1_fitness: d1Fitness,
+      combination_barriers: combinationBarriers,
+    },
+    violations,
+  };
+}
 
 export const STATUS_POLICY = Object.freeze({
   disclosed: Object.freeze({
@@ -54,7 +142,7 @@ function isPlainObject(value) {
   return proto === Object.prototype || proto === null;
 }
 
-function isPlaceholderEquivalence(text) {
+export function isPlaceholderEquivalence(text) {
   return PLACEHOLDER_EQUIV_RE.test(String(text ?? "").trim());
 }
 

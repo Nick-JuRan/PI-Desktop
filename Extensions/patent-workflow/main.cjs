@@ -18,15 +18,16 @@ function getContribution(name) {
 
 async function loadModules() {
   if (!modules) {
-    const [dbMod, errorsMod, caseMod, searchMod, readerMod, summaryMod] = await Promise.all([
+    const [dbMod, errorsMod, caseMod, searchMod, readerMod, summaryMod, arbiterMod] = await Promise.all([
       import("./src/db.mjs"),
       import("./src/errors.mjs"),
       import("./src/case-handlers.mjs"),
       import("./src/search-handlers.mjs"),
       import("./src/reader-handlers.mjs"),
       import("./src/summary-handlers.mjs"),
+      import("./src/arbiter-handlers.mjs"),
     ]);
-    modules = { dbMod, errorsMod, caseMod, searchMod, readerMod, summaryMod };
+    modules = { dbMod, errorsMod, caseMod, searchMod, readerMod, summaryMod, arbiterMod };
     toErrorResult = errorsMod.toErrorResult;
     pool = dbMod.createDatabasePool();
   }
@@ -68,6 +69,10 @@ async function onToolExecute(name, args) {
       return activeModules.readerMod.handleReaderCoord(db, args);
     case "pw_summary":
       return activeModules.summaryMod.handleSummary(db, args);
+    case "pw_arbiter":
+      return activeModules.arbiterMod.handleArbiter(db, args);
+    case "pw_arbiter_coord":
+      return activeModules.arbiterMod.handleArbiterCoord(db, args);
     default:
       throw new Error(`unknown tool ${name}`);
   }

@@ -1,0 +1,153 @@
+{
+  "schemaVersion": 1,
+  "ultraGenericSingleCharsZh": [
+    "化", "性", "的", "地", "得", "和", "与", "或", "及", "等",
+    "其", "此", "该", "某", "每", "各", "可", "者", "用", "本"
+  ],
+  "unconstrainedGenericSingleCharsZh": [
+    "度", "率", "值", "量", "型", "法", "件", "体", "部", "具",
+    "品", "物", "式", "中", "内", "外", "上", "下", "前", "后",
+    "左", "右", "高", "低", "大", "小", "多", "少", "长", "短",
+    "新", "旧", "好", "坏", "强", "弱", "快", "慢", "全", "半", "总"
+  ],
+  "nonExemptableSuffixesZh": [
+    "最小化", "最大化", "成本", "权限", "习惯", "风格", "行为"
+  ],
+  "genericCompoundSuffixesZh": [
+    "状态", "速率", "速度", "成本", "效率", "管理", "系统", "装置", "方法", "结构",
+    "设备", "模块", "单元", "控制", "检测", "监测", "识别", "估算", "估计", "预测",
+    "优化", "最小", "最大", "最小化", "最大化", "升高", "上升", "下降", "降低", "变化",
+    "变化率", "精度", "误差", "故障", "异常", "性能", "安全", "权限", "策略", "算法",
+    "模型", "时间", "时长", "功率", "习惯", "风格", "行为", "分析", "计算", "处理",
+    "传输", "存储", "保护", "诊断", "评估", "补偿", "校正", "调整", "调节", "驱动",
+    "加热", "冷却", "散热", "损耗", "采集"
+  ],
+  "lexicalizedAtomicTermsZh": [
+    "激光雷达", "毫米波雷达", "超声波雷达", "深度相机", "广角相机", "红外相机",
+    "固态电池", "燃料电池", "太阳能电池", "光伏电池", "锂离子", "微控制器",
+    "单片机", "电磁阀", "膨胀阀", "热敏电阻", "霍尔传感器", "发光二极管"
+  ],
+  "meaningStopWordsZh": [
+    "用于", "装置", "方法", "系统", "具有", "特征", "控制", "其他", "或者", "以及",
+    "包括", "所述", "相关", "部分", "专门", "一般", "专用", "设备", "部件", "结构",
+    "元件", "材料", "过程", "步骤", "方式", "类型", "通过", "基于", "其中", "进行",
+    "提供", "使用", "适用", "专门适用", "不含", "列入", "此组", "小类", "大组", "小组"
+  ],
+  "meaningStopWordsEn": [
+    "the", "for", "with", "and", "of", "in", "to", "by", "from", "using",
+    "method", "methods", "apparatus", "device", "devices", "system", "systems",
+    "means", "thereof", "having", "comprising", "other", "not", "provided",
+    "elsewhere", "characterised", "characterized", "details", "arrangements",
+    "arrangement", "adapted", "specially", "general", "relates", "relating",
+    "including", "type", "such", "being", "than", "into", "onto", "that", "which"
+  ],
+  "mixedCaseTechAllowlist": [
+    "wifi", "lifepo4", "nacl", "naoh", "gaas", "mrna", "sirna", "mirna", "cdna",
+    "mabs", "scfv", "lora", "saas", "relu", "lidar", "grpc", "ios", "macos",
+    "mmwave", "finfet", "nmos", "pmos", "qpcr", "dpcr", "enodeb", "gnodeb",
+    "pytorch", "graphql", "oauth", "modbus",
+    "ph", "mm", "cm", "nm", "um", "km", "kg", "mg", "ug", "ng", "pg",
+    "ms", "ns", "us", "ml", "ul", "nl", "mol", "mmol", "umol", "nmol", "pmol",
+    "ppm", "ppb", "rpm", "db", "mbar", "torr", "psi", "hz", "khz", "mhz", "ghz",
+    "pa", "kpa", "mpa", "gpa", "kv", "mv", "ma", "kw", "mw", "kwh", "mwh", "kvar",
+    "ev", "dc", "ac", "rf", "ir", "uv", "igbt", "mosfet", "cmos", "soc",
+    "cnn", "rnn", "pcr", "crispr"
+  ],
+  "chineseDbHyphenTechAllowlist": [
+    "x-ray", "o-ring", "wi-fi", "li-ion", "na-ion", "mg-ion", "zn-ion",
+    "p-type", "n-type", "crispr-cas9", "u-shaped", "t-shaped",
+    "x-axis", "y-axis", "z-axis", "dc-dc", "ac-dc", "dc-ac", "ac-ac",
+    "high-k", "low-k", "pn-junction", "ti-6al-4v", "5g-a", "type-c", "usb-c", "usb-a"
+  ],
+  "englishValidHyphenExact": [
+    "x-ray", "o-ring", "wi-fi", "li-ion", "na-ion", "mg-ion", "zn-ion",
+    "p-type", "n-type", "crispr-cas9", "u-shaped", "t-shaped",
+    "x-axis", "y-axis", "z-axis", "in-situ", "ex-situ", "in-vivo", "in-vitro",
+    "ad-hoc", "de-novo", "on-chip", "off-chip", "on-line", "off-line",
+    "open-loop", "closed-loop", "dc-dc", "ac-dc", "dc-ac", "ac-ac",
+    "high-k", "low-k", "pn-junction", "flip-flop", "ball-screw", "check-valve",
+    "press-fit", "snap-fit", "real-time", "bit-rate", "frame-rate", "data-rate",
+    "baud-rate", "slew-rate", "ti-6al-4v", "5g-a", "type-c", "usb-c", "usb-a",
+    "high-rise", "low-rise", "high-voltage", "low-voltage", "high-speed", "low-speed",
+    "high-frequency", "low-frequency", "wide-angle", "short-circuit", "open-circuit",
+    "solid-state", "long-range", "short-range", "three-dimensional", "two-dimensional",
+    "single-line", "multi-line", "point-to-point", "end-to-end", "peer-to-peer",
+    "cloud-based", "edge-based", "time-of-flight", "field-of-view", "line-of-sight",
+    "state-of-charge", "state-of-health", "plug-in", "built-in", "stand-alone",
+    "fail-safe", "water-cooled", "air-cooled", "liquid-cooled", "event-driven",
+    "event-triggered", "feed-forward", "back-propagation", "lock-in", "spin-orbit",
+    "metal-organic", "zero-shot", "few-shot", "cross-section", "non-volatile",
+    "analog-to-digital", "digital-to-analog"
+  ],
+  "englishValidHyphenPrefixes": [
+    "\\d+", "wi", "li", "na", "mg", "zn", "fe", "cu", "al", "ti", "si",
+    "ac", "dc", "pn", "rf", "ka", "ku", "mm", "co", "re", "bi", "tri",
+    "pre", "sub", "non", "anti", "semi", "multi", "micro", "nano", "macro",
+    "photo", "opto", "electro", "thermo", "hydro", "piezo", "ferro", "magneto",
+    "opt", "bio", "geo", "cryo", "super", "hyper", "ultra", "inter", "intra",
+    "trans", "post", "meta", "quasi", "pseudo", "crispr", "alpha", "beta",
+    "gamma", "delta", "epsilon", "ortho", "para", "cis", "tert", "sec",
+    "iso", "neo", "mono", "di", "tetra", "penta", "hexa", "poly",
+    "in", "ex", "on", "off", "ad", "de", "self", "cross"
+  ],
+  "englishValidHyphenModifierSuffixes": [
+    "locked", "width", "driven", "triggered", "based", "cooled", "coupled",
+    "mounted", "doped", "coated", "modulated", "compensated", "assisted",
+    "controlled", "induced", "resistant", "sensitive", "selective", "free",
+    "like", "type", "shaped", "stage", "phase", "mode", "band", "channel",
+    "layer", "scale", "shot", "fold", "order", "forward", "backward", "propagation"
+  ],
+  "englishNonExemptableSuffixes": [
+    "privilege", "cost-saving", "-cost"
+  ],
+  "ukUsOrthographicPairs": {
+    "color": "colou?r+",
+    "colour": "colou?r+",
+    "colors": "colou?r+",
+    "colours": "colou?r+",
+    "colored": "colou?r+",
+    "coloured": "colou?r+",
+    "analyze": "analy#+",
+    "analyse": "analy#+",
+    "analysis": "analy#+",
+    "analytic": "analy#+",
+    "analytical": "analy#+",
+    "optimize": "optimi#+",
+    "optimise": "optimi#+",
+    "optimization": "optimi#+",
+    "optimisation": "optimi#+",
+    "center": "(centr+ OR center+)",
+    "centre": "(centr+ OR center+)",
+    "fiber": "(fiber OR fibre)",
+    "fibre": "(fiber OR fibre)",
+    "fibers": "(fiber OR fibre)",
+    "fibres": "(fiber OR fibre)",
+    "sulfur": "(sulf+ OR sulph+)",
+    "sulphur": "(sulf+ OR sulph+)",
+    "gray": "gr#y",
+    "grey": "gr#y",
+    "aluminum": "alumin+",
+    "aluminium": "alumin+",
+    "characterize": "characteri#+",
+    "characterise": "characteri#+",
+    "characterization": "characteri#+",
+    "characterisation": "characteri#+",
+    "synchronize": "synchroni#+",
+    "synchronise": "synchroni#+",
+    "synchronization": "synchroni#+",
+    "synchronisation": "synchroni#+",
+    "polarize": "polari#+",
+    "polarise": "polari#+",
+    "polarization": "polari#+",
+    "polarisation": "polari#+",
+    "catalyze": "cataly#+",
+    "catalyse": "cataly#+",
+    "catalysis": "cataly#+"
+  },
+  "derivationalSuffixesEn": [
+    "ication", "ications", "ation", "ations", "tion", "tions", "sion", "sions",
+    "ment", "ments", "ance", "ances", "ence", "ences", "ator", "ators",
+    "izer", "izers", "iser", "isers", "izing", "ising", "ical", "ically",
+    "able", "ible", "ivity", "osity"
+  ]
+}

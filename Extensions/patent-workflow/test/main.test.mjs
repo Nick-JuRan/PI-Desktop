@@ -31,7 +31,7 @@ function setupPi({ getWorkspacePath = () => null, workspacePath = null, dataPath
   return { pi, registeredTools };
 }
 
-test("registers all 6 low-risk tools, stores per-workspace DB in plugin dataPath, and closes cleanly on unload", async () => {
+test("registers all 8 low-risk tools, stores per-workspace DB in plugin dataPath, and closes cleanly on unload", async () => {
   const ws = mkdtempSync(join(tmpdir(), "pw-main-ws-"));
   const ws2 = mkdtempSync(join(tmpdir(), "pw-main-ws2-"));
   const data = mkdtempSync(join(tmpdir(), "pw-main-data-"));
@@ -50,6 +50,8 @@ test("registers all 6 low-risk tools, stores per-workspace DB in plugin dataPath
       "pw_search_coord",
       "pw_reader_coord",
       "pw_summary",
+      "pw_arbiter",
+      "pw_arbiter_coord",
     ]);
     for (const tool of registeredTools.values()) {
       assert.equal(tool.risk, "low");

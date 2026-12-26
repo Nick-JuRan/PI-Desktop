@@ -2,13 +2,17 @@
  * Pure sharding math and deterministic library stop-condition evaluator.
  */
 
-export const MAX_RETAINED_HITS = 400;
-export const PAGE_SIZE = 20;
-export const MAX_SHARDS = 2;
-export const TARGET_PAGES_PER_SHARD = 10;
-export const MIN_FULL_TEXT_PER_LIBRARY = 10;
-export const DEFAULT_MAX_ROUNDS = 6;
-export const ADAPTIVE_EXTENSION_ROUNDS = 4;
+import { WORKFLOW_CONFIG } from "./config.mjs";
+
+const SHARD_CFG = WORKFLOW_CONFIG.shardingAndStop;
+
+export const MAX_RETAINED_HITS = SHARD_CFG.maxRetainedHits;
+export const PAGE_SIZE = SHARD_CFG.pageSize;
+export const MAX_SHARDS = SHARD_CFG.maxShards;
+export const TARGET_PAGES_PER_SHARD = SHARD_CFG.targetPagesPerShard;
+export const MIN_FULL_TEXT_PER_LIBRARY = SHARD_CFG.minFullTextPerLibrary;
+export const DEFAULT_MAX_ROUNDS = SHARD_CFG.defaultMaxRounds;
+export const ADAPTIVE_EXTENSION_ROUNDS = SHARD_CFG.adaptiveExtensionRounds;
 
 const ALL_LEVELS = ["L1", "L2", "L3"];
 const ALL_STRATEGY_GROUPS = ["G1", "G2", "G3", "G4", "G5", "G6"];
@@ -82,6 +86,10 @@ export function evaluateLibraryStop({
   yDocsCount = 0,
   valuableDocsCount,
   inventiveGapsCount,
+  activeGapsCount = null,
+  bestYComboCardinality = null,
+  hasQualifiedD1 = true,
+  reboundTargetRound = 0,
   allShardsExhausted,
   shardsComplete,
   currentRound,
@@ -96,6 +104,9 @@ export function evaluateLibraryStop({
   const yCount = Number(yDocsCount ?? 0);
   const hasUsableDocs = xCount + yCount > 0;
   const effectiveMaxRounds = hasUsableDocs ? safeMaxRounds : resolvedHardMax;
+  const effectiveGapsCount = activeGapsCount !== null && activeGapsCount !== undefined
+    ? Number(activeGapsCount)
+    : Number(inventiveGapsCount ?? 0);
 
   if (!shardsComplete) {
     return {
@@ -109,7 +120,29 @@ export function evaluateLibraryStop({
     };
   }
   const depth = Math.max(cumulativeFullTextRead ?? 0, effectiveReviewed ?? 0);
-  if (depth >= MIN_FULL_TEXT_PER_LIBRARY && (xCount > 0 || (hasUsableDocs && inventiveGapsCount === 0))) {
+  const lateThreshold = safeMaxRounds <= 2
+    ? safeMaxRounds
+    : Math.round(safeMaxRounds * SHARD_CFG.earlyStopLateRoundRatio);
+  const allowedMaxY = currentRound >= lateThreshold
+    ? SHARD_CFG.earlyStopMaxYComboCardinalityLate
+    : SHARD_CFG.earlyStopMaxYComboCardinalityEarly;
+  const yCardinalityTooWide = xCount === 0
+    && bestYComboCardinality !== null
+    && Number.isFinite(bestYComboCardinality)
+    && bestYComboCardinality > allowedMaxY;
+  const lacksQualifiedD1 = xCount === 0
+    && SHARD_CFG.earlyStopRequireQualifiedD1
+    && hasQualifiedD1 === false;
+  const reboundPending = reboundTargetRound > 0 && currentRound < reboundTargetRound && xCount === 0;
+
+  if (
+    depth >= MIN_FULL_TEXT_PER_LIBRARY
+    && !reboundPending
+    && (
+      xCount > 0
+      || (hasUsableDocs && effectiveGapsCount === 0 && !yCardinalityTooWide && !lacksQualifiedD1)
+    )
+  ) {
     return {
       should_stop: true,
       library_status: "done",
@@ -119,7 +152,7 @@ export function evaluateLibraryStop({
       must_pivot: false,
       explanation: xCount > 0
         ? `Reviewed ${depth} document(s) (raw full-text=${cumulativeFullTextRead}) and found ${xCount} X document(s).`
-        : `Reviewed ${depth} document(s) (raw full-text=${cumulativeFullTextRead}) and achieved full inventive-point coverage via ${yCount} Y document(s).`,
+        : `Reviewed ${depth} document(s) (raw full-text=${cumulativeFullTextRead}) and achieved cohesive inventive-point coverage via ${yCount} Y document(s) (best combo size=${bestYComboCardinality ?? "n/a"}, qualified D1=${hasQualifiedD1}).`,
     };
   }
   if (currentRound >= effectiveMaxRounds) {
@@ -131,7 +164,7 @@ export function evaluateLibraryStop({
       adaptive_extension_active: !hasUsableDocs && effectiveMaxRounds > safeMaxRounds,
       must_pivot: false,
       explanation: hasUsableDocs
-        ? `Reached round limit (${currentRound}/${effectiveMaxRounds}); ${inventiveGapsCount} inventive-point gap(s) remain.`
+        ? `Reached round limit (${currentRound}/${effectiveMaxRounds}); ${effectiveGapsCount} gap(s) remain.`
         : `Reached extended adaptive round limit (${currentRound}/${effectiveMaxRounds}) with 0 usable X/Y documents; manual review required.`,
     };
   }
@@ -139,8 +172,17 @@ export function evaluateLibraryStop({
   const reasons = [];
   if (!hasUsableDocs) {
     reasons.push("0 usable X/Y documents found yet");
-  } else if (inventiveGapsCount > 0) {
-    reasons.push(`${inventiveGapsCount} inventive-point gap(s) remain`);
+  } else if (effectiveGapsCount > 0) {
+    reasons.push(`${effectiveGapsCount} active gap feature(s) remain`);
+  }
+  if (reboundPending) {
+    reasons.push(`arbiter rebound requires continuing through round ${reboundTargetRound}`);
+  }
+  if (yCardinalityTooWide) {
+    reasons.push(`best Y combination requires ${bestYComboCardinality} docs (> early-stop cap ${allowedMaxY}); keep searching for a single X or tighter D1+D2`);
+  }
+  if (lacksQualifiedD1) {
+    reasons.push("no same/adjacent-field qualified D1 anchor found yet (distant/poor-fitness candidates cannot trigger early stop)");
   }
   if (depth < MIN_FULL_TEXT_PER_LIBRARY) {
     reasons.push(`only ${depth}/${MIN_FULL_TEXT_PER_LIBRARY} document(s) reviewed so far`);
@@ -157,7 +199,7 @@ export function evaluateLibraryStop({
     stop_reason: null,
     effective_max_rounds: effectiveMaxRounds,
     adaptive_extension_active: extensionActive,
-    must_pivot: Boolean(allShardsExhausted || !hasUsableDocs),
+    must_pivot: Boolean(allShardsExhausted || !hasUsableDocs || yCardinalityTooWide || lacksQualifiedD1),
     explanation: `${reasons.join("; ")}. Absorb reader search_directions and term_hints to pivot for round ${currentRound + 1}.`,
   };
 }
@@ -199,6 +241,8 @@ export function buildAdaptiveFeedback({
   currentRoundBatches = [],
   allBatchesFeedback = [],
   existingClassCodes = new Set(),
+  hasApplicantOrInventor = false,
+  usedExtraFilterPaIn = false,
 }) {
   const usedLevels = [...new Set(allRounds.map((r) => String(r.level ?? "").trim().toUpperCase()).filter((v) => ALL_LEVELS.includes(v)))];
   const untriedLevels = ALL_LEVELS.filter((l) => !usedLevels.includes(l));
@@ -287,6 +331,9 @@ export function buildAdaptiveFeedback({
     }
     if (currentDirs.length > 0) {
       pivots.push("Address the reader/screener search_direction notes explicitly in your next query rationale and diff_note.");
+    }
+    if (hasApplicantOrInventor && !usedExtraFilterPaIn && xDocsCount === 0) {
+      pivots.push("Run one self-collision tracking query using applicant/inventor tokens via extra_filters: [{ field: 'PA', terms: [...] }] or [{ field: 'IN', terms: [...] }] paired with broad classifications or core units.");
     }
   }
 

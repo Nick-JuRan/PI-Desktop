@@ -1,14 +1,71 @@
 /**
  * Exact BigInt-bitmask Set-Cover solvers for optimal Y combinations and
  * D1-anchored cross-library synthesis packages.
- * Also resolves target claim feature sets including inherited parent claims.
+ *
+ * Examiner-safety invariant: documents sharing an identical feature-coverage
+ * bitmask are distinct patents/technical solutions (true families are already
+ * merged at claim time by `doc-clusters.mjs`). They are therefore exposed as
+ * `same_coverage_groups` / `same_coverage_alternatives` with explicit metadata
+ * — never mislabeled as "equivalent" inventions — and ranked by examiner
+ * `doc_profile` suitability before lexicographical tie-breaking.
  */
+import {
+  computeDocProfileScore,
+  hasExplicitDocProfile,
+  isDisqualifiedAsPrimaryD1,
+  WORKFLOW_CONFIG,
+} from "./config.mjs";
 
-const MAX_EXACT_K = 5;
-const MAX_EXACT_GROUPS = 40;
-const MAX_EQUIVALENT_ALTERNATIVES = 10;
+const SYNTHESIS_CFG = WORKFLOW_CONFIG.synthesisAndSetCover;
+const MAX_EXACT_K = SYNTHESIS_CFG.maxExactK;
+const MAX_EXACT_GROUPS = SYNTHESIS_CFG.maxExactGroups;
+const PREFERRED_MAX_Y_CARDINALITY = SYNTHESIS_CFG.preferredMaxYCardinality;
+const MAX_SAME_COVERAGE_ALTERNATIVES = SYNTHESIS_CFG.maxSameCoverageAlternatives;
+const TOP_EXPOSED_ALTERNATIVES = SYNTHESIS_CFG.topExposedAlternativesPerSlot;
 
 const compareStringsAsc = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+function truncateTitle(text, maxChars) {
+  const str = String(text ?? "");
+  if (!maxChars || str.length <= maxChars) return str;
+  const code = str.charCodeAt(maxChars - 1);
+  return `${str.slice(0, code >= 0xd800 && code <= 0xdbff ? maxChars - 1 : maxChars)}…`;
+}
+
+function normalizeDocProfile(doc) {
+  return {
+    field_proximity: doc?.field_proximity || "unknown",
+    problem_alignment: doc?.problem_alignment || "unknown",
+    d1_fitness: doc?.d1_fitness || "unknown",
+    combination_barriers: typeof doc?.combination_barriers === "string" ? doc.combination_barriers : "",
+  };
+}
+
+function formatDocProfile(doc, maxBarriersLen = 0) {
+  const profile = normalizeDocProfile(doc);
+  const barriers = maxBarriersLen > 0 ? truncateTitle(profile.combination_barriers, maxBarriersLen) : profile.combination_barriers;
+  const out = {};
+  if (maxBarriersLen === 0 || profile.field_proximity !== "unknown") out.field_proximity = profile.field_proximity;
+  if (maxBarriersLen === 0 || profile.problem_alignment !== "unknown") out.problem_alignment = profile.problem_alignment;
+  if (maxBarriersLen === 0 || profile.d1_fitness !== "unknown") out.d1_fitness = profile.d1_fitness;
+  if (barriers) out.combination_barriers = barriers;
+  return out;
+}
+
+function compareRepresentativeDocs(a, b) {
+  const scoreDiff = (b.profile_score ?? computeDocProfileScore(b)) - (a.profile_score ?? computeDocProfileScore(a));
+  if (scoreDiff !== 0) return scoreDiff;
+  const expDiff = Number(b.explicit_count ?? 0) - Number(a.explicit_count ?? 0);
+  if (expDiff !== 0) return expDiff;
+  const aSim = typeof a.sim_val === "number" ? a.sim_val : -1;
+  const bSim = typeof b.sim_val === "number" ? b.sim_val : -1;
+  if (bSim !== aSim) return bSim - aSim;
+  return compareStringsAsc(String(a.doc_key), String(b.doc_key));
+}
+
+function isSameFieldStrongAnchor(d) {
+  return d.field_proximity === "same" && d.d1_fitness === "strong";
+}
 
 /**
  * Resolve the ordered list of features that constitute the scope of `claimNo`.
@@ -70,36 +127,50 @@ function maskToIds(mask, ids) {
   return out;
 }
 
-function formatCombo(chosen, targetIds, inventiveIds, allMask, invMask) {
+function formatCombo(chosen, targetIds, inventiveIds, allMask, invMask, maxTextLen = 0) {
   let coveredAll = 0n;
   let coveredInv = 0n;
+  let profileSum = 0;
+  let hasQualifiedD1 = false;
   for (const item of chosen) {
     coveredAll |= item.allMask;
     coveredInv |= item.invMask;
+    const rep = item.docs[0];
+    profileSum += rep?.profile_score ?? computeDocProfileScore(rep);
+    if (!isDisqualifiedAsPrimaryD1(rep)) hasQualifiedD1 = true;
   }
   const uncoveredInv = maskToIds(invMask & ~coveredInv, inventiveIds);
   const uncoveredAll = maskToIds(allMask & ~coveredAll, targetIds);
+  const examinerUsableCardinality = chosen.length <= PREFERRED_MAX_Y_CARDINALITY;
   return {
     doc_keys: chosen.map((c) => c.doc_key),
     display_pns: chosen.map((c) => c.display_pn),
-    equivalent_groups: chosen.map((c) => c.docs.map((d) => d.display_pn)),
+    same_coverage_groups: chosen.map((c) => c.docs.map((d) => d.display_pn)),
     covered_inventive_points: maskToIds(coveredInv, inventiveIds),
     covered_all_features: maskToIds(coveredAll, targetIds),
     uncovered_inventive_points: uncoveredInv,
     uncovered_all_features: uncoveredAll,
-    coverage_per_doc: chosen.map((c) => ({
-      doc_key: c.doc_key,
-      display_pn: c.display_pn,
-      disclosed_features: maskToIds(c.allMask, targetIds),
-      disclosed_inventive_points: maskToIds(c.invMask, inventiveIds),
-    })),
+    examiner_usable_cardinality: examinerUsableCardinality,
+    mosaic_warning: !examinerUsableCardinality,
+    has_qualified_d1: hasQualifiedD1,
+    coverage_per_doc: chosen.map((c) => {
+      const docProfile = formatDocProfile(c.docs[0], maxTextLen);
+      return {
+        doc_key: c.doc_key,
+        display_pn: c.display_pn,
+        ...(Object.keys(docProfile).length > 0 ? { doc_profile: docProfile } : {}),
+        disclosed_features: maskToIds(c.allMask, targetIds),
+        disclosed_inventive_points: maskToIds(c.invMask, inventiveIds),
+      };
+    }),
     _totalCount: popcount(coveredAll),
     _invCount: popcount(coveredInv),
+    _profileSum: profileSum,
   };
 }
 
 function stripInternal(combo) {
-  const { _totalCount, _invCount, ...clean } = combo;
+  const { _totalCount, _invCount, _profileSum, ...clean } = combo;
   return clean;
 }
 
@@ -123,21 +194,25 @@ function greedyCover(groups, targetMask) {
     let best = null;
     let bestGain = 0;
     let bestTotal = -1;
+    let bestProfile = -Infinity;
     let bestExplicit = -1;
     for (const g of groups) {
       if (used.has(g.doc_key)) continue;
       const gain = popcount((g.invMask & targetMask) & ~covered);
       const total = popcount(g.allMask);
+      const profile = Number(g.profile_score ?? computeDocProfileScore(g.rep ?? g.docs?.[0]));
       const explicit = Number(g.explicit_count ?? 0);
       if (
         gain > bestGain
         || (gain === bestGain && gain > 0 && total > bestTotal)
-        || (gain === bestGain && gain > 0 && total === bestTotal && explicit > bestExplicit)
-        || (gain === bestGain && gain > 0 && total === bestTotal && explicit === bestExplicit && best && compareStringsAsc(String(g.doc_key), String(best.doc_key)) < 0)
+        || (gain === bestGain && gain > 0 && total === bestTotal && profile > bestProfile)
+        || (gain === bestGain && gain > 0 && total === bestTotal && profile === bestProfile && explicit > bestExplicit)
+        || (gain === bestGain && gain > 0 && total === bestTotal && profile === bestProfile && explicit === bestExplicit && best && compareStringsAsc(String(g.doc_key), String(best.doc_key)) < 0)
       ) {
         best = g;
         bestGain = gain;
         bestTotal = total;
+        bestProfile = profile;
         bestExplicit = explicit;
       }
     }
@@ -151,27 +226,32 @@ function greedyCover(groups, targetMask) {
 
 /**
  * Losslessly remove groups strictly dominated in `(invMask, allMask)` (and, when
- * `checkExplicit` is true, also in `explicit_count`). Identical signatures must
- * already be merged into one equivalence group beforehand so alternatives stay
- * in `docs`.
+ * `checkExplicit` / `checkProfile` are true, also in those tie-breaker scores).
+ * Identical signatures must already be merged into one same-coverage group
+ * beforehand so distinct alternative patents remain accessible in `docs`.
  */
-export function pruneDominatedGroups(groups, { checkExplicit = false } = {}) {
+export function pruneDominatedGroups(groups, { checkExplicit = false, checkProfile = false } = {}) {
   if (!Array.isArray(groups) || groups.length <= 1) return Array.isArray(groups) ? [...groups] : [];
   const kept = [];
   for (let i = 0; i < groups.length; i += 1) {
     const a = groups[i];
     const aExp = Number(a.explicit_count ?? 0);
+    const aProf = Number(a.profile_score ?? 0);
     let dominated = false;
     for (let j = 0; j < groups.length; j += 1) {
       if (i === j) continue;
       const b = groups[j];
       const bExp = Number(b.explicit_count ?? 0);
+      const bProf = Number(b.profile_score ?? 0);
       if (
         (a.invMask & b.invMask) !== a.invMask
         || (a.allMask & b.allMask) !== a.allMask
       ) continue;
       const strictMask = b.invMask !== a.invMask || b.allMask !== a.allMask;
-      if (checkExplicit ? (bExp >= aExp && (strictMask || bExp > aExp)) : strictMask) {
+      const expOk = !checkExplicit || bExp >= aExp;
+      const profOk = !checkProfile || bProf >= aProf;
+      const strictTie = (checkExplicit && bExp > aExp) || (checkProfile && bProf > aProf);
+      if (expOk && profOk && (strictMask || strictTie)) {
         dominated = true;
         break;
       }
@@ -228,11 +308,10 @@ function runExactMinCover(groups, targetMask, onCover, { maxK = MAX_EXACT_K, max
 /**
  * Solve minimum-cardinality Y-document cover over all reachable target inventive
  * points (or all target features if none are marked as inventive points).
- * Applies lossless dominance pruning before exact DFS so partial covers remain
- * optimal while `complete_inventive_cover` stays strictly true iff every target
- * inventive point is reachable.
+ * Applies lossless dominance pruning before exact DFS and ranks intra-slot
+ * representatives by examiner `doc_profile` before `explicit_count` and `doc_key`.
  */
-export function solveOptimalYCombinations({ targetFeatures, yDocuments, maxResults = 3 } = {}) {
+export function solveOptimalYCombinations({ targetFeatures, yDocuments, maxResults = 3, maxTextLen = 0 } = {}) {
   const targetIds = (targetFeatures ?? []).map((f) => String(f.feature_id));
   const inventiveFeatures = (targetFeatures ?? []).filter((f) => Number(f.is_inventive_point) === 1 || f.is_inventive_point === true);
   const inventiveIds = (inventiveFeatures.length > 0 ? inventiveFeatures : (targetFeatures ?? [])).map((f) => String(f.feature_id));
@@ -251,11 +330,10 @@ export function solveOptimalYCombinations({ targetFeatures, yDocuments, maxResul
     };
   }
 
-  // Group docs by identical (invMask, allMask) signature so duplicate patterns
-  // never explode combinatorics and identical twins stay in `docs`.
+  // Group distinct docs sharing identical (invMask, allMask) coverage signatures
+  // so combinatorics stay bounded while keeping best examiner-profiled doc as rep.
   const groupMap = new Map();
-  const sortedDocs = [...yDocuments].sort((a, b) => compareStringsAsc(String(a.doc_key), String(b.doc_key)));
-  for (const doc of sortedDocs) {
+  for (const doc of yDocuments) {
     let docAll = 0n;
     let docInv = 0n;
     for (const fid of doc.disclosed_feature_ids ?? []) {
@@ -265,25 +343,45 @@ export function solveOptimalYCombinations({ targetFeatures, yDocuments, maxResul
       if (ii !== undefined) docInv |= 1n << BigInt(ii);
     }
     if (docInv === 0n) continue;
+    const enriched = {
+      ...doc,
+      ...normalizeDocProfile(doc),
+      profile_score: computeDocProfileScore(doc),
+    };
     const sig = `${docInv.toString(16)}:${docAll.toString(16)}`;
     if (!groupMap.has(sig)) {
       groupMap.set(sig, {
-        doc_key: doc.doc_key,
-        display_pn: doc.display_pn,
+        doc_key: enriched.doc_key,
+        display_pn: enriched.display_pn,
         invMask: docInv,
         allMask: docAll,
+        profile_score: enriched.profile_score,
+        explicit_count: Number(enriched.explicit_count ?? 0),
         docs: [],
       });
     }
-    groupMap.get(sig).docs.push(doc);
+    groupMap.get(sig).docs.push(enriched);
   }
 
-  // Prune strictly dominated groups, then sort by most inventive coverage, total, then doc_key.
-  const groups = pruneDominatedGroups([...groupMap.values()]).sort((a, b) => {
+  const normalizedGroups = [...groupMap.values()].map((g) => {
+    g.docs.sort(compareRepresentativeDocs);
+    const rep = g.docs[0];
+    return {
+      ...g,
+      doc_key: rep.doc_key,
+      display_pn: rep.display_pn,
+      profile_score: rep.profile_score,
+      explicit_count: Number(rep.explicit_count ?? 0),
+      rep,
+    };
+  });
+
+  const groups = pruneDominatedGroups(normalizedGroups, { checkProfile: true }).sort((a, b) => {
     const di = popcount(b.invMask) - popcount(a.invMask);
     if (di !== 0) return di;
     const da = popcount(b.allMask) - popcount(a.allMask);
     if (da !== 0) return da;
+    if (b.profile_score !== a.profile_score) return b.profile_score - a.profile_score;
     return compareStringsAsc(String(a.doc_key), String(b.doc_key));
   });
 
@@ -300,14 +398,15 @@ export function solveOptimalYCombinations({ targetFeatures, yDocuments, maxResul
   const resultCap = Number.isSafeInteger(maxResults) && maxResults >= 1 ? maxResults : 3;
   const bestOptimal = [];
   runExactMinCover(groups, reachableInvMask, (chosen) => {
-    const combo = formatCombo(chosen, targetIds, inventiveIds, allMask, invMask);
+    const combo = formatCombo(chosen, targetIds, inventiveIds, allMask, invMask, maxTextLen);
     const keyStr = combo.doc_keys.join(",");
     let insertAt = bestOptimal.length;
     for (let i = 0; i < bestOptimal.length; i += 1) {
       const cur = bestOptimal[i];
       if (
         combo._totalCount > cur._totalCount
-        || (combo._totalCount === cur._totalCount && compareStringsAsc(keyStr, cur._keyStr) < 0)
+        || (combo._totalCount === cur._totalCount && combo._profileSum > cur._profileSum)
+        || (combo._totalCount === cur._totalCount && combo._profileSum === cur._profileSum && compareStringsAsc(keyStr, cur._keyStr) < 0)
       ) {
         insertAt = i;
         break;
@@ -330,9 +429,8 @@ export function solveOptimalYCombinations({ targetFeatures, yDocuments, maxResul
     };
   }
 
-  // Fallback: greedy cover for >40 distinct signatures or minimum cover cardinality >5.
   const greedy = greedyCover(groups, reachableInvMask);
-  const combo = formatCombo(greedy, targetIds, inventiveIds, allMask, invMask);
+  const combo = formatCombo(greedy, targetIds, inventiveIds, allMask, invMask, maxTextLen);
   return {
     complete_inventive_cover: reachableInvMask === invMask && combo.uncovered_inventive_points.length === 0,
     best_combinations: [stripInternal(combo)],
@@ -350,31 +448,46 @@ function buildBitMask(disclosedSet, indexMap) {
   return mask;
 }
 
-function collectEquivAlternatives(docs, excludeDocKey, excludeDisplayPn = null) {
-  const unique = [];
+function collectSameCoverageAlternatives(docs, excludeDocKey, excludeDisplayPn = null, { maxTitleLen = 0 } = {}) {
+  const uniqueDocs = [];
   const seen = new Set();
   if (excludeDisplayPn) seen.add(excludeDisplayPn);
-  for (const d of docs) {
+  const sorted = [...docs].sort(compareRepresentativeDocs);
+  for (const d of sorted) {
     if (d.doc_key === excludeDocKey) continue;
     if (!d.display_pn || seen.has(d.display_pn)) continue;
     seen.add(d.display_pn);
-    unique.push(d.display_pn);
+    uniqueDocs.push(d);
   }
   return {
-    items: unique.slice(0, MAX_EQUIVALENT_ALTERNATIVES),
-    total: unique.length,
+    items: uniqueDocs.slice(0, MAX_SAME_COVERAGE_ALTERNATIVES).map((d) => d.display_pn),
+    total: uniqueDocs.length,
+    details: uniqueDocs.slice(0, TOP_EXPOSED_ALTERNATIVES).map((d) => ({
+      doc_key: d.doc_key,
+      display_pn: d.display_pn,
+      title: truncateTitle(d.title, maxTitleLen),
+      primary_database: d.primary_database,
+      field_proximity: d.field_proximity || "unknown",
+      problem_alignment: d.problem_alignment || "unknown",
+      d1_fitness: d.d1_fitness || "unknown",
+      explicit_count: Number(d.explicit_count ?? 0),
+      substantive_count: Number(d.substantive_count ?? 0),
+    })),
   };
 }
 
 function scoreSupplementalCombo(chosen) {
   let unionAll = 0n;
+  let profileSum = 0;
   let explicitSum = 0;
   for (const g of chosen) {
     unionAll |= g.allMask;
+    profileSum += Number(g.profile_score ?? 0);
     explicitSum += g.explicit_count;
   }
   return {
     totalActive: popcount(unionAll),
+    profileSum,
     explicitSum,
     keyStr: chosen.map((g) => g.doc_key).join(","),
   };
@@ -383,11 +496,12 @@ function scoreSupplementalCombo(chosen) {
 function isBetterSupplementalScore(cand, best) {
   if (!best) return true;
   if (cand.totalActive !== best.totalActive) return cand.totalActive > best.totalActive;
+  if (cand.profileSum !== best.profileSum) return cand.profileSum > best.profileSum;
   if (cand.explicitSum !== best.explicitSum) return cand.explicitSum > best.explicitSum;
   return compareStringsAsc(cand.keyStr, best.keyStr) < 0;
 }
 
-function orderSupplementalDocs(chosenGroups, residualInvMask, targetIds, inventiveIds) {
+function orderSupplementalDocs(chosenGroups, residualInvMask, targetIds, inventiveIds, { maxTitleLen = 0 } = {}) {
   const pool = [...chosenGroups];
   let remaining = residualInvMask;
   const ordered = [];
@@ -395,22 +509,26 @@ function orderSupplementalDocs(chosenGroups, residualInvMask, targetIds, inventi
     let bestIdx = 0;
     let bestGain = -1;
     let bestTotal = -1;
+    let bestProfile = -Infinity;
     let bestExplicit = -1;
     for (let i = 0; i < pool.length; i += 1) {
       const g = pool[i];
       const gain = popcount(g.invMask & remaining);
       const total = popcount(g.allMask);
+      const profile = Number(g.profile_score ?? 0);
       const explicit = g.explicit_count;
       const curBest = pool[bestIdx];
       if (
         gain > bestGain
         || (gain === bestGain && total > bestTotal)
-        || (gain === bestGain && total === bestTotal && explicit > bestExplicit)
-        || (gain === bestGain && total === bestTotal && explicit === bestExplicit && compareStringsAsc(g.doc_key, curBest.doc_key) < 0)
+        || (gain === bestGain && total === bestTotal && profile > bestProfile)
+        || (gain === bestGain && total === bestTotal && profile === bestProfile && explicit > bestExplicit)
+        || (gain === bestGain && total === bestTotal && profile === bestProfile && explicit === bestExplicit && compareStringsAsc(g.doc_key, curBest.doc_key) < 0)
       ) {
         bestIdx = i;
         bestGain = gain;
         bestTotal = total;
+        bestProfile = profile;
         bestExplicit = explicit;
       }
     }
@@ -418,18 +536,20 @@ function orderSupplementalDocs(chosenGroups, residualInvMask, targetIds, inventi
     const netBits = picked.invMask & remaining;
     if (netBits === 0n) continue;
     remaining &= ~picked.invMask;
-    const equiv = collectEquivAlternatives(picked.docs, picked.rep.doc_key, picked.rep.display_pn);
+    const alt = collectSameCoverageAlternatives(picked.docs, picked.rep.doc_key, picked.rep.display_pn, { maxTitleLen });
     ordered.push({
       doc_key: picked.rep.doc_key,
       display_pn: picked.rep.display_pn,
-      title: picked.rep.title,
+      title: truncateTitle(picked.rep.title, maxTitleLen),
       primary_database: picked.rep.primary_database,
       libraries_hit: picked.rep.libraries_hit,
+      ...(Object.keys(formatDocProfile(picked.rep, maxTitleLen)).length > 0 ? { doc_profile: formatDocProfile(picked.rep, maxTitleLen) } : {}),
       net_contributed_inventive_points: maskToIds(netBits, inventiveIds),
       disclosed_inventive_points: maskToIds(picked.rep.allInvMask, inventiveIds),
       disclosed_features: maskToIds(picked.rep.allActiveMask, targetIds),
-      equivalent_alternatives: equiv.items,
-      equivalent_alternatives_total: equiv.total,
+      same_coverage_alternatives: alt.items,
+      same_coverage_alternatives_total: alt.total,
+      same_coverage_alternative_details: alt.details,
       _doc: picked.rep,
     });
   }
@@ -439,15 +559,8 @@ function orderSupplementalDocs(chosenGroups, residualInvMask, targetIds, inventi
 /**
  * Solve D1-anchored cross-library synthesis packages over X/Y documents.
  * Database source is treated strictly as metadata: all X and Y docs compete
- * in one unified pool to surface distinct D1 anchors and minimal supplemental
- * docs covering `reachableInvMask & ~d1.allInvMask`.
- *
- * Field scopes:
- * - `d1.disclosed_features` / `supplemental_docs[].disclosed_features`: active
- *   target features only (excluding `pre_search_ck`).
- * - `d1.disclosed_total_features`, `explicit_count`, `substantive_count`, and
- *   `per_claim_coverage[].docs_used[].features`: all `evaluationFeatures`
- *   (including `pre_search_ck` disclosures).
+ * in one unified pool ranked by examiner suitability (`doc_profile`), claim
+ * coverage, inventive points, total evaluated disclosures, and explicit count.
  */
 export function solveD1AnchoredCombinations({
   targetFeatures,
@@ -459,7 +572,8 @@ export function solveD1AnchoredCombinations({
   preSearchCkIds,
   postSearchCkMap,
   evaluatedDocs,
-  maxD1Candidates = 5,
+  maxD1Candidates = SYNTHESIS_CFG.defaultMaxD1Candidates,
+  maxTitleLen = 0,
 } = {}) {
   const activeTarget = targetFeatures ?? [];
   const targetIds = activeTarget.map((f) => String(f.feature_id));
@@ -476,7 +590,9 @@ export function solveD1AnchoredCombinations({
   const claimList = Array.isArray(targetClaims) ? [...targetClaims].map(Number) : [];
   const claimFeatsMap = perClaimFeatures instanceof Map ? perClaimFeatures : new Map();
 
-  const limit = Number.isSafeInteger(maxD1Candidates) && maxD1Candidates >= 1 ? maxD1Candidates : 5;
+  const limit = Number.isSafeInteger(maxD1Candidates) && maxD1Candidates >= 1
+    ? maxD1Candidates
+    : SYNTHESIS_CFG.defaultMaxD1Candidates;
   if (targetIds.length === 0 || inventiveIds.length === 0 || !Array.isArray(evaluatedDocs) || evaluatedDocs.length === 0) {
     return [];
   }
@@ -511,6 +627,7 @@ export function solveD1AnchoredCombinations({
     const allEvalMask = buildBitMask(disclosedSet, evalIndex);
     const totalEvalCount = popcount(allEvalMask);
     if (allInvMask === 0n && totalEvalCount === 0) continue;
+    const profile = normalizeDocProfile(doc);
     xyDocs.push({
       doc_key: docKey,
       display_pn: String(doc.display_pn ?? docKey),
@@ -518,6 +635,11 @@ export function solveD1AnchoredCombinations({
       verdict_type: doc.verdict_type,
       primary_database: String(doc.primary_database ?? ""),
       libraries_hit: Array.isArray(doc.libraries_hit) ? [...doc.libraries_hit] : [],
+      ...profile,
+      sim_val: typeof doc.sim_val === "number" ? doc.sim_val : null,
+      hasExplicitProfile: hasExplicitDocProfile(profile),
+      profile_score: computeDocProfileScore(profile),
+      disqualified_as_d1: isDisqualifiedAsPrimaryD1(profile),
       disclosedSet,
       primaryInvMask,
       allInvMask,
@@ -535,31 +657,48 @@ export function solveD1AnchoredCombinations({
 
   const reachableInvMask = xyDocs.reduce((acc, d) => acc | d.allInvMask, 0n);
 
-  // Rank all X/Y docs uniformly (database is metadata only).
   xyDocs.sort((a, b) => {
+    if (a.disqualified_as_d1 !== b.disqualified_as_d1) return a.disqualified_as_d1 ? 1 : -1;
     if (a.coversAllTargetClaims !== b.coversAllTargetClaims) return a.coversAllTargetClaims ? -1 : 1;
     if (a.coversPrimaryClaim !== b.coversPrimaryClaim) return a.coversPrimaryClaim ? -1 : 1;
+    if ((a.hasExplicitProfile || b.hasExplicitProfile) && isSameFieldStrongAnchor(a) !== isSameFieldStrongAnchor(b)) {
+      return isSameFieldStrongAnchor(a) ? -1 : 1;
+    }
     const dp = popcount(b.primaryInvMask) - popcount(a.primaryInvMask);
     if (dp !== 0) return dp;
     const di = popcount(b.allInvMask) - popcount(a.allInvMask);
     if (di !== 0) return di;
     if (b.totalEvalCount !== a.totalEvalCount) return b.totalEvalCount - a.totalEvalCount;
-    if (b.explicit_count !== a.explicit_count) return b.explicit_count - a.explicit_count;
-    return compareStringsAsc(a.doc_key, b.doc_key);
+    return compareRepresentativeDocs(a, b);
   });
 
-  // Only allow 0-inventive-point docs to occupy D1 slots when zero docs disclose any inventive point.
-  const d1Pool = reachableInvMask !== 0n ? xyDocs.filter((d) => d.allInvMask !== 0n) : xyDocs;
+  // Prefer docs covering >=1 inventive point and not explicitly disqualified as primary D1.
+  const inventiveDocs = reachableInvMask !== 0n ? xyDocs.filter((d) => d.allInvMask !== 0n) : xyDocs;
+  const qualifiedD1Docs = inventiveDocs.filter((d) => !d.disqualified_as_d1);
+  const d1Pool = qualifiedD1Docs.length > 0 ? qualifiedD1Docs : inventiveDocs;
 
-  // Group docs sharing identical (allInvMask, allActiveMask, allEvalMask) so equal-count
-  // docs with distinct `pre_search_ck` disclosures stay in separate D1 slots.
+  // Group docs sharing identical (allInvMask, allActiveMask, allEvalMask) coverage signatures
+  // while keeping intra-slot ranking driven by examiner doc_profile suitability.
+  // Select primary slot anchors exclusively from d1Pool while merging same-signature
+  // docs from inventiveDocs so disqualified alternatives stay transparently visible.
+  const allBySig = new Map();
+  for (const d of inventiveDocs) {
+    const sig = `${d.allInvMask.toString(16)}:${d.allActiveMask.toString(16)}:${d.allEvalMask.toString(16)}`;
+    if (!allBySig.has(sig)) allBySig.set(sig, []);
+    allBySig.get(sig).push(d);
+  }
   const slotMap = new Map();
   for (const d of d1Pool) {
     const sig = `${d.allInvMask.toString(16)}:${d.allActiveMask.toString(16)}:${d.allEvalMask.toString(16)}`;
     if (!slotMap.has(sig)) slotMap.set(sig, []);
     slotMap.get(sig).push(d);
   }
-  const d1Slots = [...slotMap.values()].slice(0, limit);
+  const d1Slots = [...slotMap.entries()].map(([sig, slot]) => {
+    slot.sort(compareRepresentativeDocs);
+    const rep = slot[0];
+    const allForSig = (allBySig.get(sig) ?? slot).sort(compareRepresentativeDocs);
+    return [rep, ...allForSig.filter((d) => d.doc_key !== rep.doc_key)];
+  }).slice(0, limit);
 
   return d1Slots.map((slotDocs, idx) => {
     const d1 = slotDocs[0];
@@ -578,26 +717,28 @@ export function solveD1AnchoredCombinations({
       }
 
       const groupedSupp = [...suppGroupMap.values()].map((entry) => {
-        entry.docs.sort((a, b) => (b.explicit_count - a.explicit_count) || compareStringsAsc(a.doc_key, b.doc_key));
+        entry.docs.sort(compareRepresentativeDocs);
         const rep = entry.docs[0];
         const maxExplicit = entry.docs.reduce((max, d) => Math.max(max, d.explicit_count), 0);
+        const maxProfile = entry.docs.reduce((max, d) => Math.max(max, d.profile_score), -Infinity);
         return {
           doc_key: rep.doc_key,
           display_pn: rep.display_pn,
           invMask: entry.resMask,
           allMask: entry.allMask,
+          profile_score: Number.isFinite(maxProfile) ? maxProfile : rep.profile_score,
           explicit_count: maxExplicit,
           rep,
           docs: entry.docs,
         };
       });
 
-      // Keep explicit_count in dominance check so `max(explicitSum)` tie-break stays 100% exact.
-      const prunedSupp = pruneDominatedGroups(groupedSupp, { checkExplicit: true }).sort((a, b) => {
+      const prunedSupp = pruneDominatedGroups(groupedSupp, { checkExplicit: true, checkProfile: true }).sort((a, b) => {
         const di = popcount(b.invMask) - popcount(a.invMask);
         if (di !== 0) return di;
         const da = popcount(b.allMask) - popcount(a.allMask);
         if (da !== 0) return da;
+        if (b.profile_score !== a.profile_score) return b.profile_score - a.profile_score;
         if (b.explicit_count !== a.explicit_count) return b.explicit_count - a.explicit_count;
         return compareStringsAsc(a.doc_key, b.doc_key);
       });
@@ -615,7 +756,7 @@ export function solveD1AnchoredCombinations({
       }
     }
 
-    const orderedWithDoc = orderSupplementalDocs(bestSuppGroups, residualInvMask, targetIds, inventiveIds);
+    const orderedWithDoc = orderSupplementalDocs(bestSuppGroups, residualInvMask, targetIds, inventiveIds, { maxTitleLen });
     const packageDocs = [d1, ...orderedWithDoc.map((s) => s._doc)];
     const supplementalDocs = orderedWithDoc.map(({ _doc, ...clean }) => clean);
 
@@ -681,16 +822,20 @@ export function solveD1AnchoredCombinations({
       };
     });
 
-    const d1Equiv = collectEquivAlternatives(slotDocs, d1.doc_key, d1.display_pn);
+    const d1Alt = collectSameCoverageAlternatives(slotDocs, d1.doc_key, d1.display_pn, { maxTitleLen });
+    const d1Profile = formatDocProfile(d1, maxTitleLen);
+    const totalDocs = 1 + supplementalDocs.length;
+    const examinerUsableCardinality = totalDocs <= PREFERRED_MAX_Y_CARDINALITY;
     return {
       rank: idx + 1,
       d1: {
         doc_key: d1.doc_key,
         display_pn: d1.display_pn,
-        title: d1.title,
+        title: truncateTitle(d1.title, maxTitleLen),
         verdict_type: d1.verdict_type,
         primary_database: d1.primary_database,
         libraries_hit: d1.libraries_hit,
+        ...(Object.keys(d1Profile).length > 0 ? { doc_profile: d1Profile } : {}),
         covers_all_target_claims: d1.coversAllTargetClaims,
         covers_primary_claim: d1.coversPrimaryClaim,
         disclosed_inventive_points: maskToIds(d1.allInvMask, inventiveIds),
@@ -698,11 +843,14 @@ export function solveD1AnchoredCombinations({
         disclosed_total_features: d1.totalEvalCount,
         explicit_count: d1.explicit_count,
         substantive_count: d1.substantive_count,
-        equivalent_alternatives: d1Equiv.items,
-        equivalent_alternatives_total: d1Equiv.total,
+        same_coverage_alternatives: d1Alt.items,
+        same_coverage_alternatives_total: d1Alt.total,
+        same_coverage_alternative_details: d1Alt.details,
       },
       supplemental_docs: supplementalDocs,
-      total_docs: 1 + supplementalDocs.length,
+      total_docs: totalDocs,
+      examiner_usable_cardinality: examinerUsableCardinality,
+      mosaic_warning: !examinerUsableCardinality,
       covered_inventive_points: maskToIds(coveredInvMask, inventiveIds),
       uncovered_inventive_points: uncoveredInvIds,
       ck_covered_gaps: ckCoveredGaps,

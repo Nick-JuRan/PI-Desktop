@@ -89,6 +89,8 @@ test(
       "plugin_local_patent_workflow_pw_search_coord",
       "plugin_local_patent_workflow_pw_reader_coord",
       "plugin_local_patent_workflow_pw_summary",
+      "plugin_local_patent_workflow_pw_arbiter",
+      "plugin_local_patent_workflow_pw_arbiter_coord",
       "plugin_local_fusion_search_fusion_boolean_search",
       "plugin_local_fusion_search_fusion_semantic_result_page",
       "plugin_local_fusion_search_fusion_full_text",
@@ -118,6 +120,22 @@ test(
     assert.equal(linted.ok, false);
     assert.equal(linted.error.code, "QUERY_LINT_FAILED");
     assert.ok(Array.isArray(linted.error.violations));
+
+    const arbCoordTool = runtime.getTools().find((tool) => tool.name === "plugin_local_patent_workflow_pw_arbiter_coord");
+    const arbSummary = await arbCoordTool.execute(
+      { action: "get_arbitration_summary", case_id: saved.case_id, claim_no: 1 },
+      { sessionId: "s1", log: () => {} },
+    );
+    assert.equal(arbSummary.ok, true);
+    assert.equal(arbSummary.status, "not_started");
+
+    const arbTool = runtime.getTools().find((tool) => tool.name === "plugin_local_patent_workflow_pw_arbiter");
+    const arbBrief = await arbTool.execute(
+      { action: "get_arbitration_brief", case_id: saved.case_id, claim_no: 1, pack_id: "ARB-G1-P1" },
+      { sessionId: "s1", log: () => {} },
+    );
+    assert.equal(arbBrief.ok, false);
+    assert.equal(arbBrief.error.code, "PACK_NOT_FOUND");
 
     const denied = audits.filter((entry) => entry.ok === false);
     assert.deepEqual(denied, []);

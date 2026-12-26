@@ -2,74 +2,62 @@
  * Domain-universal, zero-dependency term-hygiene and semantic-overlap engine
  * for patent keyword curation and structured Boolean query compilation.
  *
- * Uses Node's built-in `Intl.Segmenter("zh-CN", { granularity: "word" })` so
- * no external dictionary or npm package is needed.
+ * All linguistic dictionaries and thresholds load declaratively from
+ * `config/term-lexicon.json` and `config/workflow-policy.json` via `config.mjs`.
  */
+import { TERM_LEXICON, WORKFLOW_CONFIG } from "./config.mjs";
 
 const HAN_RE = /\p{Script=Han}/u;
 const HAN_GLOBAL_RE = /\p{Script=Han}/gu;
 const zhSegmenter = new Intl.Segmenter("zh-CN", { granularity: "word" });
 
-export const ULTRA_GENERIC_SINGLE_CHAR = new Set([
-  "化", "性", "的", "地", "得", "和", "与", "或", "及", "等", "其", "此", "该", "某",
-  "每", "各", "可", "者", "用", "本",
-]);
+export const ULTRA_GENERIC_SINGLE_CHAR = TERM_LEXICON.ultraGenericSingleCharsZh;
+export const UNCONSTRAINED_GENERIC_SINGLE_CHAR = TERM_LEXICON.unconstrainedGenericSingleCharsZh;
+export const NON_EXEMPTABLE_SUFFIX_RE = TERM_LEXICON.nonExemptableSuffixReZh;
+export const GENERIC_NON_ATOMIC_SUFFIX_RE = TERM_LEXICON.genericCompoundSuffixReZh;
+export const CHINESE_LEXICALIZED_ATOMIC = TERM_LEXICON.lexicalizedAtomicTermsZh;
 
-export const UNCONSTRAINED_GENERIC_SINGLE_CHAR = new Set([
-  "度", "率", "值", "量", "型", "法", "件", "体", "部", "具", "品", "物", "式",
-  "中", "内", "外", "上", "下", "前", "后", "左", "右", "高", "低", "大", "小",
-  "多", "少", "长", "短", "新", "旧", "好", "坏", "强", "弱", "快", "慢", "全",
-  "半", "总",
-]);
+const ENGLISH_VALID_HYPHEN_EXACT = TERM_LEXICON.englishValidHyphenExact;
+const ENGLISH_VALID_HYPHEN_PREFIX_RE = TERM_LEXICON.englishValidHyphenPrefixRe;
+const ENGLISH_VALID_HYPHEN_MODIFIER_SUFFIXES = TERM_LEXICON.englishValidHyphenModifierSuffixes;
+const ENGLISH_NON_EXEMPTABLE_SUFFIX_RE = TERM_LEXICON.englishNonExemptableSuffixRe;
+const CHINESE_DB_HYPHEN_TECH_ALLOW = TERM_LEXICON.chineseDbHyphenTechAllowlist;
+const PURE_ACRONYM_HYPHEN_RE = /^[A-Z0-9]{1,6}(?:-[A-Z0-9]{1,6})+$/;
+const MEANING_STOP_ZH = TERM_LEXICON.meaningStopWordsZh;
+const MEANING_STOP_EN = TERM_LEXICON.meaningStopWordsEn;
 
-// Non-exemptable Chinese generic noise/result suffixes (strictly minimal so domain terms remain exemptable).
-export const NON_EXEMPTABLE_SUFFIX_RE = /(?:最小化|最大化|成本|权限|习惯|风格|行为)$/u;
-// Broader compound suffixes that are flagged as compound terms, yet allow explicit atomic_exemptions for domain terms.
-export const GENERIC_NON_ATOMIC_SUFFIX_RE = /(?:状态|速率|速度|成本|效率|管理|系统|装置|方法|结构|设备|模块|单元|控制|检测|监测|识别|估算|估计|预测|优化|最小|最大|最小化|最大化|升高|上升|下降|降低|变化|变化率|精度|误差|故障|异常|性能|安全|权限|策略|算法|模型|时间|时长|功率|习惯|风格|行为|分析|计算|处理|传输|存储|保护|诊断|评估|补偿|校正|调整|调节|驱动|加热|冷却|散热|损耗|采集)$/u;
-
-// Lexicalized Chinese technical terms that represent a single standard device/component concept
-// in exact-match patent retrieval (OR subsumption & co-occurrence guards remain active).
-export const CHINESE_LEXICALIZED_ATOMIC = new Set([
-  "激光雷达", "毫米波雷达", "超声波雷达", "深度相机", "广角相机", "红外相机",
-  "固态电池", "燃料电池", "太阳能电池", "光伏电池", "锂离子", "微控制器",
-  "单片机", "电磁阀", "膨胀阀", "热敏电阻", "霍尔传感器", "发光二极管",
-]);
-
-const ENGLISH_VALID_HYPHEN_EXACT = new Set([
-  "x-ray", "o-ring", "wi-fi", "li-ion", "na-ion", "mg-ion", "zn-ion", "p-type", "n-type",
-  "crispr-cas9", "u-shaped", "t-shaped", "x-axis", "y-axis", "z-axis", "in-situ", "ex-situ",
-  "in-vivo", "in-vitro", "ad-hoc", "de-novo", "on-chip", "off-chip", "on-line", "off-line",
-  "open-loop", "closed-loop", "dc-dc", "ac-dc", "dc-ac", "ac-ac", "high-k", "low-k",
-  "pn-junction", "flip-flop", "ball-screw", "check-valve", "press-fit", "snap-fit",
-  "real-time", "bit-rate", "frame-rate", "data-rate", "baud-rate", "slew-rate",
-  "ti-6al-4v", "5g-a",
-  "high-rise", "low-rise", "high-voltage", "low-voltage", "high-speed", "low-speed",
-  "high-frequency", "low-frequency", "wide-angle", "short-circuit", "open-circuit",
-  "solid-state", "long-range", "short-range", "three-dimensional", "two-dimensional",
-  "single-line", "multi-line", "point-to-point", "end-to-end", "peer-to-peer",
-  "cloud-based", "edge-based", "time-of-flight", "field-of-view", "line-of-sight",
-  "state-of-charge", "state-of-health", "plug-in", "built-in", "stand-alone",
-  "fail-safe", "water-cooled", "air-cooled", "liquid-cooled", "event-driven",
-  "event-triggered",
-]);
-
-const ENGLISH_VALID_HYPHEN_PREFIX_RE = /^(?:\d+|wi|li|na|mg|zn|fe|cu|al|ti|si|ac|dc|pn|rf|ka|ku|mm|co|re|bi|tri|pre|sub|non|anti|semi|multi|micro|nano|macro|photo|opto|electro|thermo|hydro|piezo|ferro|magneto|opt|bio|geo|cryo|super|hyper|ultra|inter|intra|trans|post|meta|quasi|pseudo|crispr|alpha|beta|gamma|delta|epsilon|ortho|para|cis|tert|sec|iso|neo|mono|di|tetra|penta|hexa|poly|in|ex|on|off|ad|de|self|cross)(?:-[a-z0-9+?#]+){1,2}$/i;
-
-const ENGLISH_NON_EXEMPTABLE_SUFFIX_RE = /(?:privilege|cost-saving)$/i;
-
-// Hyphenated technical tokens allowed inside Chinese databases (/BA); must stay aligned with fusion-search query-linter.mjs.
-const CHINESE_DB_HYPHEN_TECH_ALLOW = new Set([
-  "x-ray", "o-ring", "wi-fi", "li-ion", "na-ion", "mg-ion", "zn-ion", "p-type", "n-type",
-  "crispr-cas9", "u-shaped", "t-shaped", "x-axis", "y-axis", "z-axis", "dc-dc", "ac-dc",
-  "dc-ac", "ac-ac", "high-k", "low-k", "pn-junction", "ti-6al-4v", "5g-a",
-]);
+/**
+ * Return true when an ASCII token with `+`/`?`/`#` wildcards represents a
+ * technical acronym, protocol, standard, or model family permissible inside
+ * Chinese databases (/BA, /TI, /AB, /CLMS, /TX) — e.g. `MOS+`, `5G+`, `H26#`,
+ * `Wi-?Fi`, `Type-?C`, `YOLOv+`, `LiFePO+`, `5G-A+` — while blocking ordinary
+ * lowercase/TitleCase words and malformed hyphens (`Pre-heat+`, `AB-+`, `A--B+`).
+ */
+export function isAllowedChineseDbAsciiWildcard(rawTerm) {
+  const clean = stripOuterQuotes(rawTerm);
+  if (!clean || clean.includes("*") || !/[+?#]/.test(clean)) return false;
+  if (!/^[A-Za-z0-9][A-Za-z0-9+?#\-]*$/.test(clean) || clean.includes("++")) return false;
+  if (clean.includes("--") || clean.startsWith("-") || clean.endsWith("-")) return false;
+  const minPrefix = WORKFLOW_CONFIG.queryCompiler.minAcronymWildcardPrefixLength;
+  const stripped = clean.replace(/[+?#]/g, "");
+  if (!stripped || stripped.startsWith("-") || stripped.endsWith("-") || stripped.includes("--")) return false;
+  const concrete = stripped.replace(/-/g, "");
+  if (concrete.length < minPrefix) return false;
+  const beforePlus = clean.includes("+") ? clean.slice(0, clean.indexOf("+")).replace(/[?#\-]/g, "") : concrete;
+  if (beforePlus.length < minPrefix) return false;
+  if (stripped.includes("-")) {
+    return CHINESE_DB_HYPHEN_TECH_ALLOW.has(stripped.toLowerCase()) || PURE_ACRONYM_HYPHEN_RE.test(stripped);
+  }
+  const upperCount = (concrete.match(/[A-Z]/g) ?? []).length;
+  return /\d/.test(concrete) || upperCount >= 2;
+}
 
 /** Check whether a hyphenated ASCII token is allowed inside a Chinese database (/BA). */
 export function isChineseDbTechHyphenToken(rawTerm) {
   const clean = stripOuterQuotes(rawTerm);
   const lower = clean.toLowerCase();
   if (!lower.includes("-")) return false;
-  return CHINESE_DB_HYPHEN_TECH_ALLOW.has(lower) || /^[A-Z0-9]{1,5}-[A-Z0-9]{1,6}$/.test(clean);
+  return CHINESE_DB_HYPHEN_TECH_ALLOW.has(lower) || PURE_ACRONYM_HYPHEN_RE.test(clean);
 }
 
 /** Check whether a hyphenated ASCII token is an allowed technical unit (rejecting non-exemptable noise suffixes). */
@@ -77,24 +65,16 @@ export function isValidEnglishHyphenToken(rawTerm) {
   const lower = stripOuterQuotes(rawTerm).toLowerCase();
   if (!lower.includes("-") || ENGLISH_NON_EXEMPTABLE_SUFFIX_RE.test(lower)) return false;
   if (ENGLISH_VALID_HYPHEN_EXACT.has(lower)) return true;
-  if (lower.split("-").filter(Boolean).length > 3) return false;
+  const parts = lower.split("-").filter(Boolean);
+  if (parts.length === 3 && parts[1] === "to" && /^[a-z0-9]+$/.test(parts[0]) && /^[a-z0-9]+$/.test(parts[2])) {
+    return true;
+  }
+  if (parts.length > 3) return false;
+  if (parts.length === 2 && /^[a-z0-9]{2,}$/.test(parts[0]) && ENGLISH_VALID_HYPHEN_MODIFIER_SUFFIXES.has(parts[1])) {
+    return true;
+  }
   return ENGLISH_VALID_HYPHEN_PREFIX_RE.test(lower);
 }
-
-const MEANING_STOP_ZH = new Set([
-  "用于", "装置", "方法", "系统", "具有", "特征", "控制", "其他", "或者", "以及", "包括",
-  "所述", "相关", "部分", "专门", "一般", "专用", "设备", "部件", "结构", "元件", "材料",
-  "过程", "步骤", "方式", "类型", "通过", "基于", "其中", "进行", "提供", "使用", "适用",
-  "专门适用", "不含", "列入", "此组", "小类", "大组", "小组",
-]);
-
-const MEANING_STOP_EN = new Set([
-  "the", "for", "with", "and", "of", "in", "to", "by", "from", "using", "method", "methods",
-  "apparatus", "device", "devices", "system", "systems", "means", "thereof", "having",
-  "comprising", "other", "not", "provided", "elsewhere", "characterised", "characterized",
-  "details", "arrangements", "arrangement", "adapted", "specially", "general", "relates",
-  "relating", "including", "type", "such", "being", "than", "into", "onto", "that", "which",
-]);
 
 function stripOuterQuotes(raw) {
   const s = String(raw ?? "").trim();
@@ -185,7 +165,61 @@ export function checkAtomicTerm(rawTerm, { lang = "auto", knownAtomicTerms = nul
         };
       }
     }
-    if (hanLen <= 2 || CHINESE_LEXICALIZED_ATOMIC.has(clean)) return { ok: true };
+    if (clean.includes("++") || clean.includes("*")) {
+      return {
+        ok: false,
+        rule: "FORBIDDEN_WILDCARD",
+        exemptable: false,
+        detail: `Chinese wildcard pattern '${clean}' contains invalid wildcard sequence.`,
+        hint: "Use single '+', '?', or '#' wildcards only (never '*' or '++').",
+      };
+    }
+    if (hanLen <= 2 || CHINESE_LEXICALIZED_ATOMIC.has(clean)) {
+      if (/[+?#]/.test(clean) && hanLen < 2) {
+        const asciiConcrete = clean.replace(/[+?#\-]/g, "").replace(HAN_GLOBAL_RE, "");
+        const minAcronym = WORKFLOW_CONFIG.queryCompiler.minAcronymWildcardPrefixLength;
+        const hasStrongAcronym = asciiConcrete.length >= minAcronym
+          && (/\d/.test(asciiConcrete) || (asciiConcrete.match(/[A-Z]/g) ?? []).length >= 2);
+        if (!hasStrongAcronym) {
+          return {
+            ok: false,
+            rule: "OVERBROAD_WILDCARD_STEM",
+            exemptable: false,
+            detail: `Chinese wildcard pattern '${clean}' requires at least 2 concrete Han characters.`,
+            hint: "Include at least 2 Han characters around '?', '#', or '+' (e.g. '图像?处理', '发光#极管', '第#阈值').",
+          };
+        }
+      }
+      return { ok: true };
+    }
+
+    // Handle Chinese single-concept wildcard patterns (e.g. 图像?处理, 发光#极管, 第#阈值, 传感?器)
+    // before running Intl.Segmenter, which otherwise splits on '?', '#', or '+' and false-positives.
+    if (/[+?#]/.test(clean)) {
+      const strippedHan = clean.replace(/[+?#]/g, "");
+      if (NON_EXEMPTABLE_SUFFIX_RE.test(strippedHan)) {
+        return {
+          ok: false,
+          rule: "COMPOUND_TERM_DETECTED",
+          exemptable: false,
+          detail: `Chinese wildcard pattern '${clean}' ends with a non-exemptable generic result suffix.`,
+          hint: "Remove generic result suffixes and split into atomic concepts.",
+        };
+      }
+      if (CHINESE_LEXICALIZED_ATOMIC.has(strippedHan) || hanLen <= WORKFLOW_CONFIG.queryCompiler.maxChineseWildcardHanLength) {
+        return { ok: true };
+      }
+      if (exemptionMap?.has(clean.toLowerCase())) {
+        return { ok: true, exempted: true };
+      }
+      return {
+        ok: false,
+        rule: "COMPOUND_TERM_DETECTED",
+        exemptable: true,
+        detail: `Chinese wildcard pattern '${clean}' exceeds max concrete Han length (${WORKFLOW_CONFIG.queryCompiler.maxChineseWildcardHanLength}).`,
+        hint: "Split into two shorter units connected with nD/nW.",
+      };
+    }
 
     const parts = segmentChineseWords(clean);
     const multiParts = parts.filter((p) => p.length >= 2);
@@ -240,9 +274,27 @@ export function checkAtomicTerm(rawTerm, { lang = "auto", knownAtomicTerms = nul
     };
   }
   if (clean.includes("-")) {
+    if (clean.includes("++") || clean.includes("*")) {
+      return {
+        ok: false,
+        rule: "FORBIDDEN_WILDCARD",
+        exemptable: false,
+        detail: `Hyphenated term '${clean}' contains invalid wildcard sequence.`,
+        hint: "Use single '+', '?', or '#' wildcards only (never '*' or '++').",
+      };
+    }
     const lower = clean.toLowerCase();
-    const hasStrictSuffix = ENGLISH_NON_EXEMPTABLE_SUFFIX_RE.test(lower);
-    if (!hasStrictSuffix && isValidEnglishHyphenToken(lower)) {
+    const strippedLower = lower.replace(/[+?#]/g, "");
+    const hasStrictSuffix = ENGLISH_NON_EXEMPTABLE_SUFFIX_RE.test(lower)
+      || ENGLISH_NON_EXEMPTABLE_SUFFIX_RE.test(strippedLower);
+    if (
+      !hasStrictSuffix
+      && (
+        isValidEnglishHyphenToken(lower)
+        || (strippedLower !== lower && isValidEnglishHyphenToken(strippedLower))
+        || (lang === "zh" && isAllowedChineseDbAsciiWildcard(clean))
+      )
+    ) {
       return { ok: true };
     }
     const exemptable = !hasStrictSuffix;
@@ -288,6 +340,7 @@ export function findOrSubsumptions(rawTerms, { isChinese = false } = {}) {
       if (bothHan) {
         if (b.includes(a)) {
           hits.push({
+            kind: "han_substring",
             broader: a,
             narrower: b,
             reason: `'${a}' is a substring of '${b}', so '${b}' is completely absorbed (or '${a}' is overly broad).`,
@@ -301,6 +354,7 @@ export function findOrSubsumptions(rawTerms, { isChinese = false } = {}) {
         const re = wildcardPatternToRegex(a);
         if (re.test(b)) {
           hits.push({
+            kind: "ascii_wildcard",
             broader: a,
             narrower: b,
             reason: `Wildcard stem '${a}' already matches '${b}'.`,
@@ -312,6 +366,7 @@ export function findOrSubsumptions(rawTerms, { isChinese = false } = {}) {
         const wordRe = new RegExp(`(?:^|\\s)${escapeRegExp(a)}(?:$|\\s)`, "i");
         if (wordRe.test(b)) {
           hits.push({
+            kind: "word_phrase",
             broader: a,
             narrower: b,
             reason: `'${a}' already matches '${b}' as a whole-word constituent.`,

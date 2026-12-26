@@ -1,69 +1,41 @@
+import { WORKFLOW_CONFIG } from "./config.mjs";
+import { compileCompoundOperand } from "./query-craft.mjs";
+import {
+  addViolation,
+  checkLanguage,
+  countHan,
+  formatFusionTerm,
+  HAN_RE,
+  stripQuotes,
+  validateTermSyntax,
+} from "./query-syntax.mjs";
 import {
   buildExemptionMap,
   checkAtomicTerm,
   findCooccurringPairs,
   findOrSubsumptions,
-  isChineseDbTechHyphenToken,
 } from "./term-hygiene.mjs";
 
-export const TEXT_FIELD_BY_DB = Object.freeze({
-  CNTXT: "BA",
-  ENTXTC: "BA",
-  ENTXT: "BA",
-  DWPI: "BI",
-  VEN: "BI",
-});
-export const CHINESE_DBS = new Set(["CNTXT", "ENTXTC"]);
-export const ENGLISH_DBS = new Set(["ENTXT", "DWPI", "VEN"]);
+export { addViolation, checkLanguage, countHan, formatFusionTerm, stripQuotes, validateTermSyntax };
+
+export const TEXT_FIELD_BY_DB = Object.freeze(
+  Object.fromEntries(Object.entries(WORKFLOW_CONFIG.databases).map(([code, entry]) => [code, entry.defaultTextField])),
+);
+export const CHINESE_DBS = new Set(
+  Object.entries(WORKFLOW_CONFIG.databases).filter(([, entry]) => entry.language === "zh").map(([code]) => code),
+);
+export const ENGLISH_DBS = new Set(
+  Object.entries(WORKFLOW_CONFIG.databases).filter(([, entry]) => entry.language === "en").map(([code]) => code),
+);
 export const CPC_ONLY_RE = /^(?:Y\d{2}[A-Z](?:$|\/|\d)|[A-HY]\d{2}[A-Z]2\d{3}\/)/i;
 export const CLASS_CODE_SHAPE_RE = /^[A-HY]\d{2}[A-Z](?:[A-Z0-9]*(?:\/\d+)?)?$/i;
 
 const PROX_NUM_RE = /^=?([1-9]\d*)([DW])$/i;
 const SIMPLE_OP_RE = /^(?:OR|S|P|F|W|D)$/i;
+const EXCLUSION_OPS = new Set(WORKFLOW_CONFIG.queryCompiler.allowedExclusionOperators);
 const TIGHT_PROX_OP_RE = /^(?:=?[1-9]\d*)?[DW]$|^S$/i;
-const RESERVED_WORD_RE = /^(?:AND|OR|XOR|NOT|NOTF|NOTP|NOTS|NOTL|F|P|L|S|W|D|PD|AD|=?[1-9]\d*[WD])$/i;
-const CONTROL_CHAR_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F]/;
-const HTML_TAG_RE = /<\/?(?:br|p|div|span|table|tr|td|th|a|b|i|u|em|strong|script|style|html|body|xml|pre|code|h[1-6]|ul|ol|li|hr|img)(?:\s[^<>]*)?\/?>|<\/[a-z][a-z0-9]*>/i;
-const FORBIDDEN_TERM_CHAR_RE = /[()"/:;,<>\\]/;
-const CLASS_PREFIX_RE = /^(?:IPC|CPC|IC)\s*:/i;
-const HAN_RE = /\p{Script=Han}/u;
-const HAN_GLOBAL_RE = /\p{Script=Han}/gu;
-const CHEM_FORMULA_RE = /^(?:[A-Z][a-z]?\d*){2,}$/;
-const MIXED_CASE_TECH_RE = /^(?:[a-z]{1,2}[A-Z]{2,}[A-Za-z0-9]*)$/;
-const MIXED_CASE_TECH_ALLOW = new Set([
-  "wifi", "lifepo4", "nacl", "naoh", "gaas", "mrna", "sirna", "mirna", "cdna", "mabs", "scfv",
-  "lora", "saas", "relu", "lidar", "grpc", "ios", "macos", "mmwave", "finfet", "nmos", "pmos",
-  "qpcr", "dpcr", "enodeb", "gnodeb", "pytorch", "graphql", "oauth", "modbus",
-  "ph", "mm", "cm", "nm", "um", "km", "kg", "mg", "ug", "ng", "pg", "ms", "ns", "us", "ml",
-  "ul", "nl", "mol", "mmol", "umol", "nmol", "pmol", "ppm", "ppb", "rpm", "db", "mbar", "torr",
-  "psi", "hz", "khz", "mhz", "ghz", "pa", "kpa", "mpa", "gpa", "kv", "mv", "ma", "kw", "mw",
-  "kwh", "mwh", "kvar", "ev", "dc", "ac", "rf", "ir", "uv", "igbt", "mosfet", "cmos", "soc",
-  "cnn", "rnn", "pcr", "crispr",
-]);
-export const MAX_OPERAND_DEPTH = 3;
-export const MAX_UNIT_TERMS = 10;
-
-export function addViolation(violations, rule, detail, hint, context = undefined) {
-  const entry = { rule, detail, hint };
-  if (context !== undefined && context !== "") entry.context = context;
-  violations.push(entry);
-}
-
-export function stripQuotes(raw) {
-  const s = String(raw ?? "").trim();
-  return s.length >= 2 && s.startsWith('"') && s.endsWith('"') ? s.slice(1, -1).trim() : s;
-}
-
-export function countHan(text) {
-  return (String(text).match(HAN_GLOBAL_RE) ?? []).length;
-}
-
-export function formatFusionTerm(raw, { quoteSpaces = false } = {}) {
-  const clean = stripQuotes(raw);
-  const needsQuote = (quoteSpaces ? /[\s\-/;=<>(),.:]/ : /[-/;=<>]/).test(clean)
-    || RESERVED_WORD_RE.test(clean);
-  return needsQuote ? `"${clean}"` : clean;
-}
+export const MAX_OPERAND_DEPTH = WORKFLOW_CONFIG.queryCompiler.maxOperandDepth;
+export const MAX_UNIT_TERMS = WORKFLOW_CONFIG.queryCompiler.maxUnitTerms;
 
 export function inferClassCodeDepth(code) {
   const clean = String(code ?? "").toUpperCase();
@@ -78,105 +50,61 @@ function lookupOwners(map, term) {
   return map.get(lower) ?? map.get(lower.replace(/[+?#]+$/g, ""));
 }
 
-export function checkLanguage(clean, { database, isChineseDb, isEnglishDb, violations, context, allowChinese = false }) {
-  if (CONTROL_CHAR_RE.test(clean) || HTML_TAG_RE.test(clean)) {
-    addViolation(violations, "FORBIDDEN_MARKUP", `Term '${clean}' contains HTML or control characters.`, "Remove markup and control characters.", context);
-    return false;
-  }
-  if (clean.includes("*")) {
-    addViolation(violations, "FORBIDDEN_WILDCARD", `Term '${clean}' uses forbidden '*' wildcard.`, "Use '+' (0+ chars), '?' (0 or 1 char), or '#' (1 char) instead of '*'.", context);
-    return false;
-  }
-  if (isChineseDb && !allowChinese) {
-    const hasEnWild = /[A-Za-z][A-Za-z0-9-]*[+?#]/.test(clean);
-    const isExemptTech = !hasEnWild && (
-      MIXED_CASE_TECH_ALLOW.has(clean.toLowerCase())
-      || MIXED_CASE_TECH_RE.test(clean)
-      || CHEM_FORMULA_RE.test(clean)
-      || isChineseDbTechHyphenToken(clean)
-    );
-    const hasLowerWord = !isExemptTech && !HAN_RE.test(clean) && /^[a-z][a-z-]*[a-z]$/.test(clean);
-    const hasMixedWord = !isExemptTech && !HAN_RE.test(clean) && /[a-z]/.test(clean) && /^[A-Za-z][A-Za-z-]*[A-Za-z]$/.test(clean) && clean.replace(/-/g, "").length >= 4;
-    if (hasEnWild || hasLowerWord || hasMixedWord) {
-      addViolation(
-        violations,
-        "DATABASE_LANGUAGE_MISMATCH",
-        `English term or wildcard '${clean}' cannot be used in Chinese database ${database} (/BA).`,
-        `Use Chinese terms in ${database} (/BA); uppercase acronyms, scientific mixed-case tokens, chemical formulas, and SI units are allowed.`,
-        context,
-      );
-      return false;
-    }
-  }
-  if (isEnglishDb && !allowChinese && HAN_RE.test(clean)) {
-    addViolation(
-      violations,
-      "DATABASE_LANGUAGE_MISMATCH",
-      `Chinese term '${clean}' cannot be used in English database ${database}.`,
-      `Use English terms/stems (e.g. 'cluster+', 'vibrat+') in ${database}.`,
-      context,
-    );
-    return false;
-  }
-  return true;
-}
-
-export function validateTermSyntax(clean, { violations, context }) {
-  if (CONTROL_CHAR_RE.test(clean) || HTML_TAG_RE.test(clean)) {
-    addViolation(violations, "FORBIDDEN_MARKUP", `Term '${clean}' contains HTML or control characters.`, "Remove markup and control characters.", context);
-    return false;
-  }
-  if (/\s/u.test(clean)) {
-    addViolation(violations, "COMPOSITE_OR_DELIMITER", `Term '${clean}' contains whitespace.`, "Split into individual units linked with nD/nW.", context);
-    return false;
-  }
-  if (CLASS_PREFIX_RE.test(clean)) {
-    addViolation(violations, "FORBIDDEN_CLASS_PREFIX", `Term '${clean}' contains a classification prefix.`, "Put classification codes in class_blocks, not text terms.", context);
-    return false;
-  }
-  if (/^#\d+$/.test(clean)) {
-    addViolation(violations, "HISTORY_REFERENCE", `History reference '${clean}' is not supported.`, "Use self-contained text terms.", context);
-    return false;
-  }
-  if (FORBIDDEN_TERM_CHAR_RE.test(clean)) {
-    addViolation(violations, "COMPOSITE_OR_DELIMITER", `Term '${clean}' contains disallowed syntax characters.`, "Remove parentheses, quotes, slashes, colons, commas, or comparison operators.", context);
-    return false;
-  }
-  return true;
-}
-
-export function validateOperator(rawOp, { level, isChineseDb, violations, context }) {
+export function validateOperator(rawOp, { level, isChineseDb, violations, context, allowExclusionOp = false }) {
   const op = String(rawOp ?? "").trim().toUpperCase();
   if (!op) {
-    addViolation(violations, "INVALID_OPERATOR", "Phrase/block operator is required when multiple operands are present.", "Use nD, nW, =nW, =nD, S, P, F, or OR (never AND inside a phrase).", context);
-    return { op: null, isProximity: false };
+    addViolation(violations, "INVALID_OPERATOR", "Phrase/block operator is required when multiple operands are present.", "Use nD, nW, =nW, =nD, S, P, F, OR, or binary NOTS/NOTP/NOTF.", context);
+    return { op: null, isProximity: false, isExclusion: false };
+  }
+  if (EXCLUSION_OPS.has(op)) {
+    if (!allowExclusionOp) {
+      addViolation(violations, "INVALID_PHRASE_OPERATOR", `Exclusion operator '${op}' is only allowed at a binary phrase or text_blocks[].exclude_within.`, "Wrap target and excluded operands in a binary phrase with exactly 2 operands.", context);
+      return { op: null, isProximity: false, isExclusion: false };
+    }
+    return { op, isProximity: false, isExclusion: true };
   }
   if (op === "AND" || op === "NOT" || op === "XOR") {
-    addViolation(violations, "INVALID_PHRASE_OPERATOR", `Operator '${op}' is not allowed inside a phrase or decomposed concept.`, "Use nD/nW/S/P for intra-concept units; put separate concepts in separate top-level text_blocks (joined with AND).", context);
-    return { op: null, isProximity: false };
+    addViolation(violations, "INVALID_PHRASE_OPERATOR", `Operator '${op}' is not allowed inside a phrase or decomposed concept.`, "Use nD/nW/S/P for intra-concept units or NOTS/NOTP/NOTF for local exclusion; put separate concepts in separate top-level text_blocks (joined with AND).", context);
+    return { op: null, isProximity: false, isExclusion: false };
   }
   const numMatch = PROX_NUM_RE.exec(op);
   if (!numMatch && !SIMPLE_OP_RE.test(op)) {
-    addViolation(violations, "INVALID_OPERATOR", `Unsupported phrase operator '${rawOp}'.`, "Use nD, nW, =nW, =nD, S, P, F, or OR.", context);
-    return { op: null, isProximity: false };
+    addViolation(violations, "INVALID_OPERATOR", `Unsupported phrase operator '${rawOp}'.`, "Use nD, nW, =nW, =nD, S, P, F, OR, NOTS, NOTP, or NOTF.", context);
+    return { op: null, isProximity: false, isExclusion: false };
   }
+  const proxCaps = WORKFLOW_CONFIG.queryCompiler.proximityCaps[level] ?? {};
   if (level === "L1") {
     if (op === "F") {
-      addViolation(violations, "PROXIMITY_OUT_OF_LEVEL_RANGE", "Operator 'F' is too wide for L1 narrow queries.", "Use nD/nW (CN <=10, EN <=20) in L1, or switch level to L2/L3.", context);
+      addViolation(violations, "PROXIMITY_OUT_OF_LEVEL_RANGE", "Operator 'F' is too wide for L1 narrow queries.", "Use nD/nW in L1, or switch level to L2/L3.", context);
     } else if (numMatch) {
       const dist = Number(numMatch[1]);
-      const cap = isChineseDb ? 10 : 20;
-      if (dist > cap) {
+      const cap = isChineseDb ? proxCaps.zh : proxCaps.en;
+      if (cap !== null && dist > cap) {
         addViolation(violations, "PROXIMITY_OUT_OF_LEVEL_RANGE", `L1 distance '${op}' exceeds recommended cap (${cap}) for ${isChineseDb ? "Chinese" : "English"} queries.`, `Use distance <= ${cap} in L1, or switch level to L2/L3.`, context);
       }
     }
-  } else if (level === "L2" && isChineseDb && numMatch) {
+  } else if (level === "L2" && numMatch) {
     const dist = Number(numMatch[1]);
-    if (dist > 15) {
-      addViolation(violations, "PROXIMITY_OUT_OF_LEVEL_RANGE", `L2 Chinese distance '${op}' exceeds cap (15).`, "Use <= 15D/W, or S/P/F in L2/L3.", context);
+    const cap = isChineseDb ? proxCaps.zh : proxCaps.en;
+    if (cap !== null && dist > cap) {
+      addViolation(violations, "PROXIMITY_OUT_OF_LEVEL_RANGE", `L2 ${isChineseDb ? "Chinese" : "English"} distance '${op}' exceeds cap (${cap}).`, `Use <= ${cap}D/W, or S/P/F in L2/L3.`, context);
     }
   }
-  return { op, isProximity: TIGHT_PROX_OP_RE.test(op) };
+  return { op, isProximity: TIGHT_PROX_OP_RE.test(op), isExclusion: false };
+}
+
+function autoPruneAsciiWildcardSubsumptions(cleaned, { isChineseDb, warnings, context }) {
+  if (!WORKFLOW_CONFIG.queryCompiler.autoPruneWildcardSubsumptions || cleaned.length <= 1) return cleaned;
+  const subsumptions = findOrSubsumptions(cleaned, { isChinese: isChineseDb });
+  const toDrop = new Set();
+  for (const sub of subsumptions) {
+    if (sub.kind === "ascii_wildcard") {
+      toDrop.add(sub.narrower.toLowerCase());
+      warnings.push(`AUTO_PRUNED_WILDCARD_SUBSUMPTION (${context}): Dropped redundant literal '${sub.narrower}' because wildcard stem '${sub.broader}' already covers it.`);
+    }
+  }
+  if (toDrop.size === 0) return cleaned;
+  return cleaned.filter((t) => !toDrop.has(t.toLowerCase()));
 }
 
 function checkOrPairHygiene(cleaned, { ctx, isChineseDb, violations, warnings, context, confirmCooccur = "", allowUnitMerge = "", allowCrossElement = "" }) {
@@ -244,11 +172,12 @@ function checkUnitTerms(node, state, depth) {
   }
 
   const uniqueReason = String(node?.unique_term_reason ?? "").trim();
+  const hasWildcardTerm = rawTerms.length === 1 && /[+?#]/.test(String(rawTerms[0] ?? ""));
   if (rawTerms.length === 1) {
-    if (isSingleUnitBlock) {
+    if (isSingleUnitBlock && !state.inExclusionBranch) {
       addViolation(violations, "BARE_SINGLE_WORD_BLOCK", `Text block consists of a single bare term '${rawTerms[0]}'.`, "Expand with 2-5 synonyms or combine with another atomic unit via nD/nW/S.", context);
-    } else if (!uniqueReason) {
-      addViolation(violations, "BARE_SINGLE_WORD_UNIT", `Unit '${label}' contains only 1 term ('${rawTerms[0]}') without unique_term_reason.`, "Add synonyms (usually 2-5), or provide unique_term_reason if this is a unique domain term.", context);
+    } else if (!uniqueReason && !hasWildcardTerm && !state.inExclusionBranch) {
+      addViolation(violations, "BARE_SINGLE_WORD_UNIT", `Unit '${label}' contains only 1 term ('${rawTerms[0]}') without unique_term_reason.`, "Add synonyms (usually 2-5), use a wildcard stem (e.g. 'vibrat+'), or provide unique_term_reason if this is a unique domain term.", context);
     }
   }
 
@@ -289,7 +218,11 @@ function checkUnitTerms(node, state, depth) {
     cleaned.push(t);
   }
 
-  checkOrPairHygiene(cleaned, {
+  const pruned = autoPruneAsciiWildcardSubsumptions(cleaned, { isChineseDb, warnings, context });
+  if (pruned.length === 1 && rawTerms.length > 1 && isSingleUnitBlock && !state.inExclusionBranch) {
+    addViolation(violations, "BARE_SINGLE_WORD_BLOCK", `Text block collapsed to a single bare term '${pruned[0]}' after pruning redundant terms.`, "Expand with distinct synonyms or combine with another atomic unit via nD/nW/S.", context);
+  }
+  checkOrPairHygiene(pruned, {
     ctx,
     isChineseDb,
     violations,
@@ -300,10 +233,12 @@ function checkUnitTerms(node, state, depth) {
     allowCrossElement: String(node?.allow_cross_element_reason ?? "").trim(),
   });
 
-  const formatted = cleaned.map((t) => formatFusionTerm(t));
+  const formatted = pruned.map((t) => formatFusionTerm(t));
   const rendered = formatted.length === 1 ? formatted[0] : `(${formatted.join(" OR ")})`;
-  unitStats.push({ label, role, terms: cleaned });
-  return { rendered, terms: cleaned, orTerms: cleaned, roles: [role] };
+  if (!state.inExclusionBranch) {
+    unitStats.push({ label, role, terms: pruned });
+  }
+  return { rendered, terms: pruned, orTerms: pruned, roles: [role] };
 }
 
 export function compileOperand(node, state, depth) {
@@ -320,6 +255,9 @@ export function compileOperand(node, state, depth) {
     addViolation(state.violations, "L1_EFFECT_OR_PROBLEM_FORBIDDEN", `Operand '${node.label ?? depth}' uses role='${nodeRole}' in L1 narrow query.`, "Move problem/effect operands to L3.");
   }
 
+  if (node.kind === "compound") {
+    return compileCompoundOperand(node, state, depth);
+  }
   if (node.kind === "unit" || (!node.kind && Array.isArray(node.terms))) {
     return checkUnitTerms(node, state, depth);
   }
@@ -329,16 +267,27 @@ export function compileOperand(node, state, depth) {
       addViolation(state.violations, "INVALID_OPERAND", `Phrase '${node.label ?? ""}' requires at least 2 operands.`, "Provide >=2 operands or use kind='unit' directly.");
       return { rendered: "", terms: [], roles: [] };
     }
-    const { op, isProximity } = validateOperator(node.operator, {
+    const { op, isProximity, isExclusion } = validateOperator(node.operator, {
       level: state.level,
       isChineseDb: state.isChineseDb,
       violations: state.violations,
       context: `phrase:${node.label ?? depth}`,
+      allowExclusionOp: true,
     });
+    if (isExclusion && operands.length !== 2) {
+      addViolation(state.violations, "INVALID_OPERAND", `Exclusion phrase '${node.label ?? ""}' (${op}) must have exactly 2 operands: [positive, excluded].`, "Combine multiple excluded concepts with OR inside operands[1].");
+      return { rendered: "", terms: [], roles: [] };
+    }
     const childInProximity = Boolean(state.inProximityPhrase) || isProximity;
-    const childResults = operands.map((child) => compileOperand(
+    const childResults = operands.map((child, idx) => compileOperand(
       child,
-      { ...state, defaultRole: nodeRole, isSingleUnitBlock: false, inProximityPhrase: childInProximity },
+      {
+        ...state,
+        defaultRole: nodeRole,
+        isSingleUnitBlock: false,
+        inProximityPhrase: childInProximity,
+        inExclusionBranch: Boolean(state.inExclusionBranch) || (isExclusion && idx === 1),
+      },
       depth + 1,
     ));
 
