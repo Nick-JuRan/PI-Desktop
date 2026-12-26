@@ -5,21 +5,27 @@
  * history creation occurs, returning all detected violations in one pass.
  */
 
-const TEXT_FIELD_BY_DB = Object.freeze({
-  CNTXT: "BA",
-  ENTXTC: "BA",
-  ENTXT: "BA",
-  DWPI: "BI",
-  VEN: "BI",
-});
+import { readFileSync } from "node:fs";
 
-const ENGLISH_DBS = new Set(["ENTXT", "DWPI", "VEN"]);
-const CHINESE_DBS = new Set(["CNTXT", "ENTXTC"]);
+const LINTER_POLICY = JSON.parse(readFileSync(new URL("../config/linter-policy.json", import.meta.url), "utf8"));
+const DB_POLICIES = LINTER_POLICY.databases;
+const TEXT_FIELD_BY_DB = Object.freeze(
+  Object.fromEntries(Object.entries(DB_POLICIES).map(([code, entry]) => [code, entry.defaultTextField])),
+);
+const ENGLISH_DBS = new Set(
+  Object.entries(DB_POLICIES).filter(([, entry]) => entry.language === "en").map(([code]) => code),
+);
+const CHINESE_DBS = new Set(
+  Object.entries(DB_POLICIES).filter(([, entry]) => entry.language === "zh").map(([code]) => code),
+);
+const ALL_TEXT_FIELDS = new Set(
+  Object.values(DB_POLICIES).flatMap((entry) => entry.allowedTextFields),
+);
 const KEYWORD_OPERATORS = new Set(["AND", "OR", "XOR", "NOT", "NOTF", "NOTP", "NOTS", "NOTL"]);
 const SINGLE_LETTER_OPS = new Set(["F", "P", "L", "S", "W", "D"]);
 
-const FIELD_SUFFIX_RE = /\/(?:(?:HIGH|LOW|SAME)\/(?:IC|CPC)|BA|BI|IC|CPC|PA|IN|PN)$/i;
-const GROUP_SUFFIX_RE = /^\/(?:(?:HIGH|LOW|SAME)\/(?:IC|CPC)|BA|BI|IC|CPC|PA|IN|PN)(?=$|[\s()])/i;
+const FIELD_SUFFIX_RE = /\/(?:(?:HIGH|LOW|SAME)\/(?:IC|CPC)|CLMS|BA|BI|TI|AB|TX|IC|CPC|PA|IN|PN)$/i;
+const GROUP_SUFFIX_RE = /^\/(?:(?:HIGH|LOW|SAME)\/(?:IC|CPC)|CLMS|BA|BI|TI|AB|TX|IC|CPC|PA|IN|PN)(?=$|[\s()])/i;
 const CLASS_CODE_SHAPE_RE = /^[A-HY]\d{2}[A-Z](?:[A-Z0-9]*(?:\/\d+)?)?$/i;
 const CPC_ONLY_CODE_RE = /^(?:Y\d{2}[A-Z](?:$|\/|\d)|[A-HY]\d{2}[A-Z]2\d{3}(?:$|\/))/i;
 const STRICT_DATE_LITERAL_RE = /^"(\d{4})\.(\d{2})\.(\d{2})"$/;
@@ -31,29 +37,36 @@ const HAN_RE = /\p{Script=Han}/u;
 const CLASS_PREFIX_RE = /(?:^|[\s(])(IPC|CPC|IC)\s*:/gi;
 const SPACE_IN_CLASS_RE = /(?:^|[\s(])([A-HY]\s+\d{2}[A-Z]\d*(?:\/\d+(?:\/(?:HIGH|LOW|SAME))?(?:\/(?:IC|CPC))?|\/(?:(?:HIGH|LOW|SAME)\/)?(?:IC|CPC))(?=$|[\s)])|[A-HY]\d{2}[A-Z]\d*\s+\d+(?![A-Za-z])(?:\/\s*\d+)?(?:\/(?:HIGH|LOW|SAME))?(?:\/(?:IC|CPC))?|[A-HY]\d{2}[A-Z]\d+\s*\/\s+\d+|[A-HY]\d{2}[A-Z]\d+\s+\/\s*\d+|[A-HY]\d{2}[A-Z][A-Z0-9]*\/\d+\s+\/(?:(?:HIGH|LOW|SAME)\/)?(?:IC|CPC))/gi;
 const QUOTED_BOOLEAN_RE = /(?:[\s)])(?:AND|OR|XOR|NOT|NOTF|NOTP|NOTS|NOTL)(?:[\s(])|\s+(?:=[1-9]\d*[WD]|[1-9]\d*W|(?!2D\b|3D\b)[1-9]\d*D)\s+|\s+[FSPL]\s+/;
-const QUOTED_FIELD_RE = /\/(?:(?:HIGH|LOW|SAME)\/(?:IC|CPC)|BA|BI|IC|CPC|PA|IN|PN)(?=$|[\s)])/i;
-const MIXED_CASE_TECH_ALLOW = new Set([
-  "wifi", "lifepo4", "nacl", "naoh", "gaas", "mrna", "sirna", "mirna", "cdna", "mabs", "scfv",
-  "lora", "saas", "relu", "lidar", "grpc", "ios", "macos", "mmwave", "finfet", "nmos", "pmos",
-  "qpcr", "dpcr", "enodeb", "gnodeb", "pytorch", "graphql", "oauth", "modbus",
-  "ph", "mm", "cm", "nm", "um", "km", "kg", "mg", "ug", "ng", "pg", "ms", "ns", "us", "ml",
-  "ul", "nl", "mol", "mmol", "umol", "nmol", "pmol", "ppm", "ppb", "rpm", "db", "mbar", "torr",
-  "psi", "hz", "khz", "mhz", "ghz", "pa", "kpa", "mpa", "gpa", "kv", "mv", "ma", "kw", "mw",
-  "kwh", "mwh", "kvar", "ev", "dc", "ac", "rf", "ir", "uv", "igbt", "mosfet", "cmos", "soc",
-  "cnn", "rnn", "pcr", "crispr",
-]);
+const QUOTED_FIELD_RE = /\/(?:(?:HIGH|LOW|SAME)\/(?:IC|CPC)|CLMS|BA|BI|TI|AB|TX|IC|CPC|PA|IN|PN)(?=$|[\s)])/i;
+const MIXED_CASE_TECH_ALLOW = new Set((LINTER_POLICY.mixedCaseTechAllowlist ?? []).map((s) => s.toLowerCase()));
 const MIXED_CASE_TECH_RE = /^(?:[a-z]{1,2}[A-Z]{2,}[A-Za-z0-9]*)$/;
 const CHEM_FORMULA_RE = /^(?:[A-Z][a-z]?\d*){2,}$/;
-// Hyphenated technical tokens allowed inside Chinese databases (/BA); must stay aligned with patent-workflow term-hygiene.mjs.
-const CHINESE_DB_HYPHEN_TECH_ALLOW = new Set([
-  "x-ray", "o-ring", "wi-fi", "li-ion", "na-ion", "mg-ion", "zn-ion", "p-type", "n-type",
-  "crispr-cas9", "u-shaped", "t-shaped", "x-axis", "y-axis", "z-axis", "dc-dc", "ac-dc",
-  "dc-ac", "ac-ac", "high-k", "low-k", "pn-junction", "ti-6al-4v", "5g-a",
-]);
+// Hyphenated technical tokens allowed inside Chinese databases (/BA); kept aligned with patent-workflow config/term-lexicon.json.
+const CHINESE_DB_HYPHEN_TECH_ALLOW = new Set((LINTER_POLICY.chineseDbHyphenTechAllowlist ?? []).map((s) => s.toLowerCase()));
+const PURE_ACRONYM_HYPHEN_RE = /^[A-Z0-9]{1,6}(?:-[A-Z0-9]{1,6})+$/;
 function isChineseDbTechHyphenToken(term) {
-  const lower = String(term ?? "").toLowerCase();
+  const clean = String(term ?? "").trim();
+  const lower = clean.toLowerCase();
   if (!lower.includes("-")) return false;
-  return CHINESE_DB_HYPHEN_TECH_ALLOW.has(lower) || /^[A-Z0-9]{1,5}-[A-Z0-9]{1,6}$/.test(String(term ?? ""));
+  return CHINESE_DB_HYPHEN_TECH_ALLOW.has(lower) || PURE_ACRONYM_HYPHEN_RE.test(clean);
+}
+function isAllowedChineseDbAsciiWildcard(term) {
+  const clean = String(term ?? "").trim();
+  if (!clean || clean.includes("*") || !/[+?#]/.test(clean)) return false;
+  if (!/^[A-Za-z0-9][A-Za-z0-9+?#\-]*$/.test(clean) || clean.includes("++")) return false;
+  if (clean.includes("--") || clean.startsWith("-") || clean.endsWith("-")) return false;
+  const minPrefix = LINTER_POLICY.minAcronymWildcardPrefixLength ?? 2;
+  const stripped = clean.replace(/[+?#]/g, "");
+  if (!stripped || stripped.startsWith("-") || stripped.endsWith("-") || stripped.includes("--")) return false;
+  const concrete = stripped.replace(/-/g, "");
+  if (concrete.length < minPrefix) return false;
+  const beforePlus = clean.includes("+") ? clean.slice(0, clean.indexOf("+")).replace(/[?#\-]/g, "") : concrete;
+  if (beforePlus.length < minPrefix) return false;
+  if (stripped.includes("-")) {
+    return CHINESE_DB_HYPHEN_TECH_ALLOW.has(stripped.toLowerCase()) || PURE_ACRONYM_HYPHEN_RE.test(stripped);
+  }
+  const upperCount = (concrete.match(/[A-Z]/g) ?? []).length;
+  return /\d/.test(concrete) || upperCount >= 2;
 }
 
 /** Check whether a YYYY.MM.DD triple is a real Gregorian calendar date. */
@@ -72,17 +85,8 @@ function addViolation(violations, rule, detail, hint, snippet) {
   violations.push(entry);
 }
 
-const ULTRA_GENERIC_SINGLE_CHAR = new Set([
-  "化", "性", "的", "地", "得", "和", "与", "或", "及", "等", "其", "此", "该", "某",
-  "每", "各", "可", "者", "用", "本",
-]);
-
-const UNCONSTRAINED_GENERIC_SINGLE_CHAR = new Set([
-  "度", "率", "值", "量", "型", "法", "件", "体", "部", "具", "品", "物", "式",
-  "中", "内", "外", "上", "下", "前", "后", "左", "右", "高", "低", "大", "小",
-  "多", "少", "长", "短", "新", "旧", "好", "坏", "强", "弱", "快", "慢", "全",
-  "半", "总",
-]);
+const ULTRA_GENERIC_SINGLE_CHAR = new Set(LINTER_POLICY.ultraGenericSingleCharsZh ?? []);
+const UNCONSTRAINED_GENERIC_SINGLE_CHAR = new Set(LINTER_POLICY.unconstrainedGenericSingleCharsZh ?? []);
 
 function escapeRegExp(text) {
   return String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -112,7 +116,7 @@ function checkOrGroupHygiene(node, effectiveField, isChineseDb, isEnglishDb, vio
   for (const item of node.items) {
     if (item.type !== "leaf") continue;
     const itemField = item.suffix?.base ?? leafField;
-    if (itemField !== "BA" && itemField !== "BI") continue;
+    if (!ALL_TEXT_FIELDS.has(itemField)) continue;
     const term = cleanLeafTerm(item);
     if (!term) continue;
     const key = term.toLowerCase();
@@ -317,6 +321,17 @@ function checkFieldAgainstDatabase(field, expectedTextField, database, snippet, 
     addViolation(violations, "DATABASE_FIELD_MISMATCH", `Database ${database} requires /BI, not /BA.`, "Replace /BA with /BI for DWPI and VEN.", snippet);
   } else if (field === "BI" && expectedTextField === "BA") {
     addViolation(violations, "DATABASE_FIELD_MISMATCH", `Database ${database} requires /BA, not /BI.`, "Replace /BI with /BA for CNTXT, ENTXTC, and ENTXT.", snippet);
+  } else if (ALL_TEXT_FIELDS.has(field)) {
+    const policy = DB_POLICIES[database];
+    if (policy && !policy.allowedTextFields.includes(field)) {
+      addViolation(
+        violations,
+        "DATABASE_FIELD_MISMATCH",
+        `Field /${field} is not supported in database ${database} (allowed: ${policy.allowedTextFields.join(", ")}).`,
+        `Use /${policy.defaultTextField} (or /TI, /AB) in ${database}.`,
+        snippet,
+      );
+    }
   }
 }
 
@@ -391,7 +406,7 @@ function checkNode(node, inheritedField, ctx, depth, inProximity = false) {
     }
 
     if (!item.quoted) {
-      const isTextField = leafField === "BA" || leafField === "BI";
+      const isTextField = ALL_TEXT_FIELDS.has(leafField);
       if (/^#\d+$/.test(item.body) || (!isTextField && /^S\d+$/i.test(item.body)) || (!leafField && /^\d+$/.test(item.body))) {
         addViolation(violations, "HISTORY_REFERENCE", `History reference or bare integer operand is not supported: ${item.raw}.`, "Write the full self-contained expression inline; each tool call runs in a fresh session.", item.raw);
       }
@@ -415,22 +430,23 @@ function checkNode(node, inheritedField, ctx, depth, inProximity = false) {
       addViolation(violations, "CPC_ONLY_CODE_WITH_IC", `Classification code '${normalizedCode}' is CPC-only (Y section or 2000-series index) but uses /IC.`, `Change /IC to /CPC: ${normalizedCode}/CPC.`, item.raw);
     }
 
-    if (isChineseDb && leafField === "BA" && !(item.quoted && STRICT_DATE_LITERAL_RE.test(item.body))) {
+    if (isChineseDb && ALL_TEXT_FIELDS.has(leafField) && !(item.quoted && STRICT_DATE_LITERAL_RE.test(item.body))) {
       const cleanTerm = item.quoted ? item.body.slice(1, -1) : item.body.replace(FIELD_SUFFIX_RE, "");
-      const hasEnglishWildcard = /[A-Za-z][A-Za-z0-9-]*[+?#]/.test(cleanTerm);
-      const isExemptTech = !hasEnglishWildcard && (
+      const hasEnglishWildcard = /[+?#]/.test(cleanTerm) && /[A-Za-z0-9]/.test(cleanTerm) && !HAN_RE.test(cleanTerm);
+      const isExemptWildcardAcronym = hasEnglishWildcard && isAllowedChineseDbAsciiWildcard(cleanTerm);
+      const isExemptTech = isExemptWildcardAcronym || (!hasEnglishWildcard && (
         MIXED_CASE_TECH_ALLOW.has(cleanTerm.toLowerCase())
         || MIXED_CASE_TECH_RE.test(cleanTerm)
         || CHEM_FORMULA_RE.test(cleanTerm)
         || isChineseDbTechHyphenToken(cleanTerm)
-      );
+      ));
       const hasLowerWord = !isExemptTech && !HAN_RE.test(cleanTerm) && /^[a-z][a-z-]*[a-z]$/.test(cleanTerm);
       const hasMixedWord = !isExemptTech && !HAN_RE.test(cleanTerm) && /[a-z]/.test(cleanTerm) && /^[A-Za-z][A-Za-z-]*[A-Za-z]$/.test(cleanTerm) && cleanTerm.replace(/-/g, "").length >= 4;
-      if (hasEnglishWildcard || hasLowerWord || hasMixedWord) {
-        addViolation(violations, "DATABASE_LANGUAGE_MISMATCH", `English term or wildcard '${cleanTerm}' is used in Chinese database ${database} (/BA).`, `Use Chinese terms in ${database} (/BA); uppercase acronyms (e.g. SOC, LED, 3D) or chemical formulas are allowed.`, item.raw);
+      if ((hasEnglishWildcard && !isExemptWildcardAcronym) || hasLowerWord || hasMixedWord) {
+        addViolation(violations, "DATABASE_LANGUAGE_MISMATCH", `English term or wildcard '${cleanTerm}' is used in Chinese database ${database} (/${leafField}).`, `Use Chinese terms or uppercase/numeric technical acronym wildcards (e.g. MOS+, 5G+, Wi-?Fi) in ${database}.`, item.raw);
       }
       if (cleanTerm.length === 1 && (ULTRA_GENERIC_SINGLE_CHAR.has(cleanTerm) || (!childInProximity && UNCONSTRAINED_GENERIC_SINGLE_CHAR.has(cleanTerm)))) {
-        addViolation(violations, "ULTRA_GENERIC_SINGLE_CHAR", `Single character '${cleanTerm}' is too generic for standalone retrieval in ${database} (/BA).`, "Replace with specific 2-character domain terms or bind it inside an nD/nW proximity phrase.", item.raw);
+        addViolation(violations, "ULTRA_GENERIC_SINGLE_CHAR", `Single character '${cleanTerm}' is too generic for standalone retrieval in ${database} (/${leafField}).`, "Replace with specific 2-character domain terms or bind it inside an nD/nW proximity phrase.", item.raw);
       }
     }
 
@@ -480,7 +496,7 @@ function checkDateClauses(dateClauses, cutoffDate, violations) {
 export function lintBooleanQuery({ database, query, cutoffDate } = {}) {
   const violations = [];
   const rawDb = String(database ?? "").trim().toUpperCase();
-  const normalizedDb = rawDb === "CTTXT" ? "CNTXT" : rawDb;
+  const normalizedDb = LINTER_POLICY.databaseAliases?.[rawDb] ?? rawDb;
   const text = String(query ?? "");
   if (!text.trim()) {
     return {
