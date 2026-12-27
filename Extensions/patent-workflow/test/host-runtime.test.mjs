@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { register } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -139,5 +139,160 @@ test(
 
     const denied = audits.filter((entry) => entry.ok === false);
     assert.deepEqual(denied, []);
+  },
+);
+
+test(
+  "cross-process PluginRuntime grounding cache blocks fabricated and heading citations end-to-end",
+  { skip: (!effectiveRepoRoot || !sharedDistCurrent) && "desktop workspace deps are not built or are stale" },
+  async (t) => {
+    const dataDir = mkdtempSync(join(tmpdir(), "pi-pw-grnd-data-"));
+    const wsDir = mkdtempSync(join(tmpdir(), "pi-pw-grnd-ws-"));
+    const groundingTmp = mkdtempSync(join(tmpdir(), "pi-pw-grnd-tmp-"));
+    const prevDataDir = process.env.PI_DESKTOP_DATA_DIR;
+    const prevTemp = process.env.TEMP;
+    const prevTmp = process.env.TMP;
+    const prevTmpDir = process.env.TMPDIR;
+    process.env.PI_DESKTOP_DATA_DIR = dataDir;
+    process.env.TEMP = groundingTmp;
+    process.env.TMP = groundingTmp;
+    process.env.TMPDIR = groundingTmp;
+
+    const fsSettingsDir = join(dataDir, "plugins", "data", "local.fusion-search");
+    mkdirSync(fsSettingsDir, { recursive: true });
+    const exp = Math.floor(Date.now() / 1000) + 7200;
+    const token = `h.${Buffer.from(JSON.stringify({ exp })).toString("base64url")}.s`;
+    writeFileSync(join(fsSettingsDir, "settings.json"), JSON.stringify({ token }), "utf8");
+
+    const effDesktop = join(effectiveRepoRoot, "apps", "desktop");
+    register(pathToFileURL(join(effDesktop, "test", "helpers", "ts-import-hooks.mjs")));
+    const { PluginRuntime } = await import(pathToFileURL(join(effDesktop, "electron", "main", "plugin-runtime.ts")).href);
+
+    const mockHtml = `
+      <table>
+        <tr><td id="claim_title">权利要求</td></tr>
+        <tr><td id="claim_1">1.一种双层隔热保温杯壳体。</td></tr>
+        <tr><td id="description_title">说明书</td></tr>
+        <tr><td id="description_1">技术领域</td></tr>
+        <tr><td id="description_2">一种双层隔热保温杯壳体，用于减少热量散失。</td></tr>
+      </table>`;
+
+    const runtime = new PluginRuntime({
+      hostEntry: join(effDesktop, "electron", "main", "plugin-host-process.mjs"),
+      spawnProcess: forkPluginProcess,
+      getWorkspacePath: () => wsDir,
+      audit: () => {},
+      fetch: async () => ({
+        status: 200,
+        headers: {},
+        bodyText: JSON.stringify({ status: 200, t: { fullTextHtml: mockHtml }, message: null }),
+      }),
+    });
+    t.after(async () => {
+      for (const loaded of runtime.listLoaded()) await runtime.unload(loaded.manifest.id);
+      if (prevDataDir === undefined) delete process.env.PI_DESKTOP_DATA_DIR;
+      else process.env.PI_DESKTOP_DATA_DIR = prevDataDir;
+      if (prevTemp === undefined) delete process.env.TEMP;
+      else process.env.TEMP = prevTemp;
+      if (prevTmp === undefined) delete process.env.TMP;
+      else process.env.TMP = prevTmp;
+      if (prevTmpDir === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = prevTmpDir;
+      rmSync(dataDir, { recursive: true, force: true });
+      rmSync(wsDir, { recursive: true, force: true });
+      rmSync(groundingTmp, { recursive: true, force: true });
+    });
+
+    await runtime.loadFromPath(workflowExtDir);
+    await runtime.loadFromPath(fusionExtDir);
+
+    const tool = (name) => runtime.getTools().find((item) => item.name === name);
+    const ftText = await tool("plugin_local_fusion_search_fusion_full_text").execute(
+      { pnId: "CN20249999A" },
+      { sessionId: "g1", log: () => {} },
+    );
+    assert.equal(typeof ftText, "string");
+    assert.match(ftText, /双层隔热保温杯壳体/);
+    assert.equal(existsSync(join(groundingTmp, "pi-patent-fulltext-grounding-v1", "grounding.sqlite")), true);
+
+    const app = await tool("plugin_local_patent_workflow_pw_application").execute(
+      {
+        action: "save_application",
+        title: "保温杯壳体",
+        cutoff_date: "2024.06.01",
+        claims: [{ claim_no: 1, text: "一种双层隔热保温杯壳体。" }],
+        description: { technical_field: "日用品", background: "热量散失", summary: "双层壳体", drawings: "", embodiments: "双层隔热保温杯壳体实施例" },
+      },
+      { sessionId: "g1", log: () => {} },
+    );
+    assert.equal(app.ok, true);
+    await tool("plugin_local_patent_workflow_pw_charter").execute(
+      {
+        action: "save_feature_charter",
+        case_id: app.case_id,
+        claims: [{
+          claim_no: 1,
+          parent_claim_no: null,
+          features: [{ feature_id: "1.0", is_inventive_point: true, verbatim_text: "一种双层隔热保温杯壳体。", gist: "保温杯壳体" }],
+        }],
+      },
+      { sessionId: "g1", log: () => {} },
+    );
+    await tool("plugin_local_patent_workflow_pw_search_coord").execute(
+      {
+        action: "record_search_round",
+        case_id: app.case_id,
+        claim_no: 1,
+        database: "CNTXT",
+        round: 1,
+        query: 'A47J41/02/IC AND PD < "2024.06.01"',
+        session_id: "S-GRND-HOST",
+        total_hits: 20,
+      },
+      { sessionId: "g1", log: () => {} },
+    );
+    const claimed = await tool("plugin_local_patent_workflow_pw_reader_coord").execute(
+      {
+        action: "claim_documents",
+        case_id: app.case_id,
+        claim_no: 1,
+        database: "CNTXT",
+        round: 1,
+        shard_index: 1,
+        candidates: [{ pn_id: "CN20249999A", title: "双层隔热保温杯壳体" }],
+      },
+      { sessionId: "g1", log: () => {} },
+    );
+    const batchId = claimed.reader_batches[0].batch_id;
+    const baseEval = {
+      action: "record_evaluation",
+      case_id: app.case_id,
+      claim_no: 1,
+      database: "CNTXT",
+      batch_id: batchId,
+      doc_key: "CN20249999A",
+      outcome: "valuable",
+      doc_profile: { field_proximity: "same", problem_alignment: "same", d1_fitness: "strong" },
+    };
+
+    const badPara = await tool("plugin_local_patent_workflow_pw_reader_coord").execute(
+      { ...baseEval, evaluations: [{ feature_id: "1.0", status: "disclosed", paragraphs: ["[0099]"], summary: "壳体" }] },
+      { sessionId: "g1", log: () => {} },
+    );
+    assert.equal(badPara.ok, false);
+    assert.ok(badPara.error.violations.some((v) => v.rule === "PARAGRAPH_NOT_FOUND_IN_DOC"));
+
+    const badHeading = await tool("plugin_local_patent_workflow_pw_reader_coord").execute(
+      { ...baseEval, evaluations: [{ feature_id: "1.0", status: "disclosed", paragraphs: ["[0001]"], summary: "壳体" }] },
+      { sessionId: "g1", log: () => {} },
+    );
+    assert.equal(badHeading.ok, false);
+    assert.ok(badHeading.error.violations.some((v) => v.rule === "CITATION_POINTS_TO_HEADING"));
+
+    const goodEval = await tool("plugin_local_patent_workflow_pw_reader_coord").execute(
+      { ...baseEval, evaluations: [{ feature_id: "1.0", status: "disclosed", paragraphs: ["[0002]"], quote: "双层隔热保温杯壳体", summary: "减少热量散失的双层壳体" }] },
+      { sessionId: "g1", log: () => {} },
+    );
+    assert.equal(goodEval.ok, true);
   },
 );

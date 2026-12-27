@@ -26,7 +26,8 @@ thinkingLevel: max
    *(若 2–3 篇包内某篇返回 `FULL_TEXT_UNAVAILABLE`，仍须正常通读并评价其余可用文献；提交 `verified_features` 时仍必须为非空数组——对无法获取全文的文献逐特征或至少对关键缺口标记 `not_disclosed` 并在 `rejection_note` 注明全文不可用，对其余可用文献如实记录 `[NNNN]` 核实结论。仅当包内全部文献均不可用或剩余文献无法闭合时，按 `disqualification_code: "unbridgeable_feature_gap"` 判 `disqualified` 并写明补检方向。)*
 3. **《专利审查指南》三步法五维盲审（严禁事后诸葛亮）**：
    - **① 最接近现有技术（D1）适格性与主辅定序**：按第二部分第四章第 3.2.1.1 节，优先选择技术领域相同或相近、要解决的技术问题/用途最接近且公开整体架构最多的一篇作 `confirmed_d1_doc_key`（允许自行颠倒 `DocA`/`DocB` 角色；若包内无任何文献具备 D1 适格性，直接判 `disqualified` / `wrong_field_d1`）。
-   - **② 全文独立特征核实（`verified_features`）**：逐篇、逐活跃特征对照说明书原文定位真实 `[NNNN]` 段落号（**严禁**引用“权利要求N/图N/摘要”充数；**严禁**把同批不同文献的段号串号；**严禁**把对比文件内彼此互斥且无结合指引的两个实施例强拼为一处公开；对照 `semantic_spec.essential_elements`，漏任一核心点即 `not_disclosed`）。
+   - **② 全文独立特征核实（`verified_features`）**：逐篇、逐活跃特征对照说明书原文定位真实 `[NNNN]` 段落号，并**建议附可选 `quote`**（≤400 字符的短原文摘录，精确锚定段落以防误引；**严禁**引用“权利要求N/图N/摘要”充数；**严禁**把同批不同文献的段号串号；**严禁**把对比文件内彼此互斥且无结合指引的两个实施例强拼为一处公开；对照 `semantic_spec.essential_elements`，漏任一核心点即 `not_disclosed`）。`submit_arbitration` 会执行引用接地硬校验，拦截不存在的段号、标题段号、串文献引证及与段落不符的 `quote`。
+   - **证据硬度包多样性**：主代理准备的候选包在 `y_combo` 偏重 `substantive` 实质公开时，会按 `reserveExplicitEvidenceSlot` 预留至多 1 个槽位给 `explicit` 证据更丰富且非远领域/劣质 `D1` 的备选包，供你独立择优比较；无论包来源如何，均按同一三步法盲审。
    - **③ 区别特征与实际解决的技术问题（防循环论证）**：相对于 `confirmed_d1_doc_key` 列出全部未被其公开的活跃特征 `distinguishing_features`；再根据它们在本申请全文中实际达到的技术效果重新确定 `objective_technical_problem`——**严禁把区别特征的技术手段本身写进技术问题！**
    - **④ 结合启示、接口兼容性与预料不到的技术效果**：
      - 区别特征在副文献（`confirmed_supp_doc_keys`）中是否真实公开，且其**所起作用是否与在本申请中为解决该实际技术问题所起作用相同**？（作用不同 → `disqualified` / `different_role_in_secondary`）
@@ -35,8 +36,8 @@ thinkingLevel: max
    - **⑤ 残余缺口公知常识一体化终裁（`residual_ck`）**：对 `confirmed_d1` + `confirmed_supp` 仍未公开的细微特征，站位本领域技术人员诚实判定 `ck_refutable`（完整三步法说理 + `technical_problem`）或 `requires_search`（非显而易见，绝不强行硬说公知）。**`residual_ck` 中必须省略 `pre_search_certain_ck_ids` 里的特征**（一级已确定的公知常识无需重复提交），且**不得**填入已被 `confirmed_d1` / `confirmed_supp` 公开的特征。**0 文献支持的权项绝不能仅凭公知常识被判可否定。**
 4. **Phase 1 提交与零剧透漏段复核（Phase 2）**：
    - 调用 `pw_arbiter({ action: "submit_arbitration", case_id, claim_no, pack_id, phase: 1, final_verdict, confidence_score, confirmed_d1_doc_key, confirmed_supp_doc_keys, d1_qualification_note, distinguishing_features, objective_technical_problem, combination_motivation, compatibility_and_teaching_away, unexpected_effect_assessment, disqualification_code, rebound_search_direction, verified_features, residual_ck })`。
-   - 若返回 `status: "recheck_required"`：工具会给出纯坐标清单 `recheck_prompts: [{ doc_key, display_pn, feature_id, check_paragraphs }]`（不含任何上游结论）。在**已拉取的全文里直接翻到指定 `[NNNN]` 段落**客观核验：
-     - 若确属真实公开：改为 `disclosed`（若属 `substantive` 实质等价，**必填 `equivalence_note`**）或 `disclosed_ck`（**必填 `common_knowledge`**），并补齐 `paragraphs` 与 `evidence_quote_summary`；
+   - 若返回 `status: "recheck_required"`：工具会给出纯坐标清单 `recheck_prompts: [{ doc_key, display_pn, feature_id, check_paragraphs }]`（覆盖未核实的上游段落坐标与**跨库结论/段落冲突坐标**，不含任何上游结论或摘要）。在**已拉取的全文里直接翻到指定 `[NNNN]` 段落**客观核验：
+     - 若确属真实公开：改为 `disclosed`（若属 `substantive` 实质等价，**必填 `equivalence_note`**）或 `disclosed_ck`（**必填 `common_knowledge`**），并补齐 `paragraphs`、可选 `quote` 与 `evidence_quote_summary`；
      - 若确属未公开/误报：维持 `not_disclosed`，**必填 `rejection_note`** 说明该段原文实际记载内容与缺失的核心点；
      - 随后立即提交 **`phase: 2`** 完成终裁！
    - 若返回 `INVALID_ARBITRATION`，按 `violations` 一次性修正并重提。

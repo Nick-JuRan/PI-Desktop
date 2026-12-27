@@ -11,7 +11,14 @@ import {
 
 test("computeShardPlan computes exact interleaved shards across boundary hit counts", () => {
   assert.equal(computeShardPlan(0).recommended_action, "broaden_or_stop");
-  assert.equal(computeShardPlan(400).recommended_action, "narrow_query");
+  const trunc400 = computeShardPlan(400);
+  assert.equal(trunc400.recommended_action, "dispatch_readers_truncated");
+  assert.equal(trunc400.truncated_top_400, true);
+  assert.deepEqual(trunc400.shards, [{ shard_index: 1, pages: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] }]);
+  const trunc800 = computeShardPlan(800);
+  assert.equal(trunc800.recommended_action, "dispatch_readers_truncated");
+  assert.equal(trunc800.truncated_top_400, true);
+  assert.equal(computeShardPlan(801).recommended_action, "narrow_query");
   assert.equal(computeShardPlan(1500).recommended_action, "narrow_query");
 
   const one = computeShardPlan(1);
@@ -97,7 +104,7 @@ test("solveOptimalYCombinations finds exact minimum cover, breaks ties by total 
   assert.deepEqual(partial.uncovered_inventive_points, ["1.2", "1.3"]);
   assert.deepEqual(partial.best_combinations[0].doc_keys, ["D"]);
 
-  // >64 features using BigInt bitmasks
+  // >64 features using BigInt bitmasks (all active non-.0 features are required in v0.6.0)
   const bigFeatures = Array.from({ length: 70 }, (_, i) => ({
     feature_id: `1.${i}`,
     is_inventive_point: i >= 65 ? 1 : 0,
@@ -105,7 +112,7 @@ test("solveOptimalYCombinations finds exact minimum cover, breaks ties by total 
   const bigCover = solveOptimalYCombinations({
     targetFeatures: bigFeatures,
     yDocuments: [
-      { doc_key: "X1", display_pn: "CN100A", disclosed_feature_ids: ["1.65", "1.66", "1.67"] },
+      { doc_key: "X1", display_pn: "CN100A", disclosed_feature_ids: Array.from({ length: 64 }, (_, i) => `1.${i + 1}`).concat(["1.65", "1.66", "1.67"]) },
       { doc_key: "X2", display_pn: "CN200A", disclosed_feature_ids: ["1.68", "1.69"] },
     ],
   });

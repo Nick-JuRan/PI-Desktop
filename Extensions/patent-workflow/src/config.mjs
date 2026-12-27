@@ -187,12 +187,43 @@ function validatePolicy(policy) {
   assertPositiveInt(policy.shardingAndStop.earlyStopMaxYComboCardinalityEarly, "shardingAndStop.earlyStopMaxYComboCardinalityEarly");
   assertPositiveInt(policy.shardingAndStop.earlyStopMaxYComboCardinalityLate, "shardingAndStop.earlyStopMaxYComboCardinalityLate");
   assertBoolean(policy.shardingAndStop.earlyStopRequireQualifiedD1, "shardingAndStop.earlyStopRequireQualifiedD1");
+  assertPositiveInt(policy.shardingAndStop.softTruncatedMaxHits, "shardingAndStop.softTruncatedMaxHits");
+  if (policy.shardingAndStop.softTruncatedMaxHits < policy.shardingAndStop.maxRetainedHits) {
+    throw new Error(
+      `Invalid workflow-policy.json value for shardingAndStop.softTruncatedMaxHits: expected >= maxRetainedHits (${policy.shardingAndStop.maxRetainedHits}), got ${policy.shardingAndStop.softTruncatedMaxHits}`,
+    );
+  }
+  assertPositiveInt(policy.shardingAndStop.truncatedReadMaxPages, "shardingAndStop.truncatedReadMaxPages");
+  assertRatio(policy.shardingAndStop.lowNoveltyThreshold, "shardingAndStop.lowNoveltyThreshold");
+  assertPositiveInt(policy.shardingAndStop.minSampleForOverlapWarning, "shardingAndStop.minSampleForOverlapWarning");
+  assertRatio(policy.shardingAndStop.minExhaustedPageCoverageRatio, "shardingAndStop.minExhaustedPageCoverageRatio");
 
   assertPlainObject(policy.readerAndLeases, "readerAndLeases");
   assertPositiveInt(policy.readerAndLeases.maxDocsPerReader, "readerAndLeases.maxDocsPerReader");
   assertPositiveInt(policy.readerAndLeases.leaseTtlMs, "readerAndLeases.leaseTtlMs");
   assertPositiveInt(policy.readerAndLeases.maxHintsPerBatch, "readerAndLeases.maxHintsPerBatch");
   assertPositiveInt(policy.readerAndLeases.maxCombinationBarriersLength, "readerAndLeases.maxCombinationBarriersLength");
+  assertBoolean(policy.readerAndLeases.requireExplicitDocProfile, "readerAndLeases.requireExplicitDocProfile");
+  assertRatio(policy.readerAndLeases.highSimValIrrelevantThreshold, "readerAndLeases.highSimValIrrelevantThreshold");
+  assertPositiveInt(policy.readerAndLeases.minHighSimIrrelevantReasonLength, "readerAndLeases.minHighSimIrrelevantReasonLength");
+
+  assertPlainObject(policy.applicationIngestion, "applicationIngestion");
+  assertPositiveInt(policy.applicationIngestion.maxFileBytes, "applicationIngestion.maxFileBytes");
+  assertPositiveInt(policy.applicationIngestion.maxDocxUncompressedBytes, "applicationIngestion.maxDocxUncompressedBytes");
+  assertStringArray(policy.applicationIngestion.allowedExtensions, "applicationIngestion.allowedExtensions");
+  assertBoolean(policy.applicationIngestion.rejectFutureDates, "applicationIngestion.rejectFutureDates");
+  assertBoolean(policy.applicationIngestion.requireContiguousClaims, "applicationIngestion.requireContiguousClaims");
+
+  assertPlainObject(policy.claimCharter, "claimCharter");
+  assertRatio(policy.claimCharter.minCoverageRatio, "claimCharter.minCoverageRatio");
+  assertPositiveInt(policy.claimCharter.maxUncoveredHanChars, "claimCharter.maxUncoveredHanChars");
+  assertPositiveInt(policy.claimCharter.maxUncoveredLatinChars, "claimCharter.maxUncoveredLatinChars");
+
+  assertPlainObject(policy.citationGrounding, "citationGrounding");
+  assertBoolean(policy.citationGrounding.enabled, "citationGrounding.enabled");
+  assertRatio(policy.citationGrounding.minQuoteMatchRatio, "citationGrounding.minQuoteMatchRatio");
+  assertPositiveInt(policy.citationGrounding.minSummaryTokenLengthEn, "citationGrounding.minSummaryTokenLengthEn");
+  assertPositiveInt(policy.citationGrounding.minCrossDocHits, "citationGrounding.minCrossDocHits");
 
   assertPlainObject(policy.queryCompiler, "queryCompiler");
   assertPositiveInt(policy.queryCompiler.maxOperandDepth, "queryCompiler.maxOperandDepth");
@@ -236,6 +267,7 @@ function validatePolicy(policy) {
   assertPositiveInt(policy.arbitration.maxDocsPerPack, "arbitration.maxDocsPerPack");
   assertBoolean(policy.arbitration.includeTopXVerification, "arbitration.includeTopXVerification");
   assertBoolean(policy.arbitration.enableBlindParagraphRecheck, "arbitration.enableBlindParagraphRecheck");
+  assertBoolean(policy.arbitration.reserveExplicitEvidenceSlot, "arbitration.reserveExplicitEvidenceSlot");
   assertNonNegativeInt(policy.arbitration.maxReboundCycles, "arbitration.maxReboundCycles");
   assertPlainObject(policy.arbitration.minRationaleLengths, "arbitration.minRationaleLengths");
   for (const key of [
@@ -382,6 +414,71 @@ export function canRescueUnavailableDoc({ doc, incomingDatabase, unavailableDbs,
     if (rule.excludePrefixes.some((prefix) => primaryPn.startsWith(prefix.toUpperCase()))) return false;
   }
   return true;
+}
+
+/** Return true when a previously irrelevant document may be rescued by `incomingDatabase`. */
+/**
+ * Normalize `sim_val` from either `0..1` cosine ratio or `fusion-search`'s
+ * `0..100` percentage scale into a `0..1` ratio (`null` when missing/invalid).
+ */
+export function normalizeSimValRatio(rawSim) {
+  if (rawSim === null || rawSim === undefined || rawSim === "") return null;
+  const n = Number(rawSim);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return n > 1 ? Math.min(1, n / 100) : n;
+}
+
+export function canRescueIrrelevantDoc({
+  doc,
+  incomingDatabase,
+  irrelevantDbs,
+  reboundActive = false,
+  reboundCutoffTs = 0,
+  config = WORKFLOW_CONFIG,
+}) {
+  const targetDb = canonicalizeDatabaseCode(incomingDatabase, config);
+  if (!targetDb || !isFullTextDatabase(targetDb, config)) return false;
+  const rawRecorded = Array.isArray(irrelevantDbs) && irrelevantDbs.length > 0
+    ? irrelevantDbs
+    : (doc?.owner_database ? [doc.owner_database] : []);
+  const recorded = [...new Set(rawRecorded.map((d) => canonicalizeDatabaseCode(d, config)).filter(Boolean))];
+  if (recorded.length > 0 && recorded.every((db) => !isFullTextDatabase(db, config))) return true;
+  if (reboundActive === true) {
+    if (Number(doc?.updated_at ?? 0) >= Number(reboundCutoffTs || 0)) return false;
+    const simRatio = normalizeSimValRatio(doc?.sim_val);
+    if (simRatio !== null && simRatio >= config.readerAndLeases.highSimValIrrelevantThreshold) return true;
+    return !recorded.includes(targetDb);
+  }
+  return false;
+}
+
+/**
+ * Compare database provenance precedence for deduplication and upgrading.
+ * Returns `> 0` when `incomingDb` supersedes `existingDb`, `< 0` when weaker, `0` on tie.
+ */
+export function compareDatabasePrecedence(incomingDb, existingDb, primaryPn = "", config = WORKFLOW_CONFIG) {
+  const inc = canonicalizeDatabaseCode(incomingDb, config);
+  const ext = canonicalizeDatabaseCode(existingDb, config);
+  if (inc === ext) return 0;
+  const incPolicy = inc ? getDatabasePolicy(inc, config) : null;
+  const extPolicy = ext ? getDatabasePolicy(ext, config) : null;
+  if (!incPolicy && !extPolicy) return 0;
+  if (!incPolicy) return -1;
+  if (!extPolicy) return 1;
+  const incTier = incPolicy.contentTier === "full_text" ? 1 : 0;
+  const extTier = extPolicy.contentTier === "full_text" ? 1 : 0;
+  if (incTier !== extTier) return incTier - extTier;
+  if (incTier === 1) {
+    const pn = String(primaryPn ?? "").trim().toUpperCase();
+    if (pn.length >= 2) {
+      const nativeDb = pn.startsWith("CN") ? "CNTXT" : "ENTXT";
+      const incNative = inc === nativeDb;
+      const extNative = ext === nativeDb;
+      if (incNative !== extNative) return incNative ? 1 : -1;
+    }
+    return Math.sign((extPolicy.fullTextPriority ?? Number.MAX_SAFE_INTEGER) - (incPolicy.fullTextPriority ?? Number.MAX_SAFE_INTEGER));
+  }
+  return 0;
 }
 
 /** Return true when at least one examiner profile dimension has been explicitly recorded. */

@@ -86,6 +86,7 @@ test("R2-H1/L10: same-DB non-owner cannot overwrite evaluated X doc or downgrade
     const xRes = handleReaderCoord(db, {
       action: "record_evaluation", case_id: "CN202410002002", claim_no: 1, database: "CNTXT", round: 1, shard_index: 2,
       batch_id: c1s2.results[0].batch_id, doc_key: "CN1001A", outcome: "valuable",
+      doc_profile: { field_proximity: "same", problem_alignment: "same", d1_fitness: "strong" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0001]"], summary: "系统" },
         { feature_id: "1.1", status: "disclosed", paragraphs: ["[0002]"], summary: "模块A" },
@@ -113,6 +114,7 @@ test("R2-H1/L10: same-DB non-owner cannot overwrite evaluated X doc or downgrade
     handleReaderCoord(db, {
       action: "record_evaluation", case_id: "CN202410002002", claim_no: 1, database: "CNTXT", round: 1, shard_index: 1,
       batch_id: c2001.results[0].batch_id, doc_key: "CN2001A", outcome: "valuable",
+      doc_profile: { field_proximity: "same", problem_alignment: "same", d1_fitness: "strong" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0001]"], summary: "系统" },
         { feature_id: "1.1", status: "disclosed", paragraphs: ["[0002]"], summary: "模块A" },
@@ -143,6 +145,7 @@ test("R2-H1/L10: same-DB non-owner cannot overwrite evaluated X doc or downgrade
     const dwRes = handleReaderCoord(db, {
       action: "record_evaluation", case_id: "CN202410002002", claim_no: 1, database: "DWPI", round: 1, shard_index: 1,
       doc_key: "CN2001A", outcome: "valuable",
+      doc_profile: { field_proximity: "same", problem_alignment: "same", d1_fitness: "strong" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0001]"], summary: "system" },
         { feature_id: "1.1", status: "disclosed", paragraphs: ["[0002]"], summary: "mod A" },
@@ -238,6 +241,7 @@ test("R2-M6/L7/L12: figure/abstract citation leak rules, paragraph dedup in conf
     handleReaderCoord(db, {
       action: "record_evaluation", case_id: "CN202410002002", claim_no: 1, database: "CNTXT", round: 1, shard_index: 1,
       batch_id: c4001.results[0].batch_id, doc_key: "CN4001A", outcome: "valuable",
+      doc_profile: { field_proximity: "same", problem_alignment: "related", d1_fitness: "moderate" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0012]", "[0012]"], summary: "系统" },
         { feature_id: "1.1", status: "disclosed", paragraphs: ["[0013]"], summary: "模块A" },
@@ -247,6 +251,7 @@ test("R2-M6/L7/L12: figure/abstract citation leak rules, paragraph dedup in conf
     handleReaderCoord(db, {
       action: "record_evaluation", case_id: "CN202410002002", claim_no: 1, database: "DWPI", round: 1, shard_index: 1,
       doc_key: "CN4001A", outcome: "valuable",
+      doc_profile: { field_proximity: "same", problem_alignment: "related", d1_fitness: "moderate" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0012]"], summary: "system" },
         { feature_id: "1.1", status: "disclosed", paragraphs: ["[0013]"], summary: "mod A" },

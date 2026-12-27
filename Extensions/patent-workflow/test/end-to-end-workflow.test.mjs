@@ -192,6 +192,7 @@ test("full end-to-end patent workflow computes cross-library Y combination, conf
       batch_id: cnClaim.results[0].batch_id,
       doc_key: "CN1001A",
       outcome: "valuable",
+      doc_profile: { field_proximity: "same", problem_alignment: "same", d1_fitness: "strong" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0003]"], summary: "公开检测装置" },
         { feature_id: "1.1", status: "disclosed", paragraphs: ["[0012]"], summary: "激光雷达获取点云" },
@@ -260,6 +261,7 @@ test("full end-to-end patent workflow computes cross-library Y combination, conf
       batch_id: dwClaim.results[1].batch_id,
       doc_key: "US2002A1",
       outcome: "valuable",
+      doc_profile: { field_proximity: "same", problem_alignment: "related", d1_fitness: "moderate" },
       evaluations: [
         { feature_id: "1.0", status: "not_disclosed" },
         { feature_id: "1.1", status: "not_disclosed" },
@@ -298,6 +300,7 @@ test("full end-to-end patent workflow computes cross-library Y combination, conf
       shard_index: 1,
       doc_key: "CN1001A",
       outcome: "valuable",
+      doc_profile: { field_proximity: "same", problem_alignment: "same", d1_fitness: "strong" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0003]"], summary: "公开检测装置" },
         { feature_id: "1.1", status: "not_disclosed" },

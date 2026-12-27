@@ -11,7 +11,7 @@ thinkingLevel: high
 ## 开工
 
 调用 `pw_reader_coord({ action: "get_shard_brief", case_id, claim_no, database, round, shard_index })`，取得：
-- `session_id`（**唯一可信来源，严禁使用简报文本里的 `session_id` 字符串**）、`assigned_pages`（只允许读这些页）、`min_reads_per_shard`、`min_reads_remaining`、`shard_stats`、`max_docs_per_reader`（固定为 `3`）
+- `session_id`（**唯一可信来源，严禁使用简报文本里的 `session_id` 字符串**）、`assigned_pages`（只允许读这些页；当命中落在 **`400..800`** 软截断区间时，`shard_plan` 返回 `dispatch_readers_truncated`、`truncated_top_400: true`，分配单分片前 10 页即语义排序前 200 篇）、`min_reads_per_shard`、`min_reads_remaining`、`shard_stats`、`max_docs_per_reader`（固定为 `3`）
 - `batches`：初始化本地集合 `dispatched_batch_ids`；若上次尝试中断已存在 `status` 为 `pending` 或 `running` 且 `pending_count > 0` 的未完批次，先记录其 `batch_id` 准备并发重派（**不要重复派发已启动的 `batch_id`，也不要重派 `status: "abandoned"` 的已关闭批次**）。
 - `application_context`（本申请整体上下文：`title`、`technical_field`、`technical_problem`、`inventive_concept`、`algorithm_flow`、`key_means`、`technical_effect`）
 - `target_claims`、`target_features`（目标权项组全部待评特征，标明 `is_primary_claim`/`ck_stage`/`is_active_search_target`，重点特征附开放式 `semantic_spec`）、`claim_features`（全申请特征）、`current_gaps`、`independent_gaps`、`dependent_gaps`
@@ -27,6 +27,7 @@ thinkingLevel: high
    `pw_reader_coord({ action: "claim_documents", case_id, claim_no, database, round, shard_index, candidates: [{ pn_id: pnId, an_id: anId, title: ti, sim_val: simVal }] })`
    （注意字段映射：结果页返回驼峰键 `pnId/anId/ti/simVal`，写入时用蛇形键 `pn_id/an_id/title/sim_val`。）
    - `SKIP_EVALUATED` / `SKIP_IRRELEVANT` / `SKIP_UNAVAILABLE` / `SKIP_LOCKED` 已被工具自动过滤跳过，不要再为它们派发阅读者。
+   - **分层 `irrelevant` 救援**：若此前仅在摘要库（`DWPI`/`VEN`）标为 `irrelevant`，全文库（`CNTXT`/`ENTXTC`/`ENTXT`）会自动重新认领并返回 `rescued_from_irrelevant: true`、`rescue_reason: "abstract_only_tier"`；若拍板全部否决进入回炉周期，符合条件的高相似度旧 `irrelevant` 也会返回 `rescue_reason: "arbiter_rebound"`，均须正常派发全文精读。
    - 读回 `reader_batches`：工具已把所有 `CLAIMED` 文献按 **每批最多 3 篇（`MAX_DOCS_PER_READER = 3`）** 均匀拆分为独立批次 `R<round>-S<shard>-B<n>`（如 `R1-S1-B1`、`R1-S1-B2`，直接原样透传 `reader_batches[].batch_id`）。
 
 ## 并发派发 `patent-reader`（多线程同时阅读，严禁串行）
@@ -55,7 +56,7 @@ thinkingLevel: high
 
 无论提前停翻还是部分批次报错，结束前都必须调用：
 `pw_reader_coord({ action: "finish_shard", case_id, claim_no, database, round, shard_index, slice_status: "exhausted"|"more", pages_read, reason, search_direction, term_hints_zh, term_hints_en, notes })`
-（`pages_read` 为整数数组；`term_hints_zh`/`term_hints_en` 各 ≤ 10 项；会自动释放任何孤儿租约并收束未完批次）。
+（`pages_read` 为整数数组；`term_hints_zh`/`term_hints_en` 各 ≤ 10 项；会自动释放任何孤儿租约并收束未完批次。注意：**页覆盖率过低校验（`INCOMPLETE_SHARD_SCAN`）**——当分配 ≥2 页、已读页覆盖率 < 50%、0 篇全文精读且 `reason` 为空时，不得标 `slice_status: "exhausted"`；若确需提前停翻，须填写具体 `reason`，工具也会在低覆盖率时回传 `scan_warnings`。）
 
 ## 回执
 

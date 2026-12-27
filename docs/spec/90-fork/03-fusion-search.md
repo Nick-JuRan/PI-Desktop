@@ -58,7 +58,13 @@ specification-level contract and the E2E scenario.
   uppercase/numeric/hyphen technical acronym wildcards (such as `MOS+`, `5G+`,
   `H26#`, `Wi-?Fi`, `Type-?C`, `YOLOv+`, `LiFePO+`) in Chinese databases while
   still rejecting ordinary English words (`temperatur+`, `Sensor+`) with
-  `DATABASE_LANGUAGE_MISMATCH`.
+  `DATABASE_LANGUAGE_MISMATCH`. In v0.7.4, successful `fusion_full_text` calls
+  lazily index parsed description paragraphs and heading numbers into a shared
+  local SQLite WAL grounding cache (`src/grounding-cache.mjs`, table
+  `fulltext_grounding` in `grounding.sqlite` under `PI_PATENT_GROUNDING_DIR` or
+  `<tmpdir>/pi-patent-fulltext-grounding-v1`), with zero credentials or tokens,
+  a 300-document LRU cap, 24-hour TTL pruning, unchanged plain-text output, and
+  strict fail-open behavior so cache errors never interrupt full-text reads.
 - `fusion_full_text` reads one listed patent in full. Its only argument is the
   `pnId` shown in a result page; the plugin supplies the search session, view
   database and application number from what the Boolean search and result

@@ -85,6 +85,7 @@ function formatCompactCell(cell, maxTextLen = 0) {
   const clean = (val) => (typeof val === "string" ? val.trim() : "");
   const trim = (val) => (maxTextLen > 0 ? truncateText(val, maxTextLen) : val);
   const disclosureMode = clean(cell.disclosure_mode);
+  const quote = clean(cell.quote);
   const summary = clean(cell.summary);
   const equivalenceNote = clean(cell.equivalence_note);
   const commonKnowledge = clean(cell.common_knowledge);
@@ -94,6 +95,7 @@ function formatCompactCell(cell, maxTextLen = 0) {
     status: cell.status,
     ...(disclosureMode ? { disclosure_mode: disclosureMode } : {}),
     paragraphs: cell.paragraphs,
+    ...(quote ? { quote: trim(quote) } : {}),
     ...(summary ? { summary: trim(summary) } : {}),
     ...(equivalenceNote ? { equivalence_note: trim(equivalenceNote) } : {}),
     ...(commonKnowledge ? { common_knowledge: trim(commonKnowledge) } : {}),
@@ -133,6 +135,7 @@ function buildFeatureCells(doc, docEvals) {
         status: other.status,
         disclosure_mode: other.disclosure_mode || "",
         paragraphs: parseJsonArray(other.paragraphs_json),
+        quote: other.quote || "",
         summary: other.summary,
         equivalence_note: other.equivalence_note || "",
         common_knowledge: other.common_knowledge,
@@ -143,6 +146,7 @@ function buildFeatureCells(doc, docEvals) {
       status: primary.status,
       disclosure_mode: primary.disclosure_mode || "",
       paragraphs: parseJsonArray(primary.paragraphs_json),
+      quote: primary.quote || "",
       summary: primary.summary,
       equivalence_note: primary.equivalence_note || "",
       common_knowledge: primary.common_knowledge,
@@ -354,7 +358,7 @@ export function handleSummary(db, args) {
           preliminary: l.preliminary === 1,
         })),
         ck_reassessment: {
-          needed: statusGroupVerdicts.needs_ck_reassessment,
+          needed: statusGroupVerdicts.needs_ck_reassessment && !(statusArb.status === "qualified" && statusArb.winning_verdict?.all_target_claims_refuted === true),
           unassessed_gaps: statusGroupVerdicts.unassessed_gaps.length,
           requires_search_features: statusGroupVerdicts.requires_search_features,
           assessed_count: scope.post_search_ck_list.length,
@@ -509,6 +513,7 @@ export function handleSummary(db, args) {
       primaryClaimNo: claimNo,
       targetClaims: scope.target_claims,
       perClaimFeatures: scope.per_claim_features,
+      perClaimBranches: scope.per_claim_branches,
       preSearchCkIds: scope.pre_search_ck_ids,
       postSearchCkMap: scope.post_search_ck_map,
       evaluatedDocs: xyDocs,

@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { WORKFLOW_CONFIG } from "./config.mjs";
 
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -17,6 +17,9 @@ CREATE TABLE IF NOT EXISTS cases (
   title TEXT NOT NULL,
   raw_title TEXT NOT NULL,
   application_number TEXT NOT NULL DEFAULT '',
+  filing_date TEXT NOT NULL DEFAULT '',
+  priority_dates_json TEXT NOT NULL DEFAULT '[]',
+  publication_date TEXT NOT NULL DEFAULT '',
   cutoff_date TEXT NOT NULL DEFAULT '',
   raw_date TEXT NOT NULL DEFAULT '',
   applicant TEXT NOT NULL DEFAULT '',
@@ -94,6 +97,7 @@ CREATE TABLE IF NOT EXISTS claim_features (
   feature_id TEXT NOT NULL,
   claim_no INTEGER NOT NULL,
   parent_claim_no INTEGER,
+  parent_claim_nos_json TEXT NOT NULL DEFAULT '[]',
   feature_order INTEGER NOT NULL,
   is_inventive_point INTEGER NOT NULL DEFAULT 0,
   verbatim_text TEXT NOT NULL,
@@ -174,6 +178,7 @@ CREATE TABLE IF NOT EXISTS patent_documents (
   disclosed_features_json TEXT NOT NULL DEFAULT '[]',
   missing_features_json TEXT NOT NULL DEFAULT '[]',
   irrelevant_reason TEXT NOT NULL DEFAULT '',
+  irrelevant_databases_json TEXT NOT NULL DEFAULT '[]',
   unavailable_reason TEXT NOT NULL DEFAULT '',
   unavailable_databases_json TEXT NOT NULL DEFAULT '[]',
   field_proximity TEXT NOT NULL DEFAULT 'unknown',
@@ -229,6 +234,7 @@ CREATE TABLE IF NOT EXISTS feature_evaluations (
   status TEXT NOT NULL,
   disclosure_mode TEXT NOT NULL DEFAULT '',
   paragraphs_json TEXT NOT NULL DEFAULT '[]',
+  quote TEXT NOT NULL DEFAULT '',
   summary TEXT NOT NULL DEFAULT '',
   equivalence_note TEXT NOT NULL DEFAULT '',
   common_knowledge TEXT NOT NULL DEFAULT '',
@@ -429,6 +435,18 @@ export function openDatabase(dbPath, { workspacePath } = {}) {
           db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get(),
         );
         const existingVer = existingVerRow ? Number(existingVerRow.value) : 0;
+        const caseCols = plainRows(db.prepare("PRAGMA table_info(cases)").all());
+        if (caseCols.length > 0) {
+          if (!caseCols.some((c) => c.name === "filing_date")) {
+            db.exec("ALTER TABLE cases ADD COLUMN filing_date TEXT NOT NULL DEFAULT ''");
+          }
+          if (!caseCols.some((c) => c.name === "priority_dates_json")) {
+            db.exec("ALTER TABLE cases ADD COLUMN priority_dates_json TEXT NOT NULL DEFAULT '[]'");
+          }
+          if (!caseCols.some((c) => c.name === "publication_date")) {
+            db.exec("ALTER TABLE cases ADD COLUMN publication_date TEXT NOT NULL DEFAULT ''");
+          }
+        }
         const elementCols = plainRows(db.prepare("PRAGMA table_info(search_elements)").all());
         if (!elementCols.some((c) => c.name === "keyword_units_json")) {
           db.exec("ALTER TABLE search_elements ADD COLUMN keyword_units_json TEXT NOT NULL DEFAULT '[]'");
@@ -461,6 +479,9 @@ export function openDatabase(dbPath, { workspacePath } = {}) {
         if (!docCols.some((c) => c.name === "unavailable_databases_json")) {
           db.exec("ALTER TABLE patent_documents ADD COLUMN unavailable_databases_json TEXT NOT NULL DEFAULT '[]'");
         }
+        if (!docCols.some((c) => c.name === "irrelevant_databases_json")) {
+          db.exec("ALTER TABLE patent_documents ADD COLUMN irrelevant_databases_json TEXT NOT NULL DEFAULT '[]'");
+        }
         if (!docCols.some((c) => c.name === "field_proximity")) {
           db.exec("ALTER TABLE patent_documents ADD COLUMN field_proximity TEXT NOT NULL DEFAULT 'unknown'");
         }
@@ -486,10 +507,25 @@ export function openDatabase(dbPath, { workspacePath } = {}) {
             SET unavailable_databases_json = json_array(${normalizedExpr})
             WHERE status = 'unavailable' AND trim(owner_database) != '' AND unavailable_databases_json = '[]'
           `);
+          db.exec(`
+            UPDATE patent_documents
+            SET irrelevant_databases_json = json_array(${normalizedExpr})
+            WHERE status = 'irrelevant' AND trim(owner_database) != '' AND irrelevant_databases_json = '[]'
+          `);
         }
         const featureCols = plainRows(db.prepare("PRAGMA table_info(claim_features)").all());
-        if (featureCols.length > 0 && !featureCols.some((c) => c.name === "semantic_spec_json")) {
-          db.exec("ALTER TABLE claim_features ADD COLUMN semantic_spec_json TEXT NOT NULL DEFAULT '{}'");
+        if (featureCols.length > 0) {
+          if (!featureCols.some((c) => c.name === "semantic_spec_json")) {
+            db.exec("ALTER TABLE claim_features ADD COLUMN semantic_spec_json TEXT NOT NULL DEFAULT '{}'");
+          }
+          if (!featureCols.some((c) => c.name === "parent_claim_nos_json")) {
+            db.exec("ALTER TABLE claim_features ADD COLUMN parent_claim_nos_json TEXT NOT NULL DEFAULT '[]'");
+          }
+          db.exec(`
+            UPDATE claim_features
+            SET parent_claim_nos_json = json_array(parent_claim_no)
+            WHERE parent_claim_no IS NOT NULL AND parent_claim_nos_json = '[]'
+          `);
         }
         const evalCols = plainRows(db.prepare("PRAGMA table_info(feature_evaluations)").all());
         if (evalCols.length > 0) {
@@ -501,6 +537,9 @@ export function openDatabase(dbPath, { workspacePath } = {}) {
           }
           if (!evalCols.some((c) => c.name === "gap_note")) {
             db.exec("ALTER TABLE feature_evaluations ADD COLUMN gap_note TEXT NOT NULL DEFAULT ''");
+          }
+          if (!evalCols.some((c) => c.name === "quote")) {
+            db.exec("ALTER TABLE feature_evaluations ADD COLUMN quote TEXT NOT NULL DEFAULT ''");
           }
         }
         if (!Number.isFinite(existingVer) || existingVer < SCHEMA_VERSION) {

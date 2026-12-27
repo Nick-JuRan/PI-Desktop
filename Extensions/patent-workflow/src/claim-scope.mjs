@@ -6,10 +6,11 @@
  * `claim_analyses.target_claims_json` is empty, the scope collapses to
  * `[primaryClaimNo]`.
  */
+import { parseParentClaimNosRow, resolveClaimBranches, resolveRequiredCoverFeatures } from "./claim-graph.mjs";
 import { plainRow, plainRows, withImmediateTransaction } from "./db.mjs";
 import { parseSemanticSpecJson, stripParagraphRefs } from "./disclosure-policy.mjs";
 import { fail } from "./errors.mjs";
-import { resolveTargetClaimFeatures, solveOptimalYCombinations } from "./set-cover.mjs";
+import { solveOptimalYCombinations } from "./set-cover.mjs";
 
 const CK_STAGES = new Set(["pre_search", "post_search"]);
 const POST_SEARCH_VERDICTS = new Set(["ck_refutable", "requires_search"]);
@@ -45,15 +46,34 @@ export function resolveScopeTargetClaims(db, caseId, primaryClaimNo) {
   return normalizeTargetClaims(parseJsonArray(row.target_claims_json), primaryClaimNo);
 }
 
+function unionBranchFeatures(branches) {
+  const seen = new Set();
+  const out = [];
+  for (const branch of branches) {
+    for (const feat of branch.features) {
+      const fid = String(feat.feature_id);
+      if (seen.has(fid)) continue;
+      seen.add(fid);
+      out.push(feat);
+    }
+  }
+  return out;
+}
+
 /**
- * Resolve the ordered deduplicated union of features across `targetClaims`.
+ * Resolve the ordered deduplicated union of features across `targetClaims`,
+ * expanding multi-parent claim dependencies via `resolveClaimBranches`.
  * Preserves the primary claim's `x.0` preamble while skipping dependent claims'
- * reference-only `k.0` rows (matching `resolveTargetClaimFeatures` semantics).
+ * reference-only `k.0` rows when not in `primaryFeatureIds`.
  */
 export function resolveScopeFeatures(allFeatures, primaryClaimNo, targetClaims) {
-  const primaryFeats = resolveTargetClaimFeatures(allFeatures, primaryClaimNo);
-  const primaryFeatureIds = new Set(primaryFeats.map((f) => String(f.feature_id)));
+  const primaryNo = Number(primaryClaimNo);
+  const perClaimBranches = new Map();
   const perClaimFeatures = new Map();
+  const primaryBranches = resolveClaimBranches(allFeatures, primaryNo);
+  perClaimBranches.set(primaryNo, primaryBranches);
+  const primaryFeats = unionBranchFeatures(primaryBranches);
+  const primaryFeatureIds = new Set(primaryFeats.map((f) => String(f.feature_id)));
   const seenIds = new Set();
   const union = [];
 
@@ -63,13 +83,15 @@ export function resolveScopeFeatures(allFeatures, primaryClaimNo, targetClaims) 
     seenIds.add(fid);
     union.push(feat);
   }
-  perClaimFeatures.set(Number(primaryClaimNo), primaryFeats);
+  perClaimFeatures.set(primaryNo, primaryFeats);
 
   for (const c of targetClaims) {
     const cNo = Number(c);
-    const feats = resolveTargetClaimFeatures(allFeatures, cNo);
+    if (cNo === primaryNo) continue;
+    const branches = resolveClaimBranches(allFeatures, cNo);
+    perClaimBranches.set(cNo, branches);
+    const feats = unionBranchFeatures(branches);
     perClaimFeatures.set(cNo, feats);
-    if (cNo === Number(primaryClaimNo)) continue;
     for (const feat of feats) {
       const fid = String(feat.feature_id);
       const isDependentPreamble = feat.parent_claim_no !== null && feat.parent_claim_no !== undefined;
@@ -87,6 +109,7 @@ export function resolveScopeFeatures(allFeatures, primaryClaimNo, targetClaims) 
     primaryFeatureIds,
     dependentFeatureIds,
     perClaimFeatures,
+    perClaimBranches,
     union,
   };
 }
@@ -133,7 +156,7 @@ export function loadClaimScope(db, caseId, primaryClaimNo) {
     db.prepare("SELECT * FROM claim_features WHERE case_id = ? ORDER BY claim_no ASC, feature_order ASC").all(caseId),
   );
   const targetClaims = resolveScopeTargetClaims(db, caseId, primaryClaimNo);
-  const { primaryFeatureIds, dependentFeatureIds, perClaimFeatures, union } = resolveScopeFeatures(
+  const { primaryFeatureIds, dependentFeatureIds, perClaimFeatures, perClaimBranches, union } = resolveScopeFeatures(
     allFeatures,
     primaryClaimNo,
     targetClaims,
@@ -164,6 +187,7 @@ export function loadClaimScope(db, caseId, primaryClaimNo) {
     primary_feature_ids: primaryFeatureIds,
     dependent_feature_ids: dependentFeatureIds,
     per_claim_features: perClaimFeatures,
+    per_claim_branches: perClaimBranches,
     evaluation_features: evaluationFeatures,
     active_target_features: activeTargetFeatures,
     pre_search_ck_ids: preSearchCkIds,
@@ -319,7 +343,10 @@ export function formatClaimFeature(f, { includeParentClaim = false } = {}) {
   return {
     feature_id: f.feature_id,
     claim_no: f.claim_no,
-    ...(includeParentClaim ? { parent_claim_no: f.parent_claim_no } : {}),
+    ...(includeParentClaim ? {
+      parent_claim_no: f.parent_claim_no,
+      parent_claim_nos: parseParentClaimNosRow(f),
+    } : {}),
     is_inventive_point: f.is_inventive_point === 1,
     verbatim_text: f.verbatim_text,
     gist: f.gist,
@@ -386,9 +413,7 @@ export function computeClaimGroupVerdicts({ scope, docs, evalsByDoc }) {
     }
   }
 
-  // Match set-cover.mjs: if no active inventive points remain, treat all active features as inventive.
-  const rawInvFeatures = scope.active_target_features.filter((f) => f.is_inventive_point === 1);
-  const invPool = rawInvFeatures.length > 0 ? rawInvFeatures : scope.active_target_features;
+  const invPool = resolveRequiredCoverFeatures(scope.active_target_features);
   const invUncovered = invPool
     .filter((f) => !disclosedByFeature.has(String(f.feature_id)))
     .map((f) => String(f.feature_id));
@@ -435,9 +460,8 @@ export function computeClaimGroupVerdicts({ scope, docs, evalsByDoc }) {
   const perClaimVerdicts = [];
   const remainingUnclosedSet = new Set();
 
-  for (const claimNo of scope.target_claims) {
-    const claimFeats = scope.per_claim_features.get(claimNo) ?? [];
-    const reqFeats = claimFeats.filter((f) => {
+  const evaluateFeatureList = (rawFeats, claimNo) => {
+    const reqFeats = rawFeats.filter((f) => {
       const fid = String(f.feature_id);
       const isDependentPreamble = f.parent_claim_no !== null && f.parent_claim_no !== undefined;
       if (Number(claimNo) !== scope.primary_claim_no && fid.endsWith(".0") && isDependentPreamble && !scope.primary_feature_ids.has(fid)) {
@@ -455,14 +479,13 @@ export function computeClaimGroupVerdicts({ scope, docs, evalsByDoc }) {
       const fid = String(f.feature_id);
       const pns = disclosedByFeature.get(fid) ?? [];
       if (pns.length > 0) {
-        disclosedFeatures.push({ feature_id: fid, docs: pns });
+        disclosedFeatures.push(fid);
       } else if (scope.pre_search_ck_ids.has(fid)) {
         ckCertainFeatures.push(fid);
       } else if (scope.post_search_ck_map.get(fid)?.verdict === "ck_refutable") {
         ckRefutableFeatures.push(fid);
       } else {
         unclosedFeatures.push(fid);
-        remainingUnclosedSet.add(fid);
       }
     }
 
@@ -475,15 +498,53 @@ export function computeClaimGroupVerdicts({ scope, docs, evalsByDoc }) {
       }
     }
 
-    perClaimVerdicts.push({
-      claim_no: claimNo,
-      is_primary: Number(claimNo) === scope.primary_claim_no,
+    return {
       verdict,
-      disclosed_features: disclosedFeatures.map((x) => x.feature_id),
+      disclosed_features: disclosedFeatures,
       certain_ck_features: ckCertainFeatures,
       ck_refutable_features: ckRefutableFeatures,
       unclosed_features: unclosedFeatures,
-    });
+    };
+  };
+
+  for (const claimNo of scope.target_claims) {
+    const branches = scope.per_claim_branches?.get(claimNo) ?? null;
+    const agg = evaluateFeatureList(scope.per_claim_features.get(claimNo) ?? [], claimNo);
+    for (const fid of agg.unclosed_features) remainingUnclosedSet.add(fid);
+
+    if (branches && branches.length > 1) {
+      const branchVerdicts = branches.map((branch) => ({
+        branch_path: branch.branch_path,
+        ...evaluateFeatureList(branch.features, claimNo),
+      }));
+      const refutedBranches = branchVerdicts.filter(
+        (bv) => bv.verdict === "refuted_by_literature" || bv.verdict === "refuted_with_ck",
+      );
+      let verdict = "not_refuted";
+      if (refutedBranches.length === branchVerdicts.length && branchVerdicts.length > 0) {
+        verdict = branchVerdicts.some((bv) => bv.verdict === "refuted_with_ck")
+          ? "refuted_with_ck"
+          : "refuted_by_literature";
+      } else if (refutedBranches.length > 0) {
+        verdict = "partially_refuted";
+      }
+      perClaimVerdicts.push({
+        claim_no: claimNo,
+        is_primary: Number(claimNo) === scope.primary_claim_no,
+        verdict,
+        disclosed_features: agg.disclosed_features,
+        certain_ck_features: agg.certain_ck_features,
+        ck_refutable_features: agg.ck_refutable_features,
+        unclosed_features: agg.unclosed_features,
+        branch_verdicts: branchVerdicts,
+      });
+    } else {
+      perClaimVerdicts.push({
+        claim_no: claimNo,
+        is_primary: Number(claimNo) === scope.primary_claim_no,
+        ...agg,
+      });
+    }
   }
 
   return {
@@ -496,7 +557,9 @@ export function computeClaimGroupVerdicts({ scope, docs, evalsByDoc }) {
     needs_ck_reassessment: needsCkReassessment,
     unassessed_gaps: unassessedGaps,
     requires_search_features: requiresSearchFeatures,
-    all_target_claims_refuted: perClaimVerdicts.length > 0 && perClaimVerdicts.every((v) => v.verdict !== "not_refuted"),
+    all_target_claims_refuted: perClaimVerdicts.length > 0 && perClaimVerdicts.every(
+      (v) => v.verdict === "refuted_by_literature" || v.verdict === "refuted_with_ck",
+    ),
     remaining_unclosed_features: [...remainingUnclosedSet],
     per_claim_verdicts: perClaimVerdicts,
   };

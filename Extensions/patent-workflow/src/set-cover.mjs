@@ -9,12 +9,8 @@
  * — never mislabeled as "equivalent" inventions — and ranked by examiner
  * `doc_profile` suitability before lexicographical tie-breaking.
  */
-import {
-  computeDocProfileScore,
-  hasExplicitDocProfile,
-  isDisqualifiedAsPrimaryD1,
-  WORKFLOW_CONFIG,
-} from "./config.mjs";
+import { resolveRequiredCoverFeatures } from "./claim-graph.mjs";
+import { computeDocProfileScore, hasExplicitDocProfile, isDisqualifiedAsPrimaryD1, WORKFLOW_CONFIG } from "./config.mjs";
 
 const SYNTHESIS_CFG = WORKFLOW_CONFIG.synthesisAndSetCover;
 const MAX_EXACT_K = SYNTHESIS_CFG.maxExactK;
@@ -127,11 +123,8 @@ function maskToIds(mask, ids) {
   return out;
 }
 
-function formatCombo(chosen, targetIds, inventiveIds, allMask, invMask, maxTextLen = 0) {
-  let coveredAll = 0n;
-  let coveredInv = 0n;
-  let profileSum = 0;
-  let hasQualifiedD1 = false;
+function formatCombo(chosen, targetIds, inventiveIds, allMask, invMask, maxTextLen = 0, markedInvSet = new Set()) {
+  let coveredAll = 0n, coveredInv = 0n, profileSum = 0, hasQualifiedD1 = false;
   for (const item of chosen) {
     coveredAll |= item.allMask;
     coveredInv |= item.invMask;
@@ -139,6 +132,8 @@ function formatCombo(chosen, targetIds, inventiveIds, allMask, invMask, maxTextL
     profileSum += rep?.profile_score ?? computeDocProfileScore(rep);
     if (!isDisqualifiedAsPrimaryD1(rep)) hasQualifiedD1 = true;
   }
+  const coveredAllIds = maskToIds(coveredAll, targetIds);
+  const invHitCount = coveredAllIds.reduce((n, fid) => n + (markedInvSet.has(fid) ? 1 : 0), 0);
   const uncoveredInv = maskToIds(invMask & ~coveredInv, inventiveIds);
   const uncoveredAll = maskToIds(allMask & ~coveredAll, targetIds);
   const examinerUsableCardinality = chosen.length <= PREFERRED_MAX_Y_CARDINALITY;
@@ -147,7 +142,7 @@ function formatCombo(chosen, targetIds, inventiveIds, allMask, invMask, maxTextL
     display_pns: chosen.map((c) => c.display_pn),
     same_coverage_groups: chosen.map((c) => c.docs.map((d) => d.display_pn)),
     covered_inventive_points: maskToIds(coveredInv, inventiveIds),
-    covered_all_features: maskToIds(coveredAll, targetIds),
+    covered_all_features: coveredAllIds,
     uncovered_inventive_points: uncoveredInv,
     uncovered_all_features: uncoveredAll,
     examiner_usable_cardinality: examinerUsableCardinality,
@@ -156,21 +151,18 @@ function formatCombo(chosen, targetIds, inventiveIds, allMask, invMask, maxTextL
     coverage_per_doc: chosen.map((c) => {
       const docProfile = formatDocProfile(c.docs[0], maxTextLen);
       return {
-        doc_key: c.doc_key,
-        display_pn: c.display_pn,
+        doc_key: c.doc_key, display_pn: c.display_pn,
         ...(Object.keys(docProfile).length > 0 ? { doc_profile: docProfile } : {}),
         disclosed_features: maskToIds(c.allMask, targetIds),
         disclosed_inventive_points: maskToIds(c.invMask, inventiveIds),
       };
     }),
-    _totalCount: popcount(coveredAll),
-    _invCount: popcount(coveredInv),
-    _profileSum: profileSum,
+    _totalCount: popcount(coveredAll), _invCount: popcount(coveredInv), _invHitCount: invHitCount, _profileSum: profileSum,
   };
 }
 
 function stripInternal(combo) {
-  const { _totalCount, _invCount, _profileSum, ...clean } = combo;
+  const { _totalCount, _invCount, _invHitCount, _profileSum, ...clean } = combo;
   return clean;
 }
 
@@ -313,8 +305,10 @@ function runExactMinCover(groups, targetMask, onCover, { maxK = MAX_EXACT_K, max
  */
 export function solveOptimalYCombinations({ targetFeatures, yDocuments, maxResults = 3, maxTextLen = 0 } = {}) {
   const targetIds = (targetFeatures ?? []).map((f) => String(f.feature_id));
-  const inventiveFeatures = (targetFeatures ?? []).filter((f) => Number(f.is_inventive_point) === 1 || f.is_inventive_point === true);
-  const inventiveIds = (inventiveFeatures.length > 0 ? inventiveFeatures : (targetFeatures ?? [])).map((f) => String(f.feature_id));
+  const markedInvSet = new Set(
+    (targetFeatures ?? []).filter((f) => Number(f.is_inventive_point) === 1 || f.is_inventive_point === true).map((f) => String(f.feature_id)),
+  );
+  const inventiveIds = resolveRequiredCoverFeatures(targetFeatures ?? []).map((f) => String(f.feature_id));
 
   const targetIndex = new Map(targetIds.map((id, i) => [id, i]));
   const invIndex = new Map(inventiveIds.map((id, i) => [id, i]));
@@ -398,19 +392,17 @@ export function solveOptimalYCombinations({ targetFeatures, yDocuments, maxResul
   const resultCap = Number.isSafeInteger(maxResults) && maxResults >= 1 ? maxResults : 3;
   const bestOptimal = [];
   runExactMinCover(groups, reachableInvMask, (chosen) => {
-    const combo = formatCombo(chosen, targetIds, inventiveIds, allMask, invMask, maxTextLen);
+    const combo = formatCombo(chosen, targetIds, inventiveIds, allMask, invMask, maxTextLen, markedInvSet);
     const keyStr = combo.doc_keys.join(",");
     let insertAt = bestOptimal.length;
     for (let i = 0; i < bestOptimal.length; i += 1) {
       const cur = bestOptimal[i];
       if (
         combo._totalCount > cur._totalCount
-        || (combo._totalCount === cur._totalCount && combo._profileSum > cur._profileSum)
-        || (combo._totalCount === cur._totalCount && combo._profileSum === cur._profileSum && compareStringsAsc(keyStr, cur._keyStr) < 0)
-      ) {
-        insertAt = i;
-        break;
-      }
+        || (combo._totalCount === cur._totalCount && combo._invHitCount > cur._invHitCount)
+        || (combo._totalCount === cur._totalCount && combo._invHitCount === cur._invHitCount && combo._profileSum > cur._profileSum)
+        || (combo._totalCount === cur._totalCount && combo._invHitCount === cur._invHitCount && combo._profileSum === cur._profileSum && compareStringsAsc(keyStr, cur._keyStr) < 0)
+      ) { insertAt = i; break; }
     }
     if (insertAt < resultCap) {
       combo._keyStr = keyStr;
@@ -418,19 +410,15 @@ export function solveOptimalYCombinations({ targetFeatures, yDocuments, maxResul
       if (bestOptimal.length > resultCap) bestOptimal.pop();
     }
   });
-
   if (bestOptimal.length > 0) {
     const best = bestOptimal.map(({ _keyStr, ...rest }) => stripInternal(rest));
     return {
-      complete_inventive_cover: reachableInvMask === invMask,
-      best_combinations: best,
+      complete_inventive_cover: reachableInvMask === invMask, best_combinations: best,
       uncovered_inventive_points: maskToIds(invMask & ~reachableInvMask, inventiveIds),
       uncovered_all_features: best[0].uncovered_all_features,
     };
   }
-
-  const greedy = greedyCover(groups, reachableInvMask);
-  const combo = formatCombo(greedy, targetIds, inventiveIds, allMask, invMask, maxTextLen);
+  const combo = formatCombo(greedyCover(groups, reachableInvMask), targetIds, inventiveIds, allMask, invMask, maxTextLen, markedInvSet);
   return {
     complete_inventive_cover: reachableInvMask === invMask && combo.uncovered_inventive_points.length === 0,
     best_combinations: [stripInternal(combo)],
@@ -543,6 +531,8 @@ function orderSupplementalDocs(chosenGroups, residualInvMask, targetIds, inventi
       title: truncateTitle(picked.rep.title, maxTitleLen),
       primary_database: picked.rep.primary_database,
       libraries_hit: picked.rep.libraries_hit,
+      explicit_count: picked.rep.explicit_count,
+      substantive_count: picked.rep.substantive_count,
       ...(Object.keys(formatDocProfile(picked.rep, maxTitleLen)).length > 0 ? { doc_profile: formatDocProfile(picked.rep, maxTitleLen) } : {}),
       net_contributed_inventive_points: maskToIds(netBits, inventiveIds),
       disclosed_inventive_points: maskToIds(picked.rep.allInvMask, inventiveIds),
@@ -563,43 +553,27 @@ function orderSupplementalDocs(chosenGroups, residualInvMask, targetIds, inventi
  * coverage, inventive points, total evaluated disclosures, and explicit count.
  */
 export function solveD1AnchoredCombinations({
-  targetFeatures,
-  evaluationFeatures,
-  primaryFeatureIds,
-  primaryClaimNo = null,
-  targetClaims,
-  perClaimFeatures,
-  preSearchCkIds,
-  postSearchCkMap,
-  evaluatedDocs,
-  maxD1Candidates = SYNTHESIS_CFG.defaultMaxD1Candidates,
-  maxTitleLen = 0,
+  targetFeatures, evaluationFeatures, primaryFeatureIds, primaryClaimNo = null, targetClaims,
+  perClaimFeatures, perClaimBranches, preSearchCkIds, postSearchCkMap, evaluatedDocs,
+  maxD1Candidates = SYNTHESIS_CFG.defaultMaxD1Candidates, maxTitleLen = 0,
 } = {}) {
   const activeTarget = targetFeatures ?? [];
   const targetIds = activeTarget.map((f) => String(f.feature_id));
-  const rawInv = activeTarget.filter((f) => Number(f.is_inventive_point) === 1 || f.is_inventive_point === true);
-  const inventiveIds = (rawInv.length > 0 ? rawInv : activeTarget).map((f) => String(f.feature_id));
-  const evalFeatureIds = new Set(
-    (Array.isArray(evaluationFeatures) && evaluationFeatures.length > 0 ? evaluationFeatures : activeTarget)
-      .map((f) => String(f.feature_id)),
-  );
+  const markedInvSet = new Set(activeTarget.filter((f) => Number(f.is_inventive_point) === 1 || f.is_inventive_point === true).map((f) => String(f.feature_id)));
+  const inventiveIds = resolveRequiredCoverFeatures(activeTarget).map((f) => String(f.feature_id));
+  const evalFeatureIds = new Set((Array.isArray(evaluationFeatures) && evaluationFeatures.length > 0 ? evaluationFeatures : activeTarget).map((f) => String(f.feature_id)));
   const evalIndex = new Map([...evalFeatureIds].map((id, i) => [id, i]));
   const primarySet = primaryFeatureIds instanceof Set ? primaryFeatureIds : new Set((primaryFeatureIds ?? []).map(String));
   const preCkSet = preSearchCkIds instanceof Set ? preSearchCkIds : new Set((preSearchCkIds ?? []).map(String));
   const postCkMap = postSearchCkMap instanceof Map ? postSearchCkMap : new Map();
   const claimList = Array.isArray(targetClaims) ? [...targetClaims].map(Number) : [];
   const claimFeatsMap = perClaimFeatures instanceof Map ? perClaimFeatures : new Map();
-
-  const limit = Number.isSafeInteger(maxD1Candidates) && maxD1Candidates >= 1
-    ? maxD1Candidates
-    : SYNTHESIS_CFG.defaultMaxD1Candidates;
-  if (targetIds.length === 0 || inventiveIds.length === 0 || !Array.isArray(evaluatedDocs) || evaluatedDocs.length === 0) {
-    return [];
-  }
-
+  const branchMap = perClaimBranches instanceof Map ? perClaimBranches : new Map();
+  const limit = Number.isSafeInteger(maxD1Candidates) && maxD1Candidates >= 1 ? maxD1Candidates : SYNTHESIS_CFG.defaultMaxD1Candidates;
+  if (targetIds.length === 0 || inventiveIds.length === 0 || !Array.isArray(evaluatedDocs) || evaluatedDocs.length === 0) return [];
   const primaryActiveIds = [...primarySet].filter((fid) => !preCkSet.has(fid));
-  const primaryInvPool = inventiveIds.filter((fid) => primarySet.has(fid));
-  const primaryInvIds = primaryInvPool.length > 0 ? primaryInvPool : primaryActiveIds;
+  const primaryNonPreamble = primaryActiveIds.filter((fid) => !fid.endsWith(".0"));
+  const primaryInvIds = primaryNonPreamble.length > 0 ? primaryNonPreamble : primaryActiveIds;
 
   const targetIndex = new Map(targetIds.map((id, i) => [id, i]));
   const invIndex = new Map(inventiveIds.map((id, i) => [id, i]));
@@ -640,34 +614,26 @@ export function solveD1AnchoredCombinations({
       hasExplicitProfile: hasExplicitDocProfile(profile),
       profile_score: computeDocProfileScore(profile),
       disqualified_as_d1: isDisqualifiedAsPrimaryD1(profile),
-      disclosedSet,
-      primaryInvMask,
-      allInvMask,
-      allActiveMask,
-      allEvalMask,
-      totalEvalCount,
+      disclosedSet, primaryInvMask, allInvMask, allActiveMask, allEvalMask, totalEvalCount,
+      inventive_hit_count: [...disclosedSet].reduce((n, fid) => n + (markedInvSet.has(fid) ? 1 : 0), 0),
       explicit_count: Number(doc.explicit_count ?? 0),
       substantive_count: Number(doc.substantive_count ?? 0),
       coversPrimaryClaim: primaryActiveIds.length > 0 && primaryActiveIds.every((id) => disclosedSet.has(id)),
       coversAllTargetClaims: doc.verdict_type === "X",
     });
   }
-
   if (xyDocs.length === 0) return [];
-
   const reachableInvMask = xyDocs.reduce((acc, d) => acc | d.allInvMask, 0n);
-
   xyDocs.sort((a, b) => {
     if (a.disqualified_as_d1 !== b.disqualified_as_d1) return a.disqualified_as_d1 ? 1 : -1;
     if (a.coversAllTargetClaims !== b.coversAllTargetClaims) return a.coversAllTargetClaims ? -1 : 1;
     if (a.coversPrimaryClaim !== b.coversPrimaryClaim) return a.coversPrimaryClaim ? -1 : 1;
-    if ((a.hasExplicitProfile || b.hasExplicitProfile) && isSameFieldStrongAnchor(a) !== isSameFieldStrongAnchor(b)) {
-      return isSameFieldStrongAnchor(a) ? -1 : 1;
-    }
+    if ((a.hasExplicitProfile || b.hasExplicitProfile) && isSameFieldStrongAnchor(a) !== isSameFieldStrongAnchor(b)) return isSameFieldStrongAnchor(a) ? -1 : 1;
     const dp = popcount(b.primaryInvMask) - popcount(a.primaryInvMask);
     if (dp !== 0) return dp;
     const di = popcount(b.allInvMask) - popcount(a.allInvMask);
     if (di !== 0) return di;
+    if (b.inventive_hit_count !== a.inventive_hit_count) return b.inventive_hit_count - a.inventive_hit_count;
     if (b.totalEvalCount !== a.totalEvalCount) return b.totalEvalCount - a.totalEvalCount;
     return compareRepresentativeDocs(a, b);
   });
@@ -764,62 +730,50 @@ export function solveD1AnchoredCombinations({
     const uncoveredInvIds = maskToIds(invMask & ~coveredInvMask, inventiveIds);
     const ckCoveredGaps = uncoveredInvIds.filter((fid) => postCkMap.get(fid)?.verdict === "ck_refutable");
 
-    const remainingUnclosedSet = new Set();
-    const perClaimCoverage = claimList.map((cNo) => {
-      const claimFeats = claimFeatsMap.get(cNo) ?? [];
-      const reqFeats = claimFeats.filter((f) => {
+    const evalReqFeats = (rawFeats, cNo) => {
+      const reqFeats = rawFeats.filter((f) => {
         const fid = String(f.feature_id);
-        const isDependentPreamble = f.parent_claim_no !== null && f.parent_claim_no !== undefined;
-        if (cNo !== resolvedPrimaryClaimNo && fid.endsWith(".0") && isDependentPreamble && !primarySet.has(fid)) {
-          return false;
-        }
-        return true;
+        const isDep = f.parent_claim_no !== null && f.parent_claim_no !== undefined;
+        return !(cNo !== resolvedPrimaryClaimNo && fid.endsWith(".0") && isDep && !primarySet.has(fid));
       });
-
-      const docUseMap = new Map();
-      const certainCk = [];
-      const ckRefutable = [];
-      const unclosed = [];
+      const docUseMap = new Map(), certainCk = [], ckRefutable = [], unclosed = [];
       let litDisclosedCount = 0;
-
       for (const f of reqFeats) {
         const fid = String(f.feature_id);
-        let disclosedByAny = false;
+        let hit = false;
         for (const pDoc of packageDocs) {
           if (!pDoc.disclosedSet.has(fid)) continue;
-          disclosedByAny = true;
-          if (!docUseMap.has(pDoc.doc_key)) {
-            docUseMap.set(pDoc.doc_key, { doc_key: pDoc.doc_key, display_pn: pDoc.display_pn, features: [] });
-          }
+          hit = true;
+          if (!docUseMap.has(pDoc.doc_key)) docUseMap.set(pDoc.doc_key, { doc_key: pDoc.doc_key, display_pn: pDoc.display_pn, features: [] });
           docUseMap.get(pDoc.doc_key).features.push(fid);
         }
-        if (disclosedByAny) {
-          litDisclosedCount += 1;
-        } else if (preCkSet.has(fid)) {
-          certainCk.push(fid);
-        } else if (postCkMap.get(fid)?.verdict === "ck_refutable") {
-          ckRefutable.push(fid);
-        } else {
-          unclosed.push(fid);
-          remainingUnclosedSet.add(fid);
-        }
+        if (hit) litDisclosedCount += 1;
+        else if (preCkSet.has(fid)) certainCk.push(fid);
+        else if (postCkMap.get(fid)?.verdict === "ck_refutable") ckRefutable.push(fid);
+        else unclosed.push(fid);
       }
-
       let status = "not_refuted";
       if (reqFeats.length > 0 && unclosed.length === 0) {
         if (certainCk.length === 0 && ckRefutable.length === 0) status = "refuted_by_literature";
         else if (litDisclosedCount > 0) status = "refuted_with_ck";
       }
-
-      return {
-        claim_no: cNo,
-        is_primary: cNo === resolvedPrimaryClaimNo,
-        status,
-        docs_used: [...docUseMap.values()],
-        certain_ck_features: certainCk,
-        ck_refutable_features: ckRefutable,
-        unclosed_features: unclosed,
-      };
+      return { status, docs_used: [...docUseMap.values()], certain_ck_features: certainCk, ck_refutable_features: ckRefutable, unclosed_features: unclosed };
+    };
+    const remainingUnclosedSet = new Set();
+    const perClaimCoverage = claimList.map((cNo) => {
+      const agg = evalReqFeats(claimFeatsMap.get(cNo) ?? [], cNo);
+      for (const fid of agg.unclosed_features) remainingUnclosedSet.add(fid);
+      const branches = branchMap.get(cNo) ?? null;
+      if (branches && branches.length > 1) {
+        const branchCoverage = branches.map((b) => ({ branch_path: b.branch_path, ...evalReqFeats(b.features, cNo) }));
+        const refuted = branchCoverage.filter((b) => b.status === "refuted_by_literature" || b.status === "refuted_with_ck");
+        let status = "not_refuted";
+        if (refuted.length === branchCoverage.length && branchCoverage.length > 0) {
+          status = branchCoverage.some((b) => b.status === "refuted_with_ck") ? "refuted_with_ck" : "refuted_by_literature";
+        } else if (refuted.length > 0) status = "partially_refuted";
+        return { claim_no: cNo, is_primary: cNo === resolvedPrimaryClaimNo, ...agg, status, branch_coverage: branchCoverage };
+      }
+      return { claim_no: cNo, is_primary: cNo === resolvedPrimaryClaimNo, ...agg };
     });
 
     const d1Alt = collectSameCoverageAlternatives(slotDocs, d1.doc_key, d1.display_pn, { maxTitleLen });
@@ -841,6 +795,7 @@ export function solveD1AnchoredCombinations({
         disclosed_inventive_points: maskToIds(d1.allInvMask, inventiveIds),
         disclosed_features: maskToIds(d1.allActiveMask, targetIds),
         disclosed_total_features: d1.totalEvalCount,
+        inventive_hit_count: d1.inventive_hit_count,
         explicit_count: d1.explicit_count,
         substantive_count: d1.substantive_count,
         same_coverage_alternatives: d1Alt.items,
@@ -855,7 +810,7 @@ export function solveD1AnchoredCombinations({
       uncovered_inventive_points: uncoveredInvIds,
       ck_covered_gaps: ckCoveredGaps,
       remaining_unclosed_features: [...remainingUnclosedSet],
-      all_target_claims_closed: perClaimCoverage.length > 0 && perClaimCoverage.every((c) => c.status !== "not_refuted"),
+      all_target_claims_closed: perClaimCoverage.length > 0 && perClaimCoverage.every((c) => c.status === "refuted_by_literature" || c.status === "refuted_with_ck"),
       per_claim_coverage: perClaimCoverage,
     };
   });

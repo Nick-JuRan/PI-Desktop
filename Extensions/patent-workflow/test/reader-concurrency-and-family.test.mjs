@@ -146,6 +146,7 @@ test("Union-Find cluster merge bridges two separate clusters when DWPI lists bot
       batch_id: r1.results[0].batch_id,
       doc_key: k1,
       outcome: "valuable",
+      doc_profile: { field_proximity: "same", problem_alignment: "same", d1_fitness: "strong" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0001]"], summary: "装置" },
         { feature_id: "1.1", status: "disclosed", paragraphs: ["[0002]"], summary: "部件A" },

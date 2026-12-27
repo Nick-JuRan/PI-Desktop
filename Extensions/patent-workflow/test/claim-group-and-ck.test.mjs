@@ -38,7 +38,7 @@ function seedClaimGroupCase(db, caseId = "CN202410004001") {
       background: "高层建筑外墙巡检",
       summary: "点云滤波+裂缝提取+图优化+BIM配准",
       drawings: "",
-      embodiments: "具体实施方式...",
+      embodiments: "具体实施方式详述点云滤波、外墙裂缝提取与BIM配准流程。",
     },
   });
 
@@ -240,6 +240,7 @@ test("claim-group workflow evaluates [1..3] in one pass, infers omitted batch co
       database: "CNTXT",
       batch_id: "R1-S1-B1",
       doc_key: "CN1001A",
+      doc_profile: { field_proximity: "same", problem_alignment: "same", d1_fitness: "strong" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0001]"], summary: "巡检方法" },
         { feature_id: "1.1", status: "disclosed", paragraphs: ["[0005]"], summary: "激光雷达采集点云" },
@@ -507,6 +508,7 @@ test("review regressions: X clears gaps/CK, 2nd independent preamble kept, A-onl
     // Record A doc (nothing disclosed)
     handleReaderCoord(db, {
       action: "record_evaluation", case_id: "R1", claim_no: 1, database: "CNTXT", batch_id: bid, doc_key: "CN2001A",
+      doc_profile: { field_proximity: "distant", problem_alignment: "unrelated", d1_fitness: "poor" },
       evaluations: [
         { feature_id: "1.0", status: "not_disclosed" },
         { feature_id: "1.1", status: "not_disclosed" },
@@ -543,6 +545,7 @@ test("review regressions: X clears gaps/CK, 2nd independent preamble kept, A-onl
     const xBid = cX.reader_batches[0].batch_id;
     handleReaderCoord(db, {
       action: "record_evaluation", case_id: "R1", claim_no: 1, database: "CNTXT", batch_id: xBid, doc_key: "CN2002A",
+      doc_profile: { field_proximity: "same", problem_alignment: "same", d1_fitness: "strong" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0001]"], summary: "方法" },
         { feature_id: "1.1", status: "disclosed", paragraphs: ["[0002]"], summary: "步骤A" },
@@ -674,10 +677,10 @@ test("full-diff review regressions: all-certain_ck blocked, requires_search clea
     });
     assert.equal(handleAnalysis(db, { action: "get_analysis", case_id: "F1", claim_no: 1 }).ck_assessments.pre_search.length, 0);
 
-    // B-M3: >=400 round reports narrow_query_required
+    // B-M3: >800 round reports narrow_query_required (400..800 is soft-truncated)
     handleSearchCoord(db, {
       action: "record_search_round", case_id: "F1", claim_no: 1, database: "CNTXT", round: 1,
-      level: "L1", strategy_group: "G1", query: 'G06F1/00/IC AND PD < "2024.06.01"', session_id: "S-400", total_hits: 500,
+      level: "L1", strategy_group: "G1", query: 'G06F1/00/IC AND PD < "2024.06.01"', session_id: "S-400", total_hits: 900,
     });
     const rNarrow = handleSearchCoord(db, { action: "get_round_summary", case_id: "F1", claim_no: 1, database: "CNTXT", round: 1 });
     assert.equal(rNarrow.adaptive_feedback.round_outcome, "narrow_query_required");
@@ -708,6 +711,7 @@ test("full-diff review regressions: all-certain_ck blocked, requires_search clea
     // B-H2: A-doc disclosing 1.0 only must NOT refute claim 1 even when 1.1/1.2 are ck_refutable
     handleReaderCoord(db, {
       action: "record_evaluation", case_id: "F1", claim_no: 1, database: "CNTXT", batch_id: bid, doc_key: "CN9002A",
+      doc_profile: { field_proximity: "adjacent", problem_alignment: "related", d1_fitness: "poor" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0001]"], summary: "系统" },
         { feature_id: "1.1", status: "not_disclosed" },
@@ -737,6 +741,7 @@ test("full-diff review regressions: all-certain_ck blocked, requires_search clea
     });
     handleReaderCoord(db, {
       action: "record_evaluation", case_id: "F1", claim_no: 1, database: "CNTXT", batch_id: cY.reader_batches[0].batch_id, doc_key: "CN9003A",
+      doc_profile: { field_proximity: "same", problem_alignment: "same", d1_fitness: "strong" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0001]"], summary: "系统" },
         { feature_id: "1.1", status: "disclosed", paragraphs: ["[0002]"], summary: "模块A" },
@@ -768,6 +773,7 @@ test("full-diff review regressions: all-certain_ck blocked, requires_search clea
     });
     handleReaderCoord(db, {
       action: "record_evaluation", case_id: "F1", claim_no: 1, database: "CNTXT", batch_id: cY2.reader_batches[0].batch_id, doc_key: "CN9004A",
+      doc_profile: { field_proximity: "same", problem_alignment: "related", d1_fitness: "moderate" },
       evaluations: [
         { feature_id: "1.0", status: "not_disclosed" },
         { feature_id: "1.1", status: "not_disclosed" },

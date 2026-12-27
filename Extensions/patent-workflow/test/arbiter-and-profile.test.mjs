@@ -186,7 +186,7 @@ test("Schema v5 -> v6 migration is idempotent and backfills unavailable_database
   const db1 = openDatabase(dbPath);
   try {
     assert.equal(Number(plainRow(db1.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()).value), SCHEMA_VERSION);
-    assert.equal(SCHEMA_VERSION, 6);
+    assert.equal(SCHEMA_VERSION, 7);
     const row = plainRow(db1.prepare("SELECT unavailable_databases_json, field_proximity, d1_fitness FROM patent_documents WHERE doc_key = 'D_DWPI'").get());
     assert.deepEqual(JSON.parse(row.unavailable_databases_json), ["DWPI"]);
     assert.equal(row.field_proximity, "unknown");
