@@ -1,5 +1,50 @@
+import { canonicalizeDatabaseCode, getDatabasePolicy, isFullTextDatabase } from "./config.mjs";
 import { plainRow, plainRows } from "./db.mjs";
 import { normalizePublicationMembers } from "./normalize.mjs";
+
+function parseStringArray(text) {
+  try {
+    const val = JSON.parse(text || "[]");
+    return Array.isArray(val) ? val.map((v) => String(v ?? "").trim()).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+function mergeUniqueDbs(a, b) {
+  return [...new Set([...(a ?? []), ...(b ?? [])].map((v) => canonicalizeDatabaseCode(v)).filter(Boolean))];
+}
+
+function mergeBarriers(a, b) {
+  const parts = [...new Set([String(a ?? "").trim(), String(b ?? "").trim()].filter(Boolean))];
+  return parts.join("; ");
+}
+
+function isLiveFullTextReading(row, now) {
+  return row.status === "reading"
+    && Number(row.lease_expires_at) > now
+    && isFullTextDatabase(row.owner_database);
+}
+
+function isKnownAbstractOnlyUnavailable(row) {
+  if (row.status !== "unavailable") return false;
+  const dbs = parseStringArray(row.unavailable_databases_json).map((d) => canonicalizeDatabaseCode(d)).filter(Boolean);
+  const effective = dbs.length > 0 ? dbs : (row.owner_database ? [canonicalizeDatabaseCode(row.owner_database)] : []);
+  return effective.length > 0 && effective.every((d) => getDatabasePolicy(d)?.contentTier === "abstract_only");
+}
+
+/**
+ * Strictly transitive scalar precedence rank for merging document clusters:
+ * evaluated(5) > irrelevant(4) > unavailable(full_text or legacy empty/unknown)(3)
+ * > reading(live full_text)(2) > unavailable(abstract_only)(1) > reading(other/expired)(0).
+ */
+function clusterMergeRank(row, now) {
+  if (row.status === "evaluated") return 5;
+  if (row.status === "irrelevant") return 4;
+  if (row.status === "unavailable") return isKnownAbstractOnlyUnavailable(row) ? 1 : 3;
+  if (row.status === "reading") return isLiveFullTextReading(row, now) ? 2 : 0;
+  return -1;
+}
 
 export const STATUS_PRIORITY = Object.freeze({
   evaluated: 4,
@@ -84,9 +129,8 @@ export function mergeDocClusters(db, caseId, claimNo, matchedKeys, now) {
   if (rows.length <= 1) return rows[0] ?? null;
 
   rows.sort((a, b) => {
-    const pa = STATUS_PRIORITY[a.status] ?? 0;
-    const pb = STATUS_PRIORITY[b.status] ?? 0;
-    if (pb !== pa) return pb - pa;
+    const rankDiff = clusterMergeRank(b, now) - clusterMergeRank(a, now);
+    if (rankDiff !== 0) return rankDiff;
     if (a.status === "evaluated") {
       const va = VERDICT_PRIORITY[a.verdict_type] ?? 0;
       const vb = VERDICT_PRIORITY[b.verdict_type] ?? 0;
@@ -108,9 +152,33 @@ export function mergeDocClusters(db, caseId, claimNo, matchedKeys, now) {
   let title = winner.title;
   let simVal = winner.sim_val;
   let leaseExpiresAt = Number(winner.lease_expires_at ?? 0);
+  let unavailableDbs = parseStringArray(winner.unavailable_databases_json).map((d) => canonicalizeDatabaseCode(d)).filter(Boolean);
+  if (winner.status === "unavailable" && unavailableDbs.length === 0 && winner.owner_database) {
+    unavailableDbs = [canonicalizeDatabaseCode(winner.owner_database)].filter(Boolean);
+  }
+  let fieldProximity = winner.field_proximity || "unknown";
+  let problemAlignment = winner.problem_alignment || "unknown";
+  let d1Fitness = winner.d1_fitness || "unknown";
+  let combinationBarriers = winner.combination_barriers || "";
 
   for (const loser of losers) {
     rawPnId = mergeRawPnIds(rawPnId, loser.raw_pn_id);
+    const loserUnavail = parseStringArray(loser.unavailable_databases_json).map((d) => canonicalizeDatabaseCode(d)).filter(Boolean);
+    if (loser.status === "unavailable" && loserUnavail.length === 0 && loser.owner_database) {
+      const canon = canonicalizeDatabaseCode(loser.owner_database);
+      if (canon) loserUnavail.push(canon);
+    }
+    unavailableDbs = mergeUniqueDbs(unavailableDbs, loserUnavail);
+    if (fieldProximity === "unknown" && loser.field_proximity && loser.field_proximity !== "unknown") {
+      fieldProximity = loser.field_proximity;
+    }
+    if (problemAlignment === "unknown" && loser.problem_alignment && loser.problem_alignment !== "unknown") {
+      problemAlignment = loser.problem_alignment;
+    }
+    if (d1Fitness === "unknown" && loser.d1_fitness && loser.d1_fitness !== "unknown") {
+      d1Fitness = loser.d1_fitness;
+    }
+    combinationBarriers = mergeBarriers(combinationBarriers, loser.combination_barriers);
     if (!rawAnId && loser.raw_an_id) rawAnId = loser.raw_an_id;
     const winnerBlank = !title || title === "(untitled)";
     const loserBlank = !loser.title || loser.title === "(untitled)";
@@ -193,10 +261,17 @@ export function mergeDocClusters(db, caseId, claimNo, matchedKeys, now) {
   db.prepare(`
     UPDATE patent_documents
     SET raw_pn_id = ?, raw_an_id = ?, title = ?, sim_val = ?,
+        unavailable_databases_json = ?,
+        field_proximity = ?, problem_alignment = ?, d1_fitness = ?, combination_barriers = ?,
         lease_expires_at = CASE WHEN status = 'reading' THEN ? ELSE lease_expires_at END,
         updated_at = ?
     WHERE case_id = ? AND claim_no = ? AND doc_key = ?
-  `).run(rawPnId, rawAnId, title, simVal, leaseExpiresAt, now, caseId, claimNo, winner.doc_key);
+  `).run(
+    rawPnId, rawAnId, title, simVal,
+    JSON.stringify(unavailableDbs),
+    fieldProximity, problemAlignment, d1Fitness, combinationBarriers,
+    leaseExpiresAt, now, caseId, claimNo, winner.doc_key,
+  );
 
   return plainRow(
     db.prepare("SELECT * FROM patent_documents WHERE case_id = ? AND claim_no = ? AND doc_key = ?").get(caseId, claimNo, winner.doc_key),

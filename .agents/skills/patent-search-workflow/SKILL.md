@@ -1,6 +1,6 @@
 ---
 name: patent-search-workflow
-description: 主代理用：对一份专利申请执行完整的现有技术检索工作流（SQLite WAL 版）——申请整理、目标权项组理解发明与检前公知一级分流、分类、关键词、特征基准、语义基准、五库并行联合检索（patent-searcher → patent-screener → 并发 <=3 篇 patent-reader）、确定性归约汇总与检后公知二级再评估闭环。主代理只委派和验收，不检索、不阅读。
+description: 主代理用：对一份专利申请执行完整的现有技术检索工作流（SQLite WAL 版）——申请整理、目标权项组理解发明与检前公知一级分流、分类、双轨关键词、特征基准、语义基准、五库并行联合检索（patent-searcher → patent-screener → 并发 <=3 篇 patent-reader）、确定性候选归约、独立盲审拍板终裁（patent-arbiter，含二阶段零剧透段号复核与否决回炉闭环）。主代理只委派和验收，不检索、不阅读。
 ---
 
 # 专利检索工作流（主代理，SQLite WAL 版）
@@ -42,27 +42,34 @@ description: 主代理用：对一份专利申请执行完整的现有技术检�
 - 若阶段二（`requires_search_features` 非空）需针对某库补派 `patent-searcher`，必须传入抬高的 `max_rounds = existing_rounds + 4`（勿固定填 `10`）。
 - 若某个库回执 `status: failed`，待其余库结束后最多单独重派一次，仍失败则如实汇报停滞原因。
 
-### 第 5a 步　确定性汇总（五库回执齐全后）
-**无需再启动 `patent-claim-charter` 合并总表。** 直接调用：
-`pw_summary({ action: "get_case_summary", case_id, claim_no })`
-默认返回紧凑视图（省略全量 `merged_matrix` 以防上下文膨胀），严格区分**工具确定性输出**与**模型审查判断**：
-- **工具确定性输出**：`scope_semantics`（明确 `x_requires_all_target_claims: true`、`independent_x_requires_primary_claim: true`、`substantive_counts_as_disclosed: true`）、`y_combinations`（全局集合覆盖下界校验）、`d1_combinations`（跨五库统一池计算的锚定 D1 候选及最小补强组合，含 `equivalent_alternatives`、`equivalent_alternatives_total`、`all_target_claims_closed` 与 `per_claim_coverage`，数据库仅作元数据）、`selected_documents`（含全部 X / 独权 X / Y 最优组合、`d1_combinations` 前 2 名包涉及的 `d1` 与 `supplemental_docs`，以及限量候补 Y 的 `disclosed_evidence`；更低排名未被选入的 D1 包文献写入 `omitted_d1_doc_keys`）、`dedup_stats.verdict_counts`（精确 `{ X, Y, A }` 计数）以及限量且 X/Y 优先排序的 `manual_attention`（附 `*_total` 总数）。
-- 如需深挖 `omitted_d1_doc_keys` 或其他特定文献的未截断证据、实质等价映射依据或未公开特征缺失点（`gap_note`），按需调用 `pw_summary({ action: "get_document_evidence", case_id, claim_no, doc_keys })`（最多 20 篇，默认省略无分歧的 `not_disclosed`，传 `include_not_disclosed: true` 可同时查看 `gap_note`）。
+### 第 5a 步　确定性候选归约与盲审包准备（五库回执齐全后）
+**无需再启动 `patent-claim-charter` 合并总表。** 依次调用：
+1. `pw_summary({ action: "get_case_summary", case_id, claim_no })`（紧凑视图），核查 `scope_semantics`（含 `same_coverage_means_bitmask_only: true`）、`y_combinations`、`d1_combinations`（含 `doc_profile`、`all_target_claims_closed`、`same_coverage_alternatives`、`same_coverage_alternatives_total`、`same_coverage_alternative_details`、`examiner_usable_cardinality` 与 `mosaic_warning`）、`dedup_stats.verdict_counts`、`manual_attention` 与 `omitted_d1_doc_keys`。
+   - **红线**：`same_coverage_alternatives` / `same_coverage_groups` **仅表示命中的特征编号位掩码相同**，绝不代表两篇专利属于同一技术方案或同族专利！**严禁**在报告里写成 `A（等价 B）`（只有 `patent_doc_aliases` 记录的真实同族/同篇公布文本才可标同族）。
+2. `pw_arbiter_coord({ action: "prepare_arbitration_packs", case_id, claim_no })`，生成最多 3–4 个互不雷同的待拍板候选包（含 Top-1 `x_verify` 核验包防虚报 X，以及 `k <= 3` 高适格 `y_combo` 包与 `same_coverage_alternative_details` 展开备选包；`patent-arbiter` 子代理仅持有隔离的 `pw_arbiter` 工具）。
+   - 如需核查 `omitted_d1_doc_keys` 等特定文献原文评价，可按需调用 `pw_summary({ action: "get_document_evidence", case_id, claim_no, doc_keys })`。
 
-### 第 5b 步　检后公知二级再评估闭环（当仍有文献未覆盖缺口时）
-若 `common_knowledge.needs_ck_reassessment === true`：
-1. 可从 `d1_combinations` 选定一个初步锚点 D1 随简报传入，启动 `Task(agent: "patent-analyst", task: "任务模式：检后公知再评估。case_id: <case_id>；claim_no: <claim_no>；可选初步锚点 D1: <pub_no>。")`，随后结束本轮等待后台自动回传回执（站位本领域技术人员，针对锚点 D1 对每个残余缺口给出实际技术问题 + `ck_refutable` 或 `requires_search` 严格判定，并在回执 `notes` 与每条 `rationale` 开头固化最终锚点 D1）。
-2. 验收完成后，记录 `<patent-analyst-result>` `notes` / `post_search_reassessments[].rationale` 中的最终锚点 D1，并再次调用 `pw_summary({ action: "get_case_summary", case_id, claim_no })` 获取最终合并结论（需要补检的特定文献可用 `get_document_evidence` 下钻；若 `common_knowledge.requires_search_features` 非空需回派 `patent-searcher` 执行阶段二补检，按第 4b 步传入 `max_rounds = existing_rounds + 4`）。
+### 第 5b 步　并发盲审拍板终裁与否决回炉闭环（取代盲人摸象式总结）
+- **主路径（`packs.length > 0`）**：在同一条消息里为每个 `pack_id` 各启动 1 个 `Task(agent: "patent-arbiter")` 并设置 **`delivery: "batch"`**。
+  - **零锚定简报铁律**：传给 `patent-arbiter` 的简报**只允许包含最小坐标** `{ case_id, claim_no, pack_id }`！**严禁**粘贴特征对比表、上游 `summary`、`equivalence_note`、`X`/`Y` 标签或任何 D1/D2 预设顺序。
+  - 全部 `patent-arbiter` 返回后（若某个返回 `recheck_required`，其内部已自动按零剧透段号完成 Phase 2 提交），依次调用：
+    - `pw_arbiter_coord({ action: "get_arbitration_summary", case_id, claim_no })`
+    - 若存在任何 `pending` / 失败的包（`completed_packs < total_packs`），须先单独重派一次对应的 `patent-arbiter`（`{ case_id, claim_no, pack_id }`）直至全部包完成或重派仍失败；
+    - `pw_summary({ action: "get_case_summary", case_id, claim_no })`（此时 `effective_verdict` 与 `winning_verdict` 仅在整代仲裁收官 `qualified`/`all_disqualified` 后同步经全文拍板认证的结论与残余公知常识 `residual_ck`）。
+- **拍板否决回炉闭环**：若 `all_disqualified === true` 且 `rebound_recommendation.should_rebound === true`（最多 1 个回炉周期）：
+  - 针对相关库重新并发派发 `patent-searcher`（传入 **`max_rounds = existing_rounds + 3`** 与 `delivery: "batch"`，说明须攻坚 `rebound_recommendation.arbiter_exposed_gaps` 与 `rebound_search_directions`），完成后再重跑一次第 5a → 5b 步（`generation: 2`）。
+- **兜底路径（0 篇 X/Y 候选或无可用包）**：仅当 `prepare_arbitration_packs` 返回 `status: "no_candidates"` 时，按需回派 `patent-searcher` 或在 `common_knowledge.needs_ck_reassessment === true` 时保留 `patent-analyst` 模式二评估缺口。
 
-### 报告输出（统一单套主方案契约）
-依据最终 JSON 简明报告（同时展示“严格文献覆盖”与“结合公知常识的有效结论”）：
-- `case_id`、`claim_no`、`target_claims`、已完成库列表、`algorithm_flow` 与 `scope_semantics`（明示：`X` 须覆盖全部 `target_claims`、`independent_x_documents` 覆盖主独权 `claim_no`、`substantive` 与 `explicit` 同等计入公开）
-- **统一主方案（模型审查判断，跨五库只定一套）**：结合工具输出的 `d1_combinations`、`y_combinations`、`per_claim_coverage` 与 `all_target_claims_closed`，由模型综合判断**技术领域贴近度、技术问题/发明构思匹配度、公开质量（`explicit_count` vs `substantive_count`）、结合启示与公知常识说理顺畅度**，最终只锁定**唯一一套跨五库主推组合**：`唯一最接近现有技术 D1 + 围绕该 D1 的最小补强 D2/D3…（若为单篇 X 则无补强）+ 必要公知常识 + 逐权项评述落点表`（全部目标权项全程沿用同一 D1）。
-  - **锚点一致性闭环**：最终报告采用的 D1 **必须**与第 5b 步模式二固化的锚点 D1 一致；如确需切换为另一 D1，**必须**重新针对新 D1 推导（或重跑模式二）区别技术特征、实际技术问题与 `ck_refutable` 公知说理。
-  - **红线**：**严禁**按数据库输出“分库组合”（数据库仅是检索来源元数据）；**严禁**并列输出多套主推组合表。仅在确有实质审查权衡时，文末可附最多 1 条简短备选说明（≤ 3 行）。
-- **工具确定性指标**：`x_documents`、`independent_x_documents`、最优 `y_combinations`、`d1_combinations` 关键 `per_claim_coverage` / `equivalent_alternatives` / `omitted_d1_doc_keys`、`independent_gaps` / `dependent_gaps`、`selected_documents` 关键引证
-- **两级公知常识与有效结论**：`common_knowledge.pre_search_certain_ck`、`common_knowledge.post_search_reassessments`、`common_knowledge.requires_search_features`（明确判定非公知、仍需补检项）、`effective_verdict.all_target_claims_refuted`、逐条权项状态表（`effective_verdict.per_claim_verdicts`：`refuted_by_literature` / `refuted_with_ck` / `not_refuted`）与 `effective_verdict.remaining_unclosed_features`
-- 需人工处理项（`manual_attention`：`unavailable_documents` / `unavailable_documents_total`、`max_rounds_libraries`、`preliminary_libraries`、`conflicts` / `conflicts_total`）与去重收益（`dedup_stats` 含 `verdict_counts`）
+### 报告输出（统一单套主方案契约，经拍板认证）
+依据最终 `pw_arbiter_coord(get_arbitration_summary)` 与 `pw_summary(get_case_summary)` 简明报告（严格执行**锚点一致性闭环**：胜出方案的 `residual_ck` 与 `post_search` 公知论证均须锚定 `confirmed_d1`）：
+- `case_id`、`claim_no`、`target_claims`、已完成库列表、`algorithm_flow` 与 `scope_semantics`（明示：`X` 须覆盖全部 `target_claims`、`independent_x_documents` 覆盖主独权 `claim_no`、`substantive` 计入公开、`same_coverage_*` 仅表示特征覆盖位掩码相同而非等价）
+- **统一主方案（仅限 `patent-arbiter` 认证的 `winning_verdict`）**：
+  - 若 `arbitration.status === "qualified"`（或重派失败后仍为 `qualified_partial`，此时须显式标注 `completed_packs < total_packs` 及未完成包号）：输出唯一拍板认证组合（`confirmed_d1_display_pn` + `confirmed_supp_display_pns`、`confidence_score`、`final_verdict`；若为单篇 X 则无补强）、拍板者基于原文核实的 `[NNNN]` 段落、**`objective_technical_problem`**、**`combination_motivation`**、**`compatibility_and_teaching_away`**、**`unexpected_effect_assessment`** 与逐权项评述落点表。
+  - 若回炉后仍 `all_disqualified === true`：**如实报告“经全文盲审拍板，现有检索候选组合均缺乏合法技术启示或存在未闭合特征，尚不足以否定创造性”**（严禁强挑一个最不烂的组合硬写驳回！）。
+  - **红线**：**严禁**按数据库输出“分库组合”；**严禁**并列输出多套主推组合表；**严禁**将 `same_coverage_alternatives` 写成“等价文献”。
+- **工具确定性指标**：`x_documents`、`independent_x_documents`、`y_combinations`、`d1_combinations` 关键 `doc_profile` / `per_claim_coverage` / `same_coverage_alternatives` / `same_coverage_alternative_details` / `omitted_d1_doc_keys`、`unclosed_non_inventive_features`
+- **两级公知常识与有效结论**：`common_knowledge.pre_search_certain_ck`、`common_knowledge.post_search_reassessments`、`common_knowledge.requires_search_features`、`effective_verdict`（含 `arbitration_verified`、`disqualified_by_arbiter`、`all_target_claims_refuted`、`per_claim_verdicts`）
+- 需人工处理项（`manual_attention`）与去重收益（`dedup_stats` 含 `verdict_counts`）
 
 ## 多独立权利要求组
 
@@ -70,8 +77,8 @@ description: 主代理用：对一份专利申请执行完整的现有技术检�
 
 ## 前提（首次运行确认）
 
-- Settings → Agent → Subagents：Maximum subagent depth = 3；启用 8 个专利子代理（三层架构：`patent-searcher` → `patent-screener`（≤200 篇 1 个，201–399 篇最多 2 个） → 每批最多 3 篇并发 `patent-reader`）。
-- `local.patent-workflow >= 0.4.0` 已加载（无需任何网络或文件权限）。
-- `local.fusion-search >= 0.7.2` 已加载并配置凭据（内置语法防火墙、64 会话快照、`dbAll` 缓存、只读超时重试与缺标题容错）。
+- Settings → Agent → Subagents：Maximum subagent depth = 3；启用 9 个专利子代理（三层检索架构：`patent-searcher` → `patent-screener`（≤200 篇 1 个，201–399 篇最多 2 个） → 每批最多 3 篇并发 `patent-reader`，以及主代理直属的独立盲审拍板者 `patent-arbiter`）。
+- `local.patent-workflow >= 0.5.0` 已加载（无需任何网络或文件权限）。
+- `local.fusion-search >= 0.7.3` 已加载并配置凭据（内置语法防火墙、64 会话快照、`dbAll` 缓存、只读超时重试与缺标题容错）。
 - `local.classification-queryer` 已授权。
 - `MAX_SUBAGENT_CONCURRENCY >= 50`（本仓库为 50）。

@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "databases": {
+    "CNTXT": {
+      "language": "zh",
+      "defaultTextField": "BA",
+      "allowedTextFields": ["BA", "TI", "AB", "CLMS", "TX"]
+    },
+    "ENTXTC": {
+      "language": "zh",
+      "defaultTextField": "BA",
+      "allowedTextFields": ["BA", "TI", "AB", "CLMS", "TX"]
+    },
+    "ENTXT": {
+      "language": "en",
+      "defaultTextField": "BA",
+      "allowedTextFields": ["BA", "TI", "AB", "CLMS", "TX"]
+    },
+    "DWPI": {
+      "language": "en",
+      "defaultTextField": "BI",
+      "allowedTextFields": ["BI", "TI", "AB"]
+    },
+    "VEN": {
+      "language": "en",
+      "defaultTextField": "BI",
+      "allowedTextFields": ["BI", "TI", "AB"]
+    }
+  },
+  "databaseAliases": {
+    "CTTXT": "CNTXT"
+  },
+  "bibFields": ["PA", "IN", "PN"],
+  "minAcronymWildcardPrefixLength": 2,
+  "ultraGenericSingleCharsZh": [
+    "化", "性", "的", "地", "得", "和", "与", "或", "及", "等",
+    "其", "此", "该", "某", "每", "各", "可", "者", "用", "本"
+  ],
+  "unconstrainedGenericSingleCharsZh": [
+    "度", "率", "值", "量", "型", "法", "件", "体", "部", "具",
+    "品", "物", "式", "中", "内", "外", "上", "下", "前", "后",
+    "左", "右", "高", "低", "大", "小", "多", "少", "长", "短",
+    "新", "旧", "好", "坏", "强", "弱", "快", "慢", "全", "半", "总"
+  ],
+  "mixedCaseTechAllowlist": [
+    "wifi", "lifepo4", "nacl", "naoh", "gaas", "mrna", "sirna", "mirna", "cdna",
+    "mabs", "scfv", "lora", "saas", "relu", "lidar", "grpc", "ios", "macos",
+    "mmwave", "finfet", "nmos", "pmos", "qpcr", "dpcr", "enodeb", "gnodeb",
+    "pytorch", "graphql", "oauth", "modbus",
+    "ph", "mm", "cm", "nm", "um", "km", "kg", "mg", "ug", "ng", "pg",
+    "ms", "ns", "us", "ml", "ul", "nl", "mol", "mmol", "umol", "nmol", "pmol",
+    "ppm", "ppb", "rpm", "db", "mbar", "torr", "psi", "hz", "khz", "mhz", "ghz",
+    "pa", "kpa", "mpa", "gpa", "kv", "mv", "ma", "kw", "mw", "kwh", "mwh", "kvar",
+    "ev", "dc", "ac", "rf", "ir", "uv", "igbt", "mosfet", "cmos", "soc",
+    "cnn", "rnn", "pcr", "crispr"
+  ],
+  "chineseDbHyphenTechAllowlist": [
+    "x-ray", "o-ring", "wi-fi", "li-ion", "na-ion", "mg-ion", "zn-ion",
+    "p-type", "n-type", "crispr-cas9", "u-shaped", "t-shaped",
+    "x-axis", "y-axis", "z-axis", "dc-dc", "ac-dc", "dc-ac", "ac-ac",
+    "high-k", "low-k", "pn-junction", "ti-6al-4v", "5g-a", "type-c", "usb-c", "usb-a"
+  ]
+}

@@ -302,6 +302,7 @@ test("CN202311863125 5-library 7-claim partial cover (11/12 + post_search CK) yi
       x_requires_all_target_claims: true,
       independent_x_requires_primary_claim: true,
       substantive_counts_as_disclosed: true,
+      same_coverage_means_bitmask_only: true,
     });
 
     // Exact 3-doc optimal cover on reachableInvMask (11/12), NOT degraded greedy 4-doc cover!
@@ -329,7 +330,7 @@ test("CN202311863125 5-library 7-claim partial cover (11/12 + post_search CK) yi
     assert.deepEqual(pkg1.supplemental_docs.map((s) => s.doc_key), ["US2020393812A1", "US2006167825A1"]);
     assert.deepEqual(pkg1.supplemental_docs[0].net_contributed_inventive_points, ["2.1", "6.1", "6.2"]);
     assert.deepEqual(pkg1.supplemental_docs[1].net_contributed_inventive_points, ["3.2", "5.1"]);
-    assert.deepEqual(pkg1.supplemental_docs[1].equivalent_alternatives, ["CN111932102A"]);
+    assert.deepEqual(pkg1.supplemental_docs[1].same_coverage_alternatives, ["CN111932102A"]);
     assert.deepEqual(pkg1.uncovered_inventive_points, ["7.1"]);
     assert.deepEqual(pkg1.ck_covered_gaps, []);
     assert.deepEqual(pkg1.remaining_unclosed_features, ["7.1"]);
@@ -344,8 +345,8 @@ test("CN202311863125 5-library 7-claim partial cover (11/12 + post_search CK) yi
     assert.equal(pkg2.d1.explicit_count, 7);
     assert.equal(pkg2.d1.substantive_count, 0);
     assert.deepEqual(pkg2.supplemental_docs.map((s) => s.doc_key), ["US2020393812A1", "US2006167825A1"]);
-    assert.deepEqual(pkg2.supplemental_docs[0].equivalent_alternatives, []);
-    assert.deepEqual(pkg2.supplemental_docs[1].equivalent_alternatives, ["CN111932102A"]);
+    assert.deepEqual(pkg2.supplemental_docs[0].same_coverage_alternatives, []);
+    assert.deepEqual(pkg2.supplemental_docs[1].same_coverage_alternatives, ["CN111932102A"]);
 
     const pkg3 = beforeCk.d1_combinations[2];
     assert.equal(pkg3.d1.doc_key, "US2022107992A1");
@@ -353,7 +354,7 @@ test("CN202311863125 5-library 7-claim partial cover (11/12 + post_search CK) yi
     assert.equal(pkg3.d1.substantive_count, 1);
     assert.deepEqual(pkg3.supplemental_docs.map((s) => s.doc_key), ["US2006167825A1", "US2020393812A1"]);
     assert.deepEqual(pkg3.supplemental_docs[0].net_contributed_inventive_points, ["3.1", "3.2", "5.1"]);
-    assert.deepEqual(pkg3.supplemental_docs[0].equivalent_alternatives, ["CN111932102A"]);
+    assert.deepEqual(pkg3.supplemental_docs[0].same_coverage_alternatives, ["CN111932102A"]);
     assert.deepEqual(pkg3.supplemental_docs[1].net_contributed_inventive_points, ["6.1", "6.2"]);
     assert.equal(pkg3.per_claim_coverage.find((c) => c.claim_no === 1).status, "refuted_with_ck");
     assert.deepEqual(pkg3.per_claim_coverage.find((c) => c.claim_no === 1).certain_ck_features, ["1.4"]);
@@ -726,8 +727,9 @@ test("allEvalMask slot separation, cross-library drift guard, legacy mode defaul
     // Legacy empty disclosure_mode on disclosed row falls back to STATUS_POLICY.disclosed.defaultMode === 'explicit'.
     assert.equal(sum.d1_combinations[0].d1.explicit_count, 2);
     assert.equal(sum.d1_combinations[0].d1.substantive_count, 0);
-    assert.equal(sum.d1_combinations[0].d1.equivalent_alternatives.length, 10);
-    assert.equal(sum.d1_combinations[0].d1.equivalent_alternatives_total, 13);
+    assert.equal(sum.d1_combinations[0].d1.same_coverage_alternatives.length, 10);
+    assert.equal(sum.d1_combinations[0].d1.same_coverage_alternatives_total, 13);
+    assert.equal(sum.d1_combinations[0].d1.same_coverage_alternative_details.length, 3);
     // Non-primary ENTXT row claiming 2.1 must be ignored; 2.1 remains unclosed (requires_search), 1.2 is ck_refutable.
     const c1 = sum.d1_combinations[0].per_claim_coverage.find((c) => c.claim_no === 1);
     const c2 = sum.d1_combinations[0].per_claim_coverage.find((c) => c.claim_no === 2);

@@ -1,6 +1,8 @@
+import { getDatabasePolicy, WORKFLOW_CONFIG } from "./config.mjs";
 import { plainRow, plainRows, withImmediateTransaction } from "./db.mjs";
 import { fail } from "./errors.mjs";
 import { normalizeClassificationCode, normalizeDatabase } from "./normalize.mjs";
+import { analyzeQueryCraft } from "./query-craft.mjs";
 import {
   addViolation,
   checkLanguage,
@@ -25,10 +27,13 @@ import {
 } from "./term-hygiene.mjs";
 import { isProximityOnlyDiff } from "./validators.mjs";
 
+const MAX_RETAINED_HITS = WORKFLOW_CONFIG.shardingAndStop.maxRetainedHits;
+const L1_MAX_AND_BLOCKS = WORKFLOW_CONFIG.queryCompiler.l1MaxAndBlocks;
 const LEVELS = new Set(["L1", "L2", "L3"]);
 const GROUPS = new Set(["G1", "G2", "G3", "G4", "G5", "G6"]);
 const CLASS_SCOPES = new Set(["EXACT", "HIGH", "LOW", "SAME"]);
-const EXTRA_FIELDS = new Set(["PA", "IN", "PN"]);
+const EXTRA_FIELDS = new Set(WORKFLOW_CONFIG.queryCompiler.allowedExtraFilterFields);
+const EXCLUSION_OPS = new Set(WORKFLOW_CONFIG.queryCompiler.allowedExclusionOperators);
 const TEXT_ROLES = new Set(["residual", "anchor", "problem", "effect"]);
 const HAN_RE = /\p{Script=Han}/u;
 
@@ -205,6 +210,7 @@ export function compileSearchQuery(db, args) {
 
   const isChineseDb = CHINESE_DBS.has(database);
   const isEnglishDb = ENGLISH_DBS.has(database);
+  const dbPolicy = getDatabasePolicy(database);
   const textField = TEXT_FIELD_BY_DB[database];
   const narrowingFromHits = Number.isSafeInteger(args?.narrowing_from_hits) && args.narrowing_from_hits >= 0 ? args.narrowing_from_hits : 0;
   const covered = Array.isArray(args?.covered_features) ? [...new Set(args.covered_features.map(String))] : [];
@@ -238,8 +244,8 @@ export function compileSearchQuery(db, args) {
   } else if (["G1", "G2", "G3", "G4"].includes(strategyGroup) && (classBlocks.length === 0 || textBlocks.length === 0)) {
     addViolation(violations, "STRATEGY_GROUP_SHAPE_MISMATCH", `${strategyGroup} requires both class_blocks (>=1) and text_blocks (>=1).`, "Provide both blocks or use G5/G6.");
   }
-  if (level === "L1" && classBlocks.length + textBlocks.length > 3) {
-    addViolation(violations, "L1_TOO_MANY_AND_BLOCKS", `L1 allows at most 3 AND blocks (got ${classBlocks.length + textBlocks.length}).`, "Drop secondary constraints or switch to L2.");
+  if (level === "L1" && classBlocks.length + textBlocks.length > L1_MAX_AND_BLOCKS) {
+    addViolation(violations, "L1_TOO_MANY_AND_BLOCKS", `L1 allows at most ${L1_MAX_AND_BLOCKS} AND blocks (got ${classBlocks.length + textBlocks.length}).`, "Drop secondary constraints or switch to L2.");
   }
 
   // 2. Classification provenance & CPC rules
@@ -351,8 +357,20 @@ export function compileSearchQuery(db, args) {
       continue;
     }
 
+    const rawBlockField = tb?.field ? String(tb.field).trim().toUpperCase() : "DEFAULT";
+    const blockField = rawBlockField === "DEFAULT" ? textField : rawBlockField;
+    if (dbPolicy && !dbPolicy.allowedTextFields.includes(blockField)) {
+      addViolation(
+        violations,
+        "DATABASE_FIELD_MISMATCH",
+        `text_blocks[${bIdx}] requests field '${blockField}' which is not allowed for ${database} (allowed: ${dbPolicy.allowedTextFields.join(", ")}).`,
+        `Use one of ${dbPolicy.allowedTextFields.join(", ")} for ${database}.`,
+        fid,
+      );
+    }
+
     const unitStats = [];
-    const blockState = { ctx, database, isChineseDb, isEnglishDb, level, globalExemptions, violations, warnings, unitStats, defaultRole: role === "anchor" ? "anchor" : role, isSingleUnitBlock: operands.length === 1 && (operands[0]?.kind === "unit" || Array.isArray(operands[0]?.terms)), inProximityPhrase: false };
+    const blockState = { ctx, database, isChineseDb, isEnglishDb, level, globalExemptions, violations, warnings, unitStats, defaultRole: role === "anchor" ? "anchor" : role, isSingleUnitBlock: operands.length === 1 && (operands[0]?.kind === "unit" || Array.isArray(operands[0]?.terms)), inProximityPhrase: false, inExclusionBranch: false };
     const tbAliases = Array.isArray(tb?.fused_aliases) ? tb.fused_aliases : [];
     const rootNode = operands.length === 1
       ? (tbAliases.length > 0 && operands[0] && Array.isArray(operands[0].operands)
@@ -364,11 +382,56 @@ export function compileSearchQuery(db, args) {
     }
     const compiled = compileOperand(rootNode, blockState, 0);
 
+    let exclRendered = "";
+    let exclOp = "";
+    if (tb?.exclude_within !== undefined && tb?.exclude_within !== null) {
+      const ew = tb.exclude_within;
+      exclOp = String(ew?.operator ?? "").trim().toUpperCase();
+      const joinOp = String(ew?.join_operator ?? "OR").trim().toUpperCase();
+      const ewOperands = Array.isArray(ew?.operands) ? ew.operands : [];
+      if (!EXCLUSION_OPS.has(exclOp) || (joinOp !== "OR" && joinOp !== "AND") || ewOperands.length === 0) {
+        addViolation(
+          violations,
+          "INVALID_EXCLUSION_BLOCK",
+          `text_blocks[${bIdx}].exclude_within must specify operator in [${[...EXCLUSION_OPS].join(", ")}], join_operator in [OR, AND], and non-empty operands.`,
+          "Use exclude_within: { operator: 'NOTS', join_operator: 'OR'|'AND', operands: [{ kind: 'unit', label: '...', terms: [...] }] }.",
+          fid,
+        );
+      } else if (ewOperands.length > 1 && joinOp === "AND") {
+        const parts = [];
+        for (const child of ewOperands) {
+          const compiledChild = compileOperand(
+            child,
+            { ...blockState, isSingleUnitBlock: false, inExclusionBranch: true },
+            0,
+          );
+          if (compiledChild.rendered) parts.push(compiledChild.rendered);
+        }
+        if (parts.length > 0) {
+          exclRendered = parts.length === 1 ? (parts[0].startsWith("(") && parts[0].endsWith(")") ? parts[0] : `(${parts[0]})`) : `(${parts.join(" AND ")})`;
+        }
+      } else {
+        const ewNode = ewOperands.length === 1
+          ? ewOperands[0]
+          : { kind: "phrase", label: `${fid || bIdx}_excl`, operator: joinOp, operands: ewOperands };
+        const ewCompiled = compileOperand(
+          ewNode,
+          { ...blockState, isSingleUnitBlock: false, inExclusionBranch: true },
+          0,
+        );
+        if (ewCompiled.rendered) {
+          exclRendered = ewCompiled.rendered.startsWith("(") && ewCompiled.rendered.endsWith(")")
+            ? ewCompiled.rendered
+            : `(${ewCompiled.rendered})`;
+        }
+      }
+    }
+
     const confirmNonRestatement = String(tb?.confirm_non_restatement_reason ?? "").trim();
     if (classBlocks.length > 0 && unitStats.length > 0 && !confirmNonRestatement) {
       const residualUnits = unitStats.filter((u) => u.role !== "anchor");
       if (residualUnits.length === 0) {
-        addViolation(violations, narrowingFromHits >= 400 ? "NARROW_BY_RESTATEMENT" : "CLASS_RESTATEMENT_BLOCK", `text_blocks[${bIdx}] contains only anchor operands restating the classification.`, "Add at least one residual-feature unit alongside the anchor, or drop this text block.", fid);
+        addViolation(violations, narrowingFromHits >= MAX_RETAINED_HITS ? "NARROW_BY_RESTATEMENT" : "CLASS_RESTATEMENT_BLOCK", `text_blocks[${bIdx}] contains only anchor operands restating the classification.`, "Add at least one residual-feature unit alongside the anchor, or drop this text block.", fid);
       } else if (classMeaningTokens.size > 0) {
         const allUnitsRestate = residualUnits.every((u) => {
           if (u.terms.length === 0) return false;
@@ -376,14 +439,15 @@ export function compileSearchQuery(db, args) {
           return overlapCount / u.terms.length >= 0.5;
         });
         if (allUnitsRestate) {
-          addViolation(violations, narrowingFromHits >= 400 ? "NARROW_BY_RESTATEMENT" : "CLASS_MEANING_RESTATEMENT", `text_blocks[${bIdx}] (${fid}) appears to restate the classification tree meaning without adding residual concepts.`, "Replace with distinguishing residual means/structure/parameters, mark restated unit role='anchor' alongside a residual unit, or pass confirm_non_restatement_reason.", fid);
+          addViolation(violations, narrowingFromHits >= MAX_RETAINED_HITS ? "NARROW_BY_RESTATEMENT" : "CLASS_MEANING_RESTATEMENT", `text_blocks[${bIdx}] (${fid}) appears to restate the classification tree meaning without adding residual concepts.`, "Replace with distinguishing residual means/structure/parameters, mark restated unit role='anchor' alongside a residual unit, or pass confirm_non_restatement_reason.", fid);
         }
       }
     }
 
     if (compiled.rendered) {
-      const inner = compiled.rendered.startsWith("(") && compiled.rendered.endsWith(")") ? compiled.rendered : `(${compiled.rendered})`;
-      renderedTextBlocks.push(`${inner}/${textField}`);
+      const positiveInner = compiled.rendered.startsWith("(") && compiled.rendered.endsWith(")") ? compiled.rendered : `(${compiled.rendered})`;
+      const fullInner = exclRendered ? `(${positiveInner} ${exclOp} ${exclRendered})` : positiveInner;
+      renderedTextBlocks.push(`${fullInner}/${blockField}`);
     }
   }
 
@@ -460,11 +524,11 @@ export function compileSearchQuery(db, args) {
     const dup = prevRounds.find((r) => normalizeQueryForDup(r.query) === normCurrent);
     if (dup) {
       addViolation(violations, "DUPLICATE_PREVIOUS_QUERY", `Compiled query duplicates round ${dup.round} for ${database}.`, "Change classifications, residual concepts, or logical structure.");
-    } else if (narrowingFromHits < 400) {
+    } else if (narrowingFromHits < MAX_RETAINED_HITS) {
       const last = prevRounds.at(-1);
       const allowWidenFromZero = Number(last.total_hits) === 0 && isStrictlyWiderProximity(last.query, compiledQuery);
       if (!allowWidenFromZero && isProximityOnlyDiff(last.query, compiledQuery)) {
-        addViolation(violations, "PROXIMITY_ONLY_CHANGE", `Compiled query differs from round ${last.round} only in proximity distances (nD/nW).`, "Change terms, classifications, or logical structure (distance-only change allowed only when narrowing_from_hits >= 400 or widening from a 0-hit round).");
+        addViolation(violations, "PROXIMITY_ONLY_CHANGE", `Compiled query differs from round ${last.round} only in proximity distances (nD/nW).`, `Change terms, classifications, or logical structure (distance-only change allowed only when narrowing_from_hits >= ${MAX_RETAINED_HITS} or widening from a 0-hit round).`);
       }
     }
   }
@@ -487,6 +551,14 @@ export function compileSearchQuery(db, args) {
     });
   }
 
+  const craftSuggestions = analyzeQueryCraft({
+    database,
+    strategyGroup,
+    isEnglishDb,
+    textBlocks,
+    notTerms,
+  });
+
   return {
     ok: true,
     case_id: caseId,
@@ -499,5 +571,6 @@ export function compileSearchQuery(db, args) {
     covered_features: covered,
     residual_features: residual,
     warnings,
+    craft_suggestions: craftSuggestions,
   };
 }

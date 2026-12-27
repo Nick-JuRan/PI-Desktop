@@ -21,6 +21,7 @@ const SUBAGENTS = [
   "patent-searcher.md",
   "patent-screener.md",
   "patent-reader.md",
+  "patent-arbiter.md",
 ];
 
 const SKILLS = [
@@ -29,7 +30,7 @@ const SKILLS = [
   "patent-search-workflow/SKILL.md",
 ];
 
-test("all 8 patent subagents declare valid plugin tool names, stay under 64 KiB, and drop shared Markdown state", () => {
+test("all 9 patent subagents declare valid plugin tool names, stay under 64 KiB, and drop shared Markdown state", () => {
   for (const file of SUBAGENTS) {
     const content = readFileSync(join(repoRoot, ".agents", "subagents", file), "utf8");
     const bytes = Buffer.byteLength(content, "utf8");
@@ -58,10 +59,11 @@ test("all 8 patent subagents declare valid plugin tool names, stay under 64 KiB,
   assert.match(classifier, /40/);
   assert.match(classifier, /pw_application\(\{\s*action:\s*"get_application",(?![^}]*\bclaim_no\b)/);
 
-  // Verify patent-keyworder omits claim_no on get_application and avoids contradictory vibrat+ example
+  // Verify patent-keyworder omits claim_no on get_application and scopes vibrat+ strictly to dual-track en_patterns
   const keyworder = readFileSync(join(repoRoot, ".agents", "subagents", "patent-keyworder.md"), "utf8");
   assert.match(keyworder, /pw_application\(\{\s*action:\s*"get_application",(?![^}]*\bclaim_no\b)/);
-  assert.equal(keyworder.includes("vibrat+"), false, "patent-keyworder must not contain contradictory vibrat+ example");
+  assert.match(keyworder, /en_patterns.*vibrat\+/);
+  assert.match(keyworder, /原子词 `zh` \/ `en`.*禁止 `\+`\/`\?`\/`#`\/`\*`/);
 
   // Verify patent-analyst supports claim-group Mode 1 + Stage-2 post-search CK reassessment Mode 2
   const analyst = readFileSync(join(repoRoot, ".agents", "subagents", "patent-analyst.md"), "utf8");
@@ -167,6 +169,24 @@ test("all 8 patent subagents declare valid plugin tool names, stay under 64 KiB,
   assert.ok(modeEnum.includes(""));
   assert.ok(modeEnum.includes("substantive"));
 
+  // Verify patent-arbiter stays strictly blind and isolated from reader summaries/verdicts
+  const arbiter = readFileSync(join(repoRoot, ".agents", "subagents", "patent-arbiter.md"), "utf8");
+  const arbFm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(arbiter);
+  const arbTools = /^tools:\s*\[(.*?)\]/m.exec(arbFm[1])[1].split(",").map((s) => s.trim()).filter(Boolean);
+  assert.deepEqual(
+    arbTools.sort(),
+    [
+      "plugin_local_fusion_search_fusion_full_text",
+      "plugin_local_patent_workflow_pw_application",
+      "plugin_local_patent_workflow_pw_arbiter",
+    ],
+  );
+  assert.equal(arbTools.some((t) => /pw_summary|pw_reader_coord|pw_analysis|pw_charter|pw_arbiter_coord/.test(t)), false, "patent-arbiter must stay isolated from pw_summary/pw_reader_coord/pw_analysis/pw_charter/pw_arbiter_coord");
+  assert.match(arbiter, /get_arbitration_brief/);
+  assert.match(arbiter, /submit_arbitration/);
+  assert.match(arbiter, /recheck_required/);
+  assert.match(arbiter, /objective_technical_problem/);
+
   // Verify patent-claim-charter dropped 4c table merge mode, binds Stage-1 pre_search CK, and documents open-ended semantic_spec
   const charter = readFileSync(join(repoRoot, ".agents", "subagents", "patent-claim-charter.md"), "utf8");
   assert.equal(charter.includes("任务模式：整理总表"), false);
@@ -194,8 +214,11 @@ test("all 3 patent skills use SQLite workflow tools and drop shared Markdown orc
   assert.match(wf, /get_workflow_status/);
   assert.match(wf, /get_case_summary/);
   assert.match(wf, /Maximum subagent depth = 3/);
-  assert.match(wf, /8 个专利子代理/);
+  assert.match(wf, /9 个专利子代理/);
   assert.match(wf, /patent-screener/);
+  assert.match(wf, /patent-arbiter/);
+  assert.match(wf, /pw_arbiter_coord/);
+  assert.match(wf, /prepare_arbitration_packs/);
   assert.match(wf, /target_claims/);
   assert.match(wf, /needs_ck_reassessment/);
   assert.match(wf, /requires_search_features/);
@@ -205,7 +228,7 @@ test("all 3 patent skills use SQLite workflow tools and drop shared Markdown orc
   assert.match(wf, /d1_combinations/);
   assert.match(wf, /scope_semantics/);
   assert.match(wf, /per_claim_coverage/);
-  assert.match(wf, /equivalent_alternatives/);
+  assert.match(wf, /same_coverage_alternatives/);
   assert.match(wf, /all_target_claims_closed/);
   assert.match(wf, /omitted_d1_doc_keys/);
   assert.match(wf, /若为单篇 X 则无补强/);
@@ -233,7 +256,7 @@ test("all 3 patent skills use SQLite workflow tools and drop shared Markdown orc
 
   const enSpec = readFileSync(join(repoRoot, "docs", "spec", "90-fork", "10-patent-workflow.md"), "utf8");
   const zhSpec = readFileSync(join(repoRoot, "docs", "zh-CN", "spec", "90-fork", "10-patent-workflow.md"), "utf8");
-  for (const token of [`v${pwManifest.version}`, "target_claims", "feature_ck_assessments", "effective_verdict", "MAX_SHARDS = 2", "R1-S1-B1", "PREMATURE_LIBRARY_STOP", "semantic_spec_json", "disclosure_mode", "equivalence_note", "gap_note", "d1_combinations", "scope_semantics", "omitted_d1_doc_keys", "equivalent_alternatives_total", "pruneDominatedGroups", "E2E-PLUGIN-patent-workflow-d1-global-synthesis"]) {
+  for (const token of [`v${pwManifest.version}`, "target_claims", "feature_ck_assessments", "effective_verdict", "MAX_SHARDS = 2", "R1-S1-B1", "PREMATURE_LIBRARY_STOP", "semantic_spec_json", "disclosure_mode", "equivalence_note", "gap_note", "d1_combinations", "scope_semantics", "omitted_d1_doc_keys", "same_coverage_alternatives_total", "same_coverage_alternative_details", "pw_arbiter", "pw_arbiter_coord", "doc_profile", "workflow-policy.json", "pruneDominatedGroups", "E2E-PLUGIN-patent-workflow-d1-global-synthesis", "E2E-PLUGIN-patent-workflow-blind-arbitration-and-query-craft"]) {
     assert.ok(enSpec.includes(token), `EN spec must reference ${token}`);
     assert.ok(zhSpec.includes(token), `ZH spec must reference ${token}`);
   }

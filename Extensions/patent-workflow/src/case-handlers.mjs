@@ -484,6 +484,7 @@ export function handleAnalysis(db, args) {
         keywords_zh: parseJsonArray(e.keywords_zh_json),
         keywords_en: parseJsonArray(e.keywords_en_json),
         keyword_units: parseJsonArray(e.keyword_units_json),
+        search_patterns: parseJsonArray(e.search_patterns_json),
         keyword_unresolved_reason: e.keyword_unresolved_reason,
         classified: e.classified_at !== null,
         keywords_completed: e.keywords_at !== null,
@@ -619,7 +620,7 @@ export function handleAnalysis(db, args) {
       });
       const update = db.prepare(`
         UPDATE search_elements
-        SET keywords_zh_json = ?, keywords_en_json = ?, keyword_units_json = ?, keyword_unresolved_reason = ?, keywords_at = ?
+        SET keywords_zh_json = ?, keywords_en_json = ?, keyword_units_json = ?, search_patterns_json = ?, keyword_unresolved_reason = ?, keywords_at = ?
         WHERE case_id = ? AND claim_no = ? AND element_no = ?
       `);
       for (const item of normalized) {
@@ -627,6 +628,7 @@ export function handleAnalysis(db, args) {
           JSON.stringify(item.zh),
           JSON.stringify(item.en),
           JSON.stringify(item.units ?? []),
+          JSON.stringify(item.search_patterns ?? []),
           item.unresolved_reason,
           now,
           caseId,

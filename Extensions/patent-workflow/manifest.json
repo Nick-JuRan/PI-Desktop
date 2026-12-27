@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "id": "local.patent-workflow",
   "name": "专利检索工作流引擎",
-  "version": "0.4.0",
-  "description": "SQLite WAL state engine for multi-agent patent search workflows: structured storage, open-ended feature semantic anchoring, substantive disclosure policy validation, cross-library and patent-family deduplication, atomic reader leases, shard math, exact dominance-pruned Set-Cover Y/D1 synthesis solving, and cross-library summary reduction.",
+  "version": "0.5.0",
+  "description": "SQLite WAL state engine for multi-agent patent search workflows: structured storage, declarative policy/lexicon config, dual-track keyword patterns, high-craft Boolean query compiler, document-level D1 suitability profiling, tiered unavailable rescue, same-coverage-aware Set-Cover Y/D1 synthesis, and two-phase blind full-text arbitration.",
   "main": "main.cjs",
   "contributes": {
     "agentTools": [
@@ -186,6 +186,22 @@
                         "label": { "type": "string", "minLength": 1 },
                         "zh": { "type": "array", "items": { "type": "string" } },
                         "en": { "type": "array", "items": { "type": "string" } },
+                        "en_patterns": { "type": "array", "items": { "type": "string" } },
+                        "zh_patterns": { "type": "array", "items": { "type": "string" } },
+                        "compounds": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["parts"],
+                            "properties": {
+                              "label": { "type": "string" },
+                              "parts": { "type": "array", "minItems": 2, "maxItems": 3, "items": { "type": "string", "minLength": 1 } },
+                              "fused": { "type": "string" },
+                              "hyphenated": { "type": "string" }
+                            }
+                          }
+                        },
                         "confirm_cooccurring_reason": { "type": "string" },
                         "atomic_exemptions": {
                           "type": "array",
@@ -350,21 +366,36 @@
                 "properties": {
                   "feature_id": { "type": "string", "minLength": 1 },
                   "role": { "type": "string", "enum": ["residual", "anchor", "problem", "effect"] },
+                  "field": { "type": "string", "enum": ["DEFAULT", "BA", "BI", "TI", "AB", "CLMS", "TX"] },
                   "operator": { "type": "string" },
                   "fused_aliases": { "type": "array", "items": { "type": "string" } },
+                  "exclude_within": {
+                    "type": ["object", "null"],
+                    "additionalProperties": false,
+                    "required": ["operator", "operands"],
+                    "properties": {
+                      "operator": { "type": "string", "enum": ["NOTS", "NOTP", "NOTF"] },
+                      "join_operator": { "type": "string", "enum": ["OR", "AND"] },
+                      "operands": { "type": "array", "minItems": 1, "items": { "type": "object" } }
+                    }
+                  },
                   "confirm_non_restatement_reason": { "type": "string" },
                   "operands": {
                     "type": "array",
                     "minItems": 1,
-                    "description": "Array of unit ({ kind: 'unit', label, terms, role?, unique_term_reason?, confirm_cooccurring_reason?, allow_unit_merge_reason?, allow_cross_element_reason?, atomic_exemptions? }) or phrase ({ kind: 'phrase', operator, operands, label?, role?, fused_aliases?, confirm_cooccurring_reason?, allow_unit_merge_reason?, allow_cross_element_reason? }) nodes (max depth 3).",
+                    "description": "Array of unit ({ kind: 'unit', label, terms, role?, unique_term_reason?, confirm_cooccurring_reason?, allow_unit_merge_reason?, allow_cross_element_reason?, atomic_exemptions? }), compound ({ kind: 'compound', label, parts, fused?, hyphenated?, include_hyphen?, operator? }), or phrase ({ kind: 'phrase', operator, operands, label?, role?, fused_aliases?, confirm_cooccurring_reason?, allow_unit_merge_reason?, allow_cross_element_reason? }) nodes (max depth 3).",
                     "items": {
                       "type": "object",
                       "properties": {
-                        "kind": { "type": "string", "enum": ["unit", "phrase"] },
+                        "kind": { "type": "string", "enum": ["unit", "phrase", "compound"] },
                         "label": { "type": "string" },
                         "role": { "type": "string", "enum": ["residual", "anchor", "problem", "effect"] },
                         "operator": { "type": "string" },
                         "terms": { "type": "array", "items": { "type": "string" } },
+                        "parts": { "type": "array", "minItems": 2, "maxItems": 3, "items": { "type": "string", "minLength": 1 } },
+                        "fused": { "type": "string" },
+                        "hyphenated": { "type": "string" },
+                        "include_hyphen": { "type": "boolean" },
                         "fused_aliases": { "type": "array", "items": { "type": "string" } },
                         "operands": { "type": "array", "items": { "type": "object" } },
                         "unique_term_reason": { "type": "string" },
@@ -465,6 +496,16 @@
             "outcome": { "type": "string", "enum": ["valuable", "irrelevant", "unavailable"] },
             "sim_val": { "type": ["number", "null"] },
             "reason": { "type": "string" },
+            "doc_profile": {
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "properties": {
+                "field_proximity": { "type": "string", "enum": ["same", "adjacent", "distant", "unknown"] },
+                "problem_alignment": { "type": "string", "enum": ["same", "related", "unrelated", "unknown"] },
+                "d1_fitness": { "type": "string", "enum": ["strong", "moderate", "poor", "unknown"] },
+                "combination_barriers": { "type": "string", "maxLength": 1000 }
+              }
+            },
             "evaluations": {
               "type": "array",
               "items": {
@@ -515,6 +556,96 @@
               "items": { "type": "string", "minLength": 1 }
             },
             "include_not_disclosed": { "type": "boolean" }
+          }
+        }
+      },
+      {
+        "name": "pw_arbiter",
+        "description": "Blind full-text final arbiter tool for patent-arbiter ONLY: serves neutral zero-spoiler briefs (DocA/DocB/DocC with no reader summaries or verdicts), runs two-phase zero-spoiler [NNNN] paragraph coordinate rechecks, and enforces CNIPA Three-Step Method validation on submitted verdicts.",
+        "risk": "low",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "case_id", "pack_id"],
+          "properties": {
+            "action": { "type": "string", "enum": ["get_arbitration_brief", "submit_arbitration"] },
+            "case_id": { "type": "string", "minLength": 1, "maxLength": 80 },
+            "claim_no": { "type": "integer", "minimum": 1, "default": 1 },
+            "pack_id": { "type": "string", "minLength": 1, "maxLength": 40 },
+            "phase": { "type": "integer", "enum": [1, 2], "default": 1 },
+            "final_verdict": { "type": "string", "enum": ["qualified_x", "qualified_y", "qualified_y_with_ck", "disqualified"] },
+            "confidence_score": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "confirmed_d1_doc_key": { "type": "string" },
+            "confirmed_supp_doc_keys": { "type": "array", "items": { "type": "string" } },
+            "d1_qualification_note": { "type": "string", "maxLength": 4000 },
+            "distinguishing_features": { "type": "array", "items": { "type": "string" } },
+            "objective_technical_problem": { "type": "string", "maxLength": 2000 },
+            "combination_motivation": { "type": "string", "maxLength": 4000 },
+            "compatibility_and_teaching_away": { "type": "string", "maxLength": 4000 },
+            "unexpected_effect_assessment": { "type": "string", "maxLength": 2000 },
+            "disqualification_code": {
+              "type": "string",
+              "enum": [
+                "wrong_field_d1",
+                "false_disclosure_in_reader",
+                "cross_embodiment_stitching",
+                "different_role_in_secondary",
+                "teaching_away_or_incompatible",
+                "unexpected_technical_effect",
+                "unbridgeable_feature_gap",
+                ""
+              ]
+            },
+            "rebound_search_direction": { "type": "string", "maxLength": 2000 },
+            "verified_features": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["doc_key", "feature_id", "status"],
+                "properties": {
+                  "doc_key": { "type": "string", "minLength": 1 },
+                  "feature_id": { "type": "string", "minLength": 3 },
+                  "status": { "type": "string", "enum": ["disclosed", "disclosed_ck", "not_disclosed"] },
+                  "disclosure_mode": { "type": "string", "enum": ["explicit", "substantive", "direct_substitution", ""] },
+                  "paragraphs": { "type": "array", "items": { "type": "string" } },
+                  "evidence_quote_summary": { "type": "string", "maxLength": 2000 },
+                  "equivalence_note": { "type": "string", "maxLength": 2000 },
+                  "common_knowledge": { "type": "string", "maxLength": 2000 },
+                  "rejection_note": { "type": "string", "maxLength": 2000 }
+                }
+              }
+            },
+            "residual_ck": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["feature_id", "verdict", "technical_problem", "rationale"],
+                "properties": {
+                  "feature_id": { "type": "string", "minLength": 3 },
+                  "verdict": { "type": "string", "enum": ["ck_refutable", "requires_search"] },
+                  "technical_problem": { "type": "string", "minLength": 1 },
+                  "rationale": { "type": "string", "minLength": 1 }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "name": "pw_arbiter_coord",
+        "description": "Orchestrator-only blind arbitration coordinator: prepares deduplicated candidate packs (1-3 docs), syncs winning verdicts on settlement, and reads consolidated arbitration summaries with rebound gap recommendations.",
+        "risk": "low",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "case_id"],
+          "properties": {
+            "action": { "type": "string", "enum": ["prepare_arbitration_packs", "get_arbitration_summary"] },
+            "case_id": { "type": "string", "minLength": 1, "maxLength": 80 },
+            "claim_no": { "type": "integer", "minimum": 1, "default": 1 },
+            "max_packs": { "type": "integer", "minimum": 1, "maximum": 4 }
           }
         }
       }

@@ -257,6 +257,7 @@ test("173-doc stress case (79 A + 94 Y x 28 features): compact summary < 50 KB v
       x_requires_all_target_claims: true,
       independent_x_requires_primary_claim: true,
       substantive_counts_as_disclosed: true,
+      same_coverage_means_bitmask_only: true,
     });
     for (const doc of compact.selected_documents) {
       assertNoNotDisclosedOrEmptyStrings(doc.disclosed_evidence, doc.doc_key);

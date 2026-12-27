@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "local.fusion-search",
   "name": "融合检索",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "description": "Boolean patent search, semantic result pages, patent full-text reading, and semantic baseline tools for the remote Fusion Search service, with built-in token acquisition and refresh.",
   "main": "main.cjs",
   "contributes": {

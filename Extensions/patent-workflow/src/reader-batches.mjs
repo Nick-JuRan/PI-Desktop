@@ -1,10 +1,11 @@
 import { computeEffectiveCover, formatClaimFeature, formatScopeFeature, loadApplicationContext, loadClaimScope, splitGapsByClaimScope } from "./claim-scope.mjs";
+import { canRescueUnavailableDoc, WORKFLOW_CONFIG } from "./config.mjs";
 import { plainRow, plainRows, withImmediateTransaction } from "./db.mjs";
-import { resolveDocKey } from "./doc-clusters.mjs";
+import { resolveDocKey, upsertHit } from "./doc-clusters.mjs";
 import { fail } from "./errors.mjs";
 import { loadEvaluatedDocs } from "./search-handlers.mjs";
 
-export const MAX_DOCS_PER_READER = 3;
+export const MAX_DOCS_PER_READER = WORKFLOW_CONFIG.readerAndLeases.maxDocsPerReader;
 const OPEN_BATCH_STATUSES = new Set(["pending", "running"]);
 
 /** Resolve `(round, shardIndex)` from explicit args or uniquely via `batch_id`. */
@@ -58,10 +59,10 @@ function parseJsonArray(text) {
   }
 }
 
-/** Trim, drop empties, deduplicate preserving order, and cap to 10 hints. */
+/** Trim, drop empties, deduplicate preserving order, and cap to configured hint limit. */
 export function normalizeHints(list) {
   if (!Array.isArray(list)) return [];
-  return [...new Set(list.map((item) => String(item ?? "").trim()).filter(Boolean))].slice(0, 10);
+  return [...new Set(list.map((item) => String(item ?? "").trim()).filter(Boolean))].slice(0, WORKFLOW_CONFIG.readerAndLeases.maxHintsPerBatch);
 }
 
 function assertShardRow(db, caseId, claimNo, database, round, shardIndex) {
@@ -293,7 +294,7 @@ export function loadShardBatchesSummary(db, caseId, claimNo, database, round, sh
     `).all(caseId, claimNo, database, round, shardIndex),
   );
   const selectDoc = db.prepare(
-    "SELECT status, owner_database, owner_round, owner_shard, owner_batch FROM patent_documents WHERE case_id = ? AND claim_no = ? AND doc_key = ?",
+    "SELECT status, primary_pn, owner_database, owner_round, owner_shard, owner_batch, unavailable_databases_json FROM patent_documents WHERE case_id = ? AND claim_no = ? AND doc_key = ?",
   );
   return rows.map((row) => {
     const entries = parseJsonArray(row.docs_json);
@@ -307,11 +308,13 @@ export function loadShardBatchesSummary(db, caseId, claimNo, database, round, sh
       seen.add(canonical);
       if (!isOpen) continue;
       const doc = plainRow(selectDoc.get(caseId, claimNo, canonical));
-      if (
-        doc && doc.status === "reading"
+      if (!doc) continue;
+      const isReadingOwned = doc.status === "reading"
         && doc.owner_database === database && doc.owner_round === round && doc.owner_shard === shardIndex
-        && (doc.owner_batch === "" || doc.owner_batch === row.batch_id)
-      ) {
+        && (doc.owner_batch === "" || doc.owner_batch === row.batch_id);
+      const isRescuableUnavailable = doc.status === "unavailable"
+        && canRescueUnavailableDoc({ doc, incomingDatabase: database, unavailableDbs: parseJsonArray(doc.unavailable_databases_json) });
+      if (isReadingOwned || isRescuableUnavailable) {
         pendingCount += 1;
       }
     }
@@ -384,18 +387,52 @@ export function handleGetReaderBatch(db, {
           reason: doc.irrelevant_reason,
         });
       } else if (doc.status === "unavailable") {
-        skippedDocs.push({
-          doc_key: canonical,
-          pn_id: String(entry?.pn_id || doc.raw_pn_id || doc.primary_pn),
-          primary_pn: doc.primary_pn,
-          skip_reason: "SKIP_UNAVAILABLE",
-          reason: doc.unavailable_reason,
-        });
+        const unavailableDbs = parseJsonArray(doc.unavailable_databases_json);
+        if (canRescueUnavailableDoc({ doc, incomingDatabase: database, unavailableDbs })) {
+          db.prepare(`
+            UPDATE patent_documents
+            SET status = 'reading',
+                owner_database = ?, owner_round = ?, owner_shard = ?, owner_batch = ?,
+                lease_expires_at = ?, updated_at = ?
+            WHERE case_id = ? AND claim_no = ? AND doc_key = ?
+          `).run(database, round, shardIndex, batchId, now + leaseTtlMs, now, caseId, claimNo, canonical);
+          upsertHit(db, {
+            caseId,
+            claimNo,
+            docKey: canonical,
+            database,
+            round,
+            shardIndex,
+            rawPnId: String(entry?.pn_id || doc.raw_pn_id || doc.primary_pn),
+            simVal: doc.sim_val,
+            action: "claimed",
+            now,
+          });
+          pendingDocs.push({
+            doc_key: canonical,
+            pn_id: String(entry?.pn_id || doc.raw_pn_id || doc.primary_pn),
+            primary_pn: doc.primary_pn,
+            title: doc.title,
+            sim_val: doc.sim_val,
+            rescued_from_unavailable: true,
+          });
+        } else {
+          skippedDocs.push({
+            doc_key: canonical,
+            pn_id: String(entry?.pn_id || doc.raw_pn_id || doc.primary_pn),
+            primary_pn: doc.primary_pn,
+            skip_reason: "SKIP_UNAVAILABLE",
+            reason: doc.unavailable_reason,
+          });
+        }
       } else {
         const sameShardOwner = doc.owner_database === database && doc.owner_round === round && doc.owner_shard === shardIndex;
-        const canClaim = (sameShardOwner && (doc.owner_batch === "" || doc.owner_batch === batchId))
-          || !doc.owner_database
-          || Number(doc.lease_expires_at) <= now;
+        const unavailableDbs = parseJsonArray(doc.unavailable_databases_json);
+        const blockedByPriorUnavailable = !sameShardOwner && unavailableDbs.length > 0
+          && !canRescueUnavailableDoc({ doc, incomingDatabase: database, unavailableDbs });
+        const unownedOrExpired = !doc.owner_database || Number(doc.lease_expires_at) <= now;
+        const canClaim = ((sameShardOwner && (doc.owner_batch === "" || doc.owner_batch === batchId)) || unownedOrExpired)
+          && !blockedByPriorUnavailable;
         if (canClaim) {
           refreshLease.run(database, round, shardIndex, batchId, now + leaseTtlMs, now, caseId, claimNo, canonical);
           pendingDocs.push({
@@ -404,6 +441,14 @@ export function handleGetReaderBatch(db, {
             primary_pn: doc.primary_pn,
             title: doc.title,
             sim_val: doc.sim_val,
+          });
+        } else if (blockedByPriorUnavailable && unownedOrExpired) {
+          skippedDocs.push({
+            doc_key: canonical,
+            pn_id: String(entry?.pn_id || doc.raw_pn_id || doc.primary_pn),
+            primary_pn: doc.primary_pn,
+            skip_reason: "SKIP_UNAVAILABLE",
+            reason: doc.unavailable_reason || "FULL_TEXT_UNAVAILABLE",
           });
         } else {
           skippedDocs.push({
@@ -514,7 +559,7 @@ export function refreshBatchSiblingLeases(db, {
 export function handleFinishReaderBatch(db, {
   caseId, claimNo, database, round, shardIndex, batchId,
   searchDirection, termHintsZh, termHintsEn, notes,
-  leaseTtlMs = 15 * 60 * 1000, now,
+  leaseTtlMs = WORKFLOW_CONFIG.readerAndLeases.leaseTtlMs, now,
   releaseOrphanDoc, computeShardStats,
 }) {
   const tx = withImmediateTransaction(db, () => {

@@ -14,19 +14,23 @@ thinkingLevel: max
 
 ## 关键词质量规则
 
-- **优先提交按最小单元分组的 `units` 结构**（每组只表达一个独立原子概念，避免下游误把不同概念 `OR` 在一起）：
-  - `units: [{ label, zh: [...], en: [...], confirm_cooccurring_reason?, atomic_exemptions?: [{ term, reason }] }]`。
-  - 每个要素所有 `units` 汇总去重后至少 5 个中文词和 5 个英文词（确实无法达到且不虚构概念时，填可核验词并填写 `unresolved_reason`）。
+- **优先提交按最小单元分组的 `units` 结构**（每组只表达一个独立原子概念，避免下游误把不同概念 `OR` 在一起），并采用**双轨词表**（原子词 + 可选高阶检索形态建议）：
+  - `units: [{ label, zh: [...], en: [...], zh_patterns?: [...], en_patterns?: [...], compounds?: [{ label?, parts: [...], fused?, hyphenated? }], confirm_cooccurring_reason?, atomic_exemptions?: [{ term, reason }] }]`。
+  - **原子词 `zh` / `en`**：保持绝对纯净，禁止 `+`/`?`/`#`/`*` 与空格（供下游验证与共现反查）；每个要素所有 `units` 汇总去重后至少 5 个中文词和 5 个英文词（确实无法达到且不虚构概念时，填可核验词并填写 `unresolved_reason`）。
+  - **高阶形态轨（可选但强烈推荐，直接赋能 `patent-searcher`）**：
+    - `en_patterns`：派生词干 `+`（如 `vibrat+`、`classif+`、`therm+`、`optimi#+`）与英美拼写统一 `?`/`#`（如 `colou?r+`、`analy#+`、`gr#y`）；
+    - `zh_patterns`：中文可选字/单字通配（如 `图像?处理`、`发光#极管`、`第#阈值`）与大写技术缩写/型号族通配（如 `MOS+`、`5G+`、`YOLOv+`、`Wi-?Fi`、`Type-?C`）；
+    - `compounds`：连字符/空格/连写三态复合词骨架（如 `{ label: "前馈", parts: ["feed", "forward+"], fused: "feedforward+" }`）。
 - 每个词必须是可独立检索的最小单元：中文通常 1–3 个汉字或标准缩写；英文为单个词或标准缩写。
   - 工具通过分词、泛化后缀、子串包含和原文共现反查硬拦截：复合词（如 `权限最小化`、`维护成本`、`荷电状态`、`temperature rise`）、同组上下位/子串包含（如 `激光`+`光`、`雷达`+`激光雷达`）、原文相邻共现非同义词（如 `激光`+`雷达`）及纯语法停用单字（`化`/`性`/`的`/`地`/`得`/`和`/`与`/`或`/`及`/`等`/`其`/`此`/`该`/`某`/`每`/`各`/`可`/`者`/`用`/`本`；方位/标量单字如 `高`/`低`/`值` 允许在单元内保存，供下游邻近短语绑定）。
   - 仅真正不可拆的专有名词（不含 `最小化`/`最大化`/`成本`/`权限`/`习惯`/`风格`/`行为` 等纯泛化结果后缀）可填 `atomic_exemptions`；确属并列同义但在原文恰好相邻的词组可填 `confirm_cooccurring_reason`。
-- 严禁空格、短语、下划线、点号 `.`、斜杠、括号、通配符 `+`/`?`/`#`/`*` 或任何分隔符（允许合法科学前缀连字符，禁首尾 `-` 或 `--`）；同一单元内不重复。
+- **原子词 `zh` / `en`** 严禁空格、短语、下划线、点号 `.`、斜杠、括号、通配符 `+`/`?`/`#`/`*` 或任何分隔符（允许合法科学前缀连字符，禁首尾 `-` 或 `--`）；同一单元内不重复。（通配符 `+`/`?`/`#` 仅允许放在 `zh_patterns` / `en_patterns` / `compounds` 可选轨中。）
 - 优先覆盖技术对象、关键动作、结构关系、核心机制、同义词、上位/下位词与直接效果词；剔除普通设备名、背景泛词和连接词。说明书中的可选实施例或背景技术不得用来替换或扩张权利要求限定。
 - 中英文语义尽量对应，不要求逐字翻译；优先保证各要素及各单元之间有区分度。
 
 ## 写入
 
-调用 `pw_analysis({ action: "save_keywords", case_id, claim_no, elements: [{ element_no, units: [{ label, zh: [...], en: [...] }], unresolved_reason? }] })`（兼容旧扁平 `zh`/`en`，但默认必须用 `units`）。若返回 `INVALID_KEYWORDS`，按 `violations` 一次修完并**连同全部要素重新提交**（失败会整体回滚，不得只提修正后的单个要素）。
+调用 `pw_analysis({ action: "save_keywords", case_id, claim_no, elements: [{ element_no, units: [{ label, zh: [...], en: [...], zh_patterns?: [...], en_patterns?: [...], compounds?: [{ label?, parts: [...], fused?, hyphenated? }] }], unresolved_reason? }] })`（兼容旧扁平 `zh`/`en`，但默认必须用 `units`）。若返回 `INVALID_KEYWORDS`，按 `violations` 一次修完并**连同全部要素重新提交**（失败会整体回滚，不得只提修正后的单个要素）。
 
 ## 回执
 

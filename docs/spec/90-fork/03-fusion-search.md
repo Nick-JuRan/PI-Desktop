@@ -50,8 +50,15 @@ specification-level contract and the E2E scenario.
   timeout (`executeSearch` is never retried); `/dbAll` is cached for 10 minutes
   (bounded, non-empty catalogs only, stored after database resolution) per
   hashed auth token and cleared on refresh; rows
-  with missing/wrapped `ti` normalize to `"(untitled)"` while missing `pnId`
-  still fails with `REMOTE_RESPONSE_INVALID`.
+  rows with missing/wrapped `ti` normalize to `"(untitled)"` while missing
+  `pnId` still fails with `REMOTE_RESPONSE_INVALID`. In v0.7.3,
+  `src/query-linter.mjs` moves database-field and technical-acronym policies
+  into `config/linter-policy.json`, adds per-block `/TI`, `/AB`, `/CLMS`, and
+  `/TX` field validation (`DWPI`/`VEN` forbid `/CLMS`/`/TX`), and allows
+  uppercase/numeric/hyphen technical acronym wildcards (such as `MOS+`, `5G+`,
+  `H26#`, `Wi-?Fi`, `Type-?C`, `YOLOv+`, `LiFePO+`) in Chinese databases while
+  still rejecting ordinary English words (`temperatur+`, `Sensor+`) with
+  `DATABASE_LANGUAGE_MISMATCH`.
 - `fusion_full_text` reads one listed patent in full. Its only argument is the
   `pnId` shown in a result page; the plugin supplies the search session, view
   database and application number from what the Boolean search and result

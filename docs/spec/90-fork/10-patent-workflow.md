@@ -17,59 +17,83 @@ trees across the `patent-analyse`, `patent-presearch`, and
   fallback `<workspacePath>/.patent-workflow/workflow.sqlite` only when
   `dataPath` is absent), writing zero files into user workspaces. This workflow
   DB is strictly isolated from Rust `host-core`'s PI-Desktop application SQLite.
-- Schema v5 stores structured application metadata, claims, description sections,
-  claim-group analyses (`target_claims_json`, `algorithm_flow`,
-  `pre_search_ck_json`), search elements (including `keyword_units_json`,
-  `source_claims_json`, `priority`), IPC/CPC classification paths,
-  `verified_class_codes`, keywords, frozen claim features (including optional
-  open-ended `semantic_spec_json` anchors with `meaning_and_role`,
-  `essential_elements`, and `non_essential_variations`), two-stage PHOSITA
-  common-knowledge assessments (`feature_ck_assessments`), semantic baselines,
-  search rounds, Option B tuned reader shards (`MAX_SHARDS = 2`,
-  `TARGET_PAGES_PER_SHARD = 10`: `1–200` hits → 1 shard, `201–399` hits → 2
-  shards), bounded `reader_batches`
+- Schema v6 (`v0.5.0`) stores structured application metadata, claims,
+  description sections, claim-group analyses (`target_claims_json`,
+  `algorithm_flow`, `pre_search_ck_json`), search elements (including
+  `keyword_units_json`, `search_patterns_json`, `source_claims_json`,
+  `priority`), IPC/CPC classification paths, `verified_class_codes`, keywords,
+  frozen claim features (including optional open-ended `semantic_spec_json`
+  anchors with `meaning_and_role`, `essential_elements`, and
+  `non_essential_variations`), two-stage PHOSITA common-knowledge assessments
+  (`feature_ck_assessments`), semantic baselines, search rounds, Option B
+  tuned reader shards (`MAX_SHARDS = 2`, `TARGET_PAGES_PER_SHARD = 10`:
+  `1–200` hits → 1 shard, `201–399` hits → 2 shards), bounded `reader_batches`
   (`MAX_DOCS_PER_READER = 3`, `R<round>-S<shard>-B<n>` IDs such as `R1-S1-B1`
-  preserving per-library `pn_id`), patent documents (including `owner_batch`),
-  alias clusters, library hits, and per-feature evaluations (including
-  orthogonal `disclosure_mode`, `equivalence_note`, and `gap_note`), with
-  idempotent transactional `v1/v2/v3/v4 -> v5` migrations on open.
+  preserving per-library `pn_id`), patent documents (including `owner_batch`,
+  `unavailable_databases_json`, `field_proximity`, `problem_alignment`,
+  `d1_fitness`, and `combination_barriers`), alias clusters, library hits,
+  per-feature evaluations (including orthogonal `disclosure_mode`,
+  `equivalence_note`, and `gap_note`), and blind arbitration tables
+  (`arbitration_packs`, `arbitration_verdicts`), with idempotent transactional
+  `v1/v2/v3/v4/v5 -> v6` migrations and legacy `unavailable_databases_json`
+  backfill on open. Declarative policies and lexicons live in
+  `config/workflow-policy.json` and `config/term-lexicon.json` (loaded and
+  deep-frozen by `src/config.mjs`).
 - Runs all writes inside `BEGIN IMMEDIATE` transactions with WAL mode,
   `busy_timeout = 10000`, `foreign_keys = ON`, and bounded busy retries.
 - Declares only `["agent.tool.register"]` permission (no network or filesystem
   scope required).
 - Moves deterministic checks and computation out of LLM prompts: cross-element
-  leaf classification dedup, unit-grouped keyword & term-hygiene validation
-  (`Intl.Segmenter`, compound/subsumption/co-occurrence guards), structured
-  Boolean query compilation with strategy/provenance/restatement/OR-hygiene
-  quality gates (`compile_query`), verbatim feature charter and open-ended
+  leaf classification dedup, unit-grouped dual-track keyword & term-hygiene
+  validation (`Intl.Segmenter`,
+  `en_patterns`/`zh_patterns`/`compounds`, Chinese wildcard handling ahead of
+  segmentation, non-exemptable generic compound suffixes including `-cost`,
+  broadened technical English hyphen tokens, subsumption/co-occurrence guards),
+  structured Boolean query compilation & craft engine (`compile_query`,
+  `src/query-craft.mjs`, strategy/provenance/restatement/OR-hygiene gates,
+  `TI`/`AB`/`CLMS`/`TX` field scopes with `DWPI`/`VEN` forbidding
+  `CLMS`/`TX`, `NOTS`/`NOTP`/`NOTF` binary phrases and
+  `text_blocks[].exclude_within`, `kind: "compound"` tri-form expansion,
+  Chinese-DB uppercase/numeric technical acronym wildcards, ASCII wildcard
+  subsumption auto-pruning with `AUTO_PRUNED_WILDCARD_SUBSUMPTION` while
+  keeping Chinese substring subsumption hard-blocked, and `craft_suggestions`
+  coaching), verbatim feature charter and open-ended
   `semantic_spec` validation, `[NNNN]` description-only citation and
   substantive-disclosure policy checks (`src/disclosure-policy.mjs`: orthogonal
   `explicit` / `substantive` / `direct_substitution` modes, required
   `equivalence_note` on `substantive`, citation-free `gap_note` on
   `not_disclosed`), automatic `X`/`Y`/`A` verdict derivation,
   shard math, exact dominance-pruned BigInt-bitmask Set-Cover Y-combination
-  solving (`pruneDominatedGroups`, `MAX_EXACT_K = 5`, `MAX_EXACT_GROUPS = 40`,
-  locally sorted for sound upper bounds, stream-capped results, and redundant
-  zero-contribution pruning on greedy fallback, solving over `reachableInvMask`
-  so partial-coverage cases still return exact optimal covers while keeping
-  `complete_inventive_cover` strictly `false` when gaps remain), unified
-  cross-library D1-anchored global synthesis (`solveD1AnchoredCombinations`,
-  `d1_combinations`, `max_d1_candidates` default 5 / range 1–10, treating
-  database strictly as metadata, using `{ checkExplicit: true }` dominance
-  pruning, grouping D1 slots by `(allInvMask, allActiveMask, allEvalMask)`,
-  guarding cross-library primary-DB cells with `STATUS_POLICY` default mode on
-  legacy empty `disclosure_mode`, excluding `0`-inventive-point docs from D1
-  slots when inventive hits exist, and ranking candidates by target-claim
-  coverage, primary coverage, inventive coverage, `totalEvalCount` including
-  `pre_search_ck`, and `explicit_count`, with minimal supplemental covers over
-  `reachableInvMask & ~d1.allInvMask`, capped `equivalent_alternatives` plus
-  `equivalent_alternatives_total`, and per-claim coverage tables where
-  `disclosed_features` holds active features while `disclosed_total_features`,
-  `explicit_count`, `substantive_count`, and
+  solving (`pruneDominatedGroups` with `{ checkExplicit: true, checkProfile: true }`,
+  `MAX_EXACT_K = 5`, `MAX_EXACT_GROUPS = 40`, locally sorted for sound upper
+  bounds, stream-capped results, and redundant zero-contribution pruning on
+  greedy fallback, solving over `reachableInvMask` so partial-coverage cases
+  still return exact optimal covers while keeping `complete_inventive_cover`
+  strictly `false` when gaps remain), unified cross-library D1-anchored global
+  synthesis (`solveD1AnchoredCombinations`, `d1_combinations`,
+  `max_d1_candidates` default 5 / range 1–10, treating database strictly as
+  metadata, ranking candidates by examiner `doc_profile` suitability before
+  claim/primary/inventive coverage, `totalEvalCount` including `pre_search_ck`,
+  and `explicit_count`, grouping D1 slots by `(allInvMask, allActiveMask,
+  allEvalMask)`, guarding cross-library primary-DB cells with `STATUS_POLICY`
+  default mode on legacy empty `disclosure_mode`, excluding `0`-inventive-point
+  docs from D1 slots when inventive hits exist, flagging
+  `examiner_usable_cardinality` and `mosaic_warning`, pairing each D1 with
+  minimal supplemental covers over `reachableInvMask & ~d1.allInvMask`,
+  emitting bitmask-only `same_coverage_alternatives` /
+  `same_coverage_alternatives_total` / `same_coverage_alternative_details`
+  (top 3 with metadata — never claiming invention equivalence), and per-claim
+  coverage tables where `disclosed_features` holds active features while
+  `disclosed_total_features`, `explicit_count`, `substantive_count`, and
   `per_claim_coverage[].docs_used[].features` cover all `evaluationFeatures`),
-  closed-loop adaptive stop & two-layer screener/reader feedback evaluation (no
-  early stop on `allShardsExhausted` alone, automatic round extension from
-  `max_rounds` 6 to `hard_max_rounds` 10 when 0 usable X/Y docs exist,
+  unified active gap tracking (retaining `requires_search` non-inventive
+  features in `independent_gaps` / `dependent_gaps` and
+  `unclosed_non_inventive_features`), closed-loop adaptive stop & two-layer
+  screener/reader feedback evaluation (no early stop on `allShardsExhausted`
+  alone, anti-mosaic blocking on `k > 2` in rounds 1–3 or `k > 3` in rounds
+  4–5 and `distant`/`poor` D1 anchors, `/PA`/`/IN` self-collision tracking
+  pivot when `xDocsCount === 0`, automatic round extension from `max_rounds` 6
+  to `hard_max_rounds` 10 when 0 usable X/Y docs exist,
   `PREMATURE_LIBRARY_STOP` guard on `finish_library` that also rejects
   stopping while `reader_batches` are `pending`/`running` or live reading leases
   remain active and returns `warnings` on `stop_reason: "error"`, strict
@@ -88,10 +112,12 @@ trees across the `patent-analyse`, `patent-presearch`, and
   `ck_refutable` or `requires_search` with a required `technical_problem`.
   `pw_summary(get_case_summary)` reports `scope_semantics`
   (`primary_claim_no`, `target_claims`, `x_requires_all_target_claims`,
-  `independent_x_requires_primary_claim`, `substantive_counts_as_disclosed`),
+  `independent_x_requires_primary_claim`, `substantive_counts_as_disclosed`,
+  `same_coverage_means_bitmask_only`),
   `d1_combinations` (single unified cross-library pool), strict literature
   fields (`x_documents`, `independent_x_documents`, `y_combinations`,
-  `independent_gaps`, `dependent_gaps`), and CK/effective fields
+  `independent_gaps`, `dependent_gaps`, `unclosed_non_inventive_features`),
+  `arbitration` (pack/verdict summary from `pw_arbiter_coord`), and CK/effective fields
   (`common_knowledge`: `pre_search_certain_ck`, `post_search_reassessments`,
   `needs_ck_reassessment`, `unassessed_gaps`, `requires_search_features`;
   `effective_verdict`: `all_target_claims_refuted`,
@@ -119,8 +145,23 @@ trees across the `patent-analyse`, `patent-presearch`, and
   canonical alias matching (`pn`, `pn_stem`, normalized `anId` including CN
   check-digit normalization), Union-Find cluster merging on multi-member rows,
   atomic TTL leases with bounded `<=3`-doc `reader_batches` isolation
-  (`patent-searcher` → `patent-screener` → concurrent `patent-reader`), and
-  shared `irrelevant`/`unavailable` verdicts.
+  (`patent-searcher` → `patent-screener` → concurrent `patent-reader`),
+  shared `irrelevant` verdicts, and tiered cross-library `unavailable` rescue
+  (`unavailable_databases_json`: `full_text` vs `abstract_only` so `DWPI`/`VEN`
+  never block full-text databases, and `mergeDocClusters` preserves a live
+  full-text `reading` lease over an `abstract_only` `unavailable` row).
+- Blind full-text final arbitration (`pw_arbiter` / `pw_arbiter_coord`,
+  `patent-arbiter`): physically separates blind adjudication (`pw_arbiter`)
+  from orchestrator pack management (`pw_arbiter_coord`); neutral
+  `DocA`/`DocB`/`DocC` packs isolated from reader summaries/verdicts, two-phase
+  zero-spoiler `[NNNN]` paragraph coordinate verification (`recheck_required` →
+  `phase: 2`) with strict transactional state transitions (`PACK_STATE_INVALID`),
+  CNIPA Three-Step Method validation (including strengthened anti-circularity
+  checks on `objective_technical_problem`, `distinguishing_features`
+  completeness, and `qualified_y` vs `qualified_y_with_ck` rules), settlement-only
+  winning `residual_ck` sync into `feature_ck_assessments(stage='post_search')`
+  (clearing stale `[Arbiter-verified` rows), `effective_verdict` reconciliation,
+  and 1-cycle rebound gap reopening on `all_disqualified`.
 
 ## 2. Tools
 
@@ -131,13 +172,15 @@ trees across the `patent-analyse`, `patent-presearch`, and
 | `pw_charter` | `save_feature_charter`, `get_feature_charter` | Frozen `x.n` feature charter with verbatim checks and open-ended `semantic_spec` anchors |
 | `pw_search_coord` | `save_baseline`, `get_baseline`, `get_search_context`, `compile_query`, `record_search_round`, `get_round_summary`, `finish_library` | Search-round state, query compilation & quality gate, shard math, Set Cover, stop decisions |
 | `pw_reader_coord` | `get_shard_brief`, `claim_documents`, `get_reader_batch`, `record_evaluation`, `finish_reader_batch`, `finish_shard` | Atomic claiming, family dedup, balanced `<=3`-doc batching, `application_context` + `semantic_spec` injection, validated substantive evaluations, batch/shard lease cleanup |
-| `pw_summary` | `get_case_summary`, `get_workflow_status`, `get_document_evidence` | Cross-library compact/full reduction, `d1_combinations`, `scope_semantics`, `omitted_d1_doc_keys`, on-demand document evidence, `common_knowledge`, `effective_verdict`, and stage status |
+| `pw_summary` | `get_case_summary`, `get_workflow_status`, `get_document_evidence` | Cross-library compact/full reduction, `d1_combinations`, `scope_semantics`, `omitted_d1_doc_keys`, `arbitration`, on-demand document evidence, `common_knowledge`, `effective_verdict`, and stage status |
+| `pw_arbiter` | `get_arbitration_brief`, `submit_arbitration` | Blind arbiter ONLY: neutral-label zero-spoiler briefs, two-phase `[NNNN]` verification, and CNIPA Three-Step Method validation |
+| `pw_arbiter_coord` | `prepare_arbitration_packs`, `get_arbitration_summary` | Orchestrator ONLY: pack preparation, settlement sync, `effective_verdict` summary, and rebound signals |
 
 ## 3. E2E scenarios
 
 #### E2E-PLUGIN-patent-workflow-parallel-dedup-and-reduction
 
-- **Preconditions**: `local.patent-workflow` v0.4.0 is loaded in the plugin
+- **Preconditions**: `local.patent-workflow` v0.5.0 is loaded in the plugin
   runtime; Node 22+ or Electron 43+ provides `node:sqlite` (`DatabaseSync`).
 - **Steps**: 1) Save an application, analysis, deduplicated IPC/CPC
   classifications, unit-grouped keywords, and frozen feature charter. 2) Save
@@ -171,7 +214,7 @@ trees across the `patent-analyse`, `patent-presearch`, and
 
 #### E2E-PLUGIN-patent-workflow-claim-group-and-ck
 
-- **Preconditions**: `local.patent-workflow` v0.4.0 is loaded with Schema v5.
+- **Preconditions**: `local.patent-workflow` v0.5.0 is loaded with Schema v6.
 - **Steps**: 1) Save a multi-claim application and `save_analysis` with
   `target_claims: [1, 2, 3]`, `algorithm_flow`, `core` +
   `dependent_substantive` elements, and `pre_search_ck`. 2) Save charter and
@@ -198,7 +241,7 @@ trees across the `patent-analyse`, `patent-presearch`, and
 
 #### E2E-PLUGIN-patent-workflow-substantive-disclosure
 
-- **Preconditions**: `local.patent-workflow` v0.4.0 is loaded with Schema v5.
+- **Preconditions**: `local.patent-workflow` v0.5.0 is loaded with Schema v6.
 - **Steps**: 1) Save application, analysis, and feature charter attaching
   open-ended `semantic_spec` (`meaning_and_role`, `essential_elements`,
   `non_essential_variations`). 2) Inspect `get_shard_brief` and
@@ -223,7 +266,7 @@ trees across the `patent-analyse`, `patent-presearch`, and
 
 #### E2E-PLUGIN-patent-workflow-d1-global-synthesis
 
-- **Preconditions**: `local.patent-workflow` v0.4.0 is loaded with Schema v5.
+- **Preconditions**: `local.patent-workflow` v0.5.0 is loaded with Schema v6.
 - **Steps**: 1) Persist a multi-claim case across five databases with active
   inventive points, `pre_search_ck` disclosures, partial literature coverage
   (e.g., 11/12 inventive points covered), 50+ filler Y documents, and a
@@ -237,8 +280,9 @@ trees across the `patent-analyse`, `patent-presearch`, and
   unreachable). `d1_combinations` treats database purely as metadata, surfaces
   distinct D1 anchors ranked with `totalEvalCount` (including `pre_search_ck`)
   and `explicit_count`, pairs each D1 with the minimal supplemental `[D2, D3…]`
-  ordered by net contribution plus `equivalent_alternatives` and
-  `equivalent_alternatives_total`, flips `all_target_claims_closed` from `false`
+  ordered by net contribution plus `same_coverage_alternatives`,
+  `same_coverage_alternatives_total`, and `same_coverage_alternative_details`,
+  flips `all_target_claims_closed` from `false`
   to `true` after `ck_refutable` reassessment (never refuting a 0-literature
   claim by CK alone), populates `scope_semantics`, forces top-2 `d1_combinations`
   package keys into compact `selected_documents`, and lists omitted lower-rank
@@ -249,3 +293,38 @@ trees across the `patent-analyse`, `patent-presearch`, and
 - **Status**: Covered by `d1-global-synthesis.test.mjs`,
   `set-cover-and-sharding.test.mjs`, `summary-compact-and-barriers.test.mjs`,
   and `prompts-contract.test.mjs`
+
+#### E2E-PLUGIN-patent-workflow-blind-arbitration-and-query-craft
+
+- **Preconditions**: `local.patent-workflow` v0.5.0 (Schema v6) and
+  `local.fusion-search` v0.7.3 are loaded with `config/*.json` policies.
+- **Steps**: 1) Migrate a legacy v5 SQLite DB to v6 and verify
+  `unavailable_databases_json` backfill. 2) Save dual-track keywords
+  (`en_patterns`, `zh_patterns`, `compounds`), compile queries with Chinese
+  wildcards, CN-DB uppercase/numeric technical acronym wildcards,
+  `kind: "compound"`, `NOTS`/`NOTP`/`NOTF`, `exclude_within`, `/TI`/`/AB`/`/CLMS`/`/TX`
+  field scopes, and ASCII wildcard subsumption auto-pruning, and cross-check
+  every compiled query with `lintBooleanQuery`. 3) Mark a candidate
+  `unavailable` in `DWPI` and rescue it in `CNTXT` (`rescued_from_unavailable:
+  true`). 4) Score identical-bitmask candidates with differing `doc_profile`
+  values (`distant`/`poor` vs `same`/`strong`) and verify anti-mosaic stop
+  gates and `same_coverage_alternative_details`. 5) Run
+  `prepare_arbitration_packs` → `get_arbitration_brief` → Phase-1
+  `submit_arbitration` (`recheck_required`) → Phase-2 `submit_arbitration`
+  across `x_verify` and `y_combo` packs, including `all_disqualified` rebound
+  gap reopening and `effective_verdict` reconciliation.
+- **Expected**: Legacy v5 DB migrates idempotently to v6; compiled queries pass
+  `lintBooleanQuery` cleanly while ordinary English words in CN DBs and
+  Chinese substring subsumption stay rejected; `CNTXT` rescues `DWPI`-only
+  `unavailable` docs; `same`/`strong` beats `distant`/`poor` regardless of
+  ASCII `doc_key`; `patent-arbiter` stays strictly isolated from reader
+  summaries/verdicts, catches missed paragraph coordinates in Phase 2, rejects
+  circular `objective_technical_problem` definitions, and reopens
+  `arbiter_exposed_gaps` on `all_disqualified`.
+- **Specs linked**: this page; `03-fusion-search.md`;
+  `Extensions/patent-workflow/README.md`; `Extensions/fusion-search/README.md`
+- **Acceptance**: Zero fake equivalence labels, high-craft compiler↔linter
+  parity, tiered rescue, and strictly blind Three-Step Method final arbitration
+- **Status**: Covered by `arbiter-and-profile.test.mjs`,
+  `query-craft-and-patterns.test.mjs`, `prompts-contract.test.mjs`, and
+  `Extensions/fusion-search/test/query-linter.test.mjs`

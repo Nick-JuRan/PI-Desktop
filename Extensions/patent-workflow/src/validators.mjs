@@ -5,6 +5,7 @@ import {
 } from "./disclosure-policy.mjs";
 import { fail } from "./errors.mjs";
 import { collapseWhitespace, normalizeClassificationCode, stripWhitespace } from "./normalize.mjs";
+import { validateCompoundSpecs, validatePatternList } from "./query-craft.mjs";
 import {
   buildExemptionMap,
   checkAtomicTerm,
@@ -202,6 +203,7 @@ export function validateKeywords({ existingElements, submittedElements, corpusTe
     let zh = [];
     let en = [];
     let normalizedUnits = [];
+    const searchPatterns = [];
 
     if (item.units !== undefined) {
       if (!Array.isArray(item.units)) {
@@ -220,6 +222,9 @@ export function validateKeywords({ existingElements, submittedElements, corpusTe
         const unitExemptions = new Map([...elementExemptions, ...buildExemptionMap(unit?.atomic_exemptions)]);
         const uZh = checkList(unit?.zh ?? [], "zh", { exemptionMap: unitExemptions, unitLabel: label || `#${uIdx}` });
         const uEn = checkList(unit?.en ?? [], "en", { exemptionMap: unitExemptions, unitLabel: label || `#${uIdx}` });
+        const uEnPatterns = validatePatternList(unit?.en_patterns, { lang: "en", elementNo: no, unitLabel: label || `#${uIdx}`, violations });
+        const uZhPatterns = validatePatternList(unit?.zh_patterns, { lang: "zh", elementNo: no, unitLabel: label || `#${uIdx}`, violations });
+        const uCompounds = validateCompoundSpecs(unit?.compounds, { elementNo: no, unitLabel: label || `#${uIdx}`, violations });
         if (uZh.length === 0 && uEn.length === 0) {
           violations.push({ element_no: no, unit: label || `#${uIdx}`, rule: "EMPTY_UNIT_TERMS", detail: `Unit '${label || uIdx}' must contain at least one zh or en term.` });
         }
@@ -272,7 +277,22 @@ export function validateKeywords({ existingElements, submittedElements, corpusTe
           const k = t.toLocaleLowerCase();
           if (!enSeen.has(k)) { enSeen.add(k); en.push(t); }
         }
-        normalizedUnits.push({ label, zh: uZh, en: uEn });
+        normalizedUnits.push({
+          label,
+          zh: uZh,
+          en: uEn,
+          ...(uEnPatterns.length > 0 ? { en_patterns: uEnPatterns } : {}),
+          ...(uZhPatterns.length > 0 ? { zh_patterns: uZhPatterns } : {}),
+          ...(uCompounds.length > 0 ? { compounds: uCompounds } : {}),
+        });
+        if (uEnPatterns.length > 0 || uZhPatterns.length > 0 || uCompounds.length > 0) {
+          searchPatterns.push({
+            label,
+            en_patterns: uEnPatterns,
+            zh_patterns: uZhPatterns,
+            compounds: uCompounds,
+          });
+        }
       }
       }
     } else {
@@ -292,7 +312,7 @@ export function validateKeywords({ existingElements, submittedElements, corpusTe
         });
       }
     }
-    normalized.push({ element_no: no, zh, en, units: normalizedUnits, unresolved_reason: unresolvedReason });
+    normalized.push({ element_no: no, zh, en, units: normalizedUnits, search_patterns: searchPatterns, unresolved_reason: unresolvedReason });
   }
 
   if (violations.length > 0) {

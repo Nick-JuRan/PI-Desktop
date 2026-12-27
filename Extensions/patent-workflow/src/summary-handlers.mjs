@@ -1,11 +1,27 @@
-import { computeClaimGroupVerdicts, computeEffectiveCover, loadClaimScope } from "./claim-scope.mjs";
+import { loadArbitrationStateForSummary } from "./arbiter-handlers.mjs";
+import { applyArbitrationToVerdicts, computeClaimGroupVerdicts, computeEffectiveCover, loadClaimScope } from "./claim-scope.mjs";
+import { WORKFLOW_CONFIG } from "./config.mjs";
 import { plainRow, plainRows } from "./db.mjs";
 import { STATUS_POLICY } from "./disclosure-policy.mjs";
 import { resolveDocKey } from "./doc-clusters.mjs";
 import { fail } from "./errors.mjs";
 import { solveD1AnchoredCombinations } from "./set-cover.mjs";
 
-const MAX_SELECTED_D1_RANKS = 2;
+const SUMMARY_CFG = WORKFLOW_CONFIG.summary;
+const MAX_SELECTED_D1_RANKS = SUMMARY_CFG.maxSelectedD1Ranks;
+
+function formatSummaryDocProfile(doc, maxTextLen = 0) {
+  const barriers = String(doc?.combination_barriers ?? "").trim();
+  const fieldProximity = doc?.field_proximity || "unknown";
+  const problemAlignment = doc?.problem_alignment || "unknown";
+  const d1Fitness = doc?.d1_fitness || "unknown";
+  const out = {};
+  if (maxTextLen === 0 || fieldProximity !== "unknown") out.field_proximity = fieldProximity;
+  if (maxTextLen === 0 || problemAlignment !== "unknown") out.problem_alignment = problemAlignment;
+  if (maxTextLen === 0 || d1Fitness !== "unknown") out.d1_fitness = d1Fitness;
+  if (barriers) out.combination_barriers = maxTextLen > 0 ? truncateText(barriers, maxTextLen) : barriers;
+  return out;
+}
 
 function parseJsonArray(text) {
   try {
@@ -30,7 +46,35 @@ function groupByDocKey(rows) {
   return map;
 }
 
-function truncateText(text, maxChars = 240) {
+function compactArbitrationForSummary(arbitration, maxTextLen) {
+  if (!maxTextLen || !arbitration?.winning_verdict || !Array.isArray(arbitration.winning_verdict.verified_features)) {
+    return arbitration;
+  }
+  const trim = (val) => (typeof val === "string" && val.length > maxTextLen ? truncateText(val, maxTextLen) : val);
+  const compactVerified = arbitration.winning_verdict.verified_features
+    .filter((vf) => vf && (vf.status === "disclosed" || vf.status === "disclosed_ck"))
+    .map((vf) => ({
+      ...vf,
+      ...(typeof vf.evidence_quote_summary === "string" && vf.evidence_quote_summary
+        ? { evidence_quote_summary: trim(vf.evidence_quote_summary) }
+        : {}),
+      ...(typeof vf.equivalence_note === "string" && vf.equivalence_note
+        ? { equivalence_note: trim(vf.equivalence_note) }
+        : {}),
+      ...(typeof vf.common_knowledge === "string" && vf.common_knowledge
+        ? { common_knowledge: trim(vf.common_knowledge) }
+        : {}),
+    }));
+  return {
+    ...arbitration,
+    winning_verdict: {
+      ...arbitration.winning_verdict,
+      verified_features: compactVerified,
+    },
+  };
+}
+
+function truncateText(text, maxChars = SUMMARY_CFG.compactTextCap) {
   const str = String(text ?? "");
   if (str.length <= maxChars) return str;
   const code = str.charCodeAt(maxChars - 1);
@@ -148,17 +192,21 @@ function selectDocuments({ mergedMatrix, xDocuments, independentXDocKeys, cover,
     .slice(0, maxCandidateDocs)
     .map((entry) => entry.row);
 
-  return [...mandatoryKeys.map((dk) => rowByDocKey.get(dk)), ...supplementalRows].map((row) => ({
-    doc_key: row.doc_key,
-    display_pn: row.display_pn,
-    title: maxTextLen > 0 ? truncateText(row.title, maxTextLen) : row.title,
-    verdict_type: row.verdict_type,
-    primary_database: row.primary_database,
-    libraries_hit: row.libraries_hit,
-    disclosed_features: row.disclosed_features,
-    missing_features: row.missing_features,
-    disclosed_evidence: compactFeatureCells(row.features, { includeNotDisclosed: false, maxTextLen }),
-  }));
+  return [...mandatoryKeys.map((dk) => rowByDocKey.get(dk)), ...supplementalRows].map((row) => {
+    const profile = formatSummaryDocProfile(row, maxTextLen);
+    return {
+      doc_key: row.doc_key,
+      display_pn: row.display_pn,
+      title: maxTextLen > 0 ? truncateText(row.title, maxTextLen) : row.title,
+      verdict_type: row.verdict_type,
+      primary_database: row.primary_database,
+      libraries_hit: row.libraries_hit,
+      ...(Object.keys(profile).length > 0 ? { doc_profile: profile } : {}),
+      disclosed_features: row.disclosed_features,
+      missing_features: row.missing_features,
+      disclosed_evidence: compactFeatureCells(row.features, { includeNotDisclosed: false, maxTextLen }),
+    };
+  });
 }
 
 function handleGetDocumentEvidence(db, caseId, claimNo, args) {
@@ -243,6 +291,7 @@ function handleGetDocumentEvidence(db, caseId, claimNo, args) {
       verdict_type: doc.verdict_type,
       primary_database: doc.evaluated_database,
       libraries_hit: libLabels,
+      doc_profile: formatSummaryDocProfile(doc),
       disclosed_features: parseJsonArray(doc.disclosed_features_json),
       missing_features: parseJsonArray(doc.missing_features_json),
       features: compactFeatureCells(featureCells, { includeNotDisclosed }),
@@ -272,6 +321,7 @@ export function handleSummary(db, args) {
     const docsForStatus = plainRows(db.prepare("SELECT doc_key, primary_pn, status, verdict_type, evaluated_database, disclosed_features_json FROM patent_documents WHERE case_id = ? AND claim_no = ? AND status = 'evaluated'").all(caseId, claimNo));
     const evalsByDocForStatus = groupByDocKey(plainRows(db.prepare("SELECT doc_key, database, feature_id, status FROM feature_evaluations WHERE case_id = ? AND claim_no = ?").all(caseId, claimNo)));
     const statusGroupVerdicts = computeClaimGroupVerdicts({ scope, docs: docsForStatus, evalsByDoc: evalsByDocForStatus });
+    const statusArb = loadArbitrationStateForSummary(db, caseId, claimNo);
     return {
       ok: true,
       case_id: caseId,
@@ -309,6 +359,15 @@ export function handleSummary(db, args) {
           requires_search_features: statusGroupVerdicts.requires_search_features,
           assessed_count: scope.post_search_ck_list.length,
         },
+        arbitration: {
+          done: statusArb.status === "qualified" || statusArb.status === "all_disqualified",
+          status: statusArb.status,
+          generation: statusArb.generation,
+          total_packs: statusArb.total_packs,
+          completed_packs: statusArb.completed_packs,
+          recheck_required_packs: statusArb.recheck_required_packs,
+          winning_pack_id: statusArb.winning_verdict?.pack_id ?? null,
+        },
       },
     };
   }
@@ -317,9 +376,15 @@ export function handleSummary(db, args) {
 
   if (action === "get_case_summary") {
     const detail = args?.detail === "full" ? "full" : "compact";
-    const maxCandidateDocs = Number.isSafeInteger(args?.max_candidate_docs) && args.max_candidate_docs >= 0 ? Math.min(args.max_candidate_docs, 30) : 5;
-    const maxAttentionItems = Number.isSafeInteger(args?.max_attention_items) && args.max_attention_items >= 1 ? Math.min(args.max_attention_items, 100) : 20;
-    const maxD1Candidates = Number.isSafeInteger(args?.max_d1_candidates) && args.max_d1_candidates >= 1 ? Math.min(args.max_d1_candidates, 10) : 5;
+    const maxCandidateDocs = Number.isSafeInteger(args?.max_candidate_docs) && args.max_candidate_docs >= 0
+      ? Math.min(args.max_candidate_docs, SUMMARY_CFG.maxCandidateDocsCap)
+      : SUMMARY_CFG.defaultMaxCandidateDocs;
+    const maxAttentionItems = Number.isSafeInteger(args?.max_attention_items) && args.max_attention_items >= 1
+      ? Math.min(args.max_attention_items, SUMMARY_CFG.maxAttentionItemsCap)
+      : SUMMARY_CFG.defaultMaxAttentionItems;
+    const maxD1Candidates = Number.isSafeInteger(args?.max_d1_candidates) && args.max_d1_candidates >= 1
+      ? Math.min(args.max_d1_candidates, WORKFLOW_CONFIG.synthesisAndSetCover.maxD1CandidatesCap)
+      : WORKFLOW_CONFIG.synthesisAndSetCover.defaultMaxD1Candidates;
 
     const scope = loadClaimScope(db, caseId, claimNo);
     const analysisRow = plainRow(db.prepare("SELECT algorithm_flow FROM claim_analyses WHERE case_id = ? AND claim_no = ?").get(caseId, claimNo));
@@ -361,6 +426,11 @@ export function handleSummary(db, args) {
         verdict_type: doc.verdict_type,
         primary_database: doc.evaluated_database,
         libraries_hit: libLabels,
+        field_proximity: doc.field_proximity || "unknown",
+        problem_alignment: doc.problem_alignment || "unknown",
+        d1_fitness: doc.d1_fitness || "unknown",
+        combination_barriers: doc.combination_barriers || "",
+        sim_val: doc.sim_val,
         disclosed_features: parseJsonArray(doc.disclosed_features_json),
         missing_features: parseJsonArray(doc.missing_features_json),
         features: featureCells,
@@ -389,6 +459,11 @@ export function handleSummary(db, args) {
           verdict_type: doc.verdict_type,
           primary_database: doc.evaluated_database,
           libraries_hit: libLabels,
+          field_proximity: doc.field_proximity || "unknown",
+          problem_alignment: doc.problem_alignment || "unknown",
+          d1_fitness: doc.d1_fitness || "unknown",
+          combination_barriers: doc.combination_barriers || "",
+          sim_val: doc.sim_val,
           disclosed_feature_ids: [...new Set([...filteredRowDisclosed, ...disclosedFromCells])],
           explicit_count: explicitCount,
           substantive_count: substantiveCount,
@@ -409,18 +484,25 @@ export function handleSummary(db, args) {
           doc_key: doc.doc_key,
           display_pn: doc.primary_pn,
           primary_database: doc.evaluated_database,
-          libraries_hit: libLabels,
+          field_proximity: doc.field_proximity || "unknown",
+          problem_alignment: doc.problem_alignment || "unknown",
+          d1_fitness: doc.d1_fitness || "unknown",
+          combination_barriers: doc.combination_barriers || "",
+          sim_val: doc.sim_val,
           disclosed_feature_ids: row.disclosed_features,
           missing_feature_ids: row.missing_features,
+          libraries_hit: libLabels,
         });
       }
     }
 
-    const cover = computeEffectiveCover(targetFeatures, xDocuments, yDocuments);
-    const groupVerdicts = computeClaimGroupVerdicts({ scope, docs, evalsByDoc });
     const isCompact = detail === "compact";
-    const compactTextCap = isCompact ? 240 : 0;
-    const rawD1Combinations = solveD1AnchoredCombinations({
+    const compactTextCap = isCompact ? SUMMARY_CFG.compactTextCap : 0;
+    const cover = computeEffectiveCover(targetFeatures, xDocuments, yDocuments, { maxTextLen: compactTextCap });
+    const groupVerdicts = computeClaimGroupVerdicts({ scope, docs, evalsByDoc });
+    const arbitration = loadArbitrationStateForSummary(db, caseId, claimNo);
+    const reconciledEffective = applyArbitrationToVerdicts({ baseGroupVerdicts: groupVerdicts, arbitrationSummary: arbitration });
+    const d1Combinations = solveD1AnchoredCombinations({
       targetFeatures,
       evaluationFeatures: scope.evaluation_features,
       primaryFeatureIds: scope.primary_feature_ids,
@@ -431,14 +513,8 @@ export function handleSummary(db, args) {
       postSearchCkMap: scope.post_search_ck_map,
       evaluatedDocs: xyDocs,
       maxD1Candidates,
+      maxTitleLen: compactTextCap,
     });
-    const d1Combinations = isCompact
-      ? rawD1Combinations.map((pkg) => ({
-        ...pkg,
-        d1: { ...pkg.d1, title: truncateText(pkg.d1.title, compactTextCap) },
-        supplemental_docs: pkg.supplemental_docs.map((s) => ({ ...s, title: truncateText(s.title, compactTextCap) })),
-      }))
-      : rawD1Combinations;
     const selectedDocuments = selectDocuments({
       mergedMatrix,
       xDocuments,
@@ -474,7 +550,7 @@ export function handleSummary(db, args) {
         library_status: l.library_status,
         stop_reason: l.stop_reason,
         preliminary: l.preliminary === 1,
-        notes: isCompact ? truncateText(l.notes, 240) : l.notes,
+        notes: isCompact ? truncateText(l.notes, SUMMARY_CFG.compactTextCap) : l.notes,
         rounds: libRounds.length,
         sessions: libRounds.map((r) => r.session_id),
         stats: libStatsMap.get(l.database) ?? { full_text_read: 0, reused_evaluated: 0, reused_irrelevant: 0, reused_unavailable: 0, skipped_locked: 0 },
@@ -496,11 +572,17 @@ export function handleSummary(db, args) {
           features: c.features.map((f) => ({
             feature_id: f.feature_id,
             primary_database: f.primary_database,
-            disagreements: f.disagreements.map((d) => formatCompactCell(d, 240)),
+            disagreements: f.disagreements.map((d) => formatCompactCell(d, SUMMARY_CFG.compactTextCap)),
           })),
         }))
       : conflicts;
-    const outUnavailable = isCompact ? unavailableDocs.slice(0, maxAttentionItems) : unavailableDocs;
+    const outUnavailable = isCompact
+      ? unavailableDocs.slice(0, maxAttentionItems).map((u) => ({
+        ...u,
+        title: truncateText(u.title, SUMMARY_CFG.compactTextCap),
+        reason: truncateText(u.reason, SUMMARY_CFG.compactTextCap),
+      }))
+      : unavailableDocs;
     const totalReused = hits.filter((h) => h.action === "reused_evaluated" || h.action === "reused_irrelevant" || h.action === "reused_unavailable").length;
     const totalFullTextRead = hits.filter((h) => h.action === "evaluated" || h.action === "irrelevant").length;
 
@@ -520,6 +602,7 @@ export function handleSummary(db, args) {
         x_requires_all_target_claims: true,
         independent_x_requires_primary_claim: true,
         substantive_counts_as_disclosed: true,
+        same_coverage_means_bitmask_only: true,
       },
       x_documents: xDocuments,
       independent_x_documents: groupVerdicts.independent_x_documents,
@@ -529,19 +612,17 @@ export function handleSummary(db, args) {
       uncovered_inventive_points: cover.uncovered_inventive_points,
       independent_gaps: groupVerdicts.independent_gaps,
       dependent_gaps: groupVerdicts.dependent_gaps,
+      unclosed_non_inventive_features: groupVerdicts.unclosed_non_inventive_features,
       uncovered_all_features: cover.uncovered_all_features,
       common_knowledge: {
         pre_search_certain_ck: scope.pre_search_ck_list,
         post_search_reassessments: scope.post_search_ck_list,
         needs_ck_reassessment: groupVerdicts.needs_ck_reassessment,
         unassessed_gaps: groupVerdicts.unassessed_gaps,
-        requires_search_features: groupVerdicts.requires_search_features,
+        requires_search_features: reconciledEffective.requires_search_features,
       },
-      effective_verdict: {
-        all_target_claims_refuted: groupVerdicts.all_target_claims_refuted,
-        remaining_unclosed_features: groupVerdicts.remaining_unclosed_features,
-        per_claim_verdicts: groupVerdicts.per_claim_verdicts,
-      },
+      arbitration: isCompact ? compactArbitrationForSummary(arbitration, compactTextCap) : arbitration,
+      effective_verdict: reconciledEffective,
       manual_attention: {
         unavailable_documents: outUnavailable,
         unavailable_documents_total: unavailableDocs.length,

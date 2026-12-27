@@ -1,4 +1,6 @@
+import { loadArbiterReboundSignals } from "./arbiter-handlers.mjs";
 import { computeEffectiveCover, formatScopeFeature, loadClaimScope, splitGapsByClaimScope } from "./claim-scope.mjs";
+import { isDisqualifiedAsPrimaryD1, WORKFLOW_CONFIG } from "./config.mjs";
 import { plainRow, plainRows, withImmediateTransaction } from "./db.mjs";
 import { fail } from "./errors.mjs";
 import { normalizeDatabase } from "./normalize.mjs";
@@ -135,6 +137,29 @@ function loadBatchFeedbackRows(db, caseId, claimNo, database, round = null, { in
   }));
 }
 
+function splitPartyTokens(raw) {
+  return [...new Set(
+    String(raw ?? "")
+      .split(/[;；,，、|/\r\n]+/u)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2),
+  )];
+}
+
+function hasPaOrInFilter(rounds) {
+  return (rounds ?? []).some((r) => /\/(?:PA|IN)(?=$|[\s()])/i.test(String(r?.query ?? "")));
+}
+
+function computeLibraryStopMetrics(cover, libDocs, disqualifiedXSet = new Set()) {
+  const effectiveX = libDocs.filter((d) => d.verdict_type === "X" && !disqualifiedXSet.has(d.doc_key));
+  const bestCombo = cover.best_combinations?.[0] ?? null;
+  const bestYComboCardinality = bestCombo ? bestCombo.doc_keys.length : null;
+  const hasQualifiedD1 = effectiveX.length > 0 || libDocs.some(
+    (d) => ((d.verdict_type === "X" && !disqualifiedXSet.has(d.doc_key)) || d.verdict_type === "Y") && !isDisqualifiedAsPrimaryD1(d),
+  );
+  return { effectiveX, bestYComboCardinality, hasQualifiedD1 };
+}
+
 export function loadEvaluatedDocs(db, caseId, claimNo, databaseFilter = null) {
   const rows = databaseFilter
     ? plainRows(
@@ -157,8 +182,14 @@ export function loadEvaluatedDocs(db, caseId, claimNo, databaseFilter = null) {
   return rows.map((r) => ({
     doc_key: r.doc_key,
     display_pn: r.primary_pn,
+    title: r.title || "",
     verdict_type: r.verdict_type,
     evaluated_database: r.evaluated_database,
+    field_proximity: r.field_proximity || "unknown",
+    problem_alignment: r.problem_alignment || "unknown",
+    d1_fitness: r.d1_fitness || "unknown",
+    combination_barriers: r.combination_barriers || "",
+    sim_val: r.sim_val,
     disclosed_feature_ids: parseJsonArray(r.disclosed_features_json),
     missing_feature_ids: parseJsonArray(r.missing_features_json),
   }));
@@ -242,13 +273,22 @@ export function handleSearchCoord(db, args) {
       keywords_zh: parseJsonArray(e.keywords_zh_json),
       keywords_en: parseJsonArray(e.keywords_en_json),
       keyword_units: parseJsonArray(e.keyword_units_json),
+      search_patterns: parseJsonArray(e.search_patterns_json),
     }));
     const scope = loadClaimScope(db, caseId, claimNo);
     const docs = loadEvaluatedDocs(db, caseId, claimNo);
-    const xDocs = docs.filter((d) => d.verdict_type === "X");
-    const yDocs = docs.filter((d) => d.verdict_type === "Y");
+    const arbiterSignals = loadArbiterReboundSignals(db, caseId, claimNo, database);
+    const disqXSet = new Set(arbiterSignals.disqualified_x_doc_keys);
+    const xDocs = docs.filter((d) => d.verdict_type === "X" && !disqXSet.has(d.doc_key));
+    const yDocs = docs.filter((d) => d.verdict_type === "Y" || (d.verdict_type === "X" && disqXSet.has(d.doc_key)));
     const cover = computeEffectiveCover(scope.active_target_features, xDocs, yDocs);
-    const split = splitGapsByClaimScope(cover.uncovered_inventive_points, scope.primary_feature_ids);
+    const activeTargetIdSet = new Set(scope.active_target_features.map((f) => String(f.feature_id)));
+    const disclosedAnySet = new Set([...xDocs, ...yDocs].flatMap((d) => d.disclosed_feature_ids.map(String)));
+    const requiresSearchGaps = scope.post_search_ck_list
+      .filter((item) => item.verdict === "requires_search" && activeTargetIdSet.has(item.feature_id) && !disclosedAnySet.has(item.feature_id))
+      .map((item) => item.feature_id);
+    const combinedGaps = [...new Set([...cover.uncovered_inventive_points, ...requiresSearchGaps, ...arbiterSignals.arbiter_exposed_gaps])];
+    const split = splitGapsByClaimScope(combinedGaps, scope.primary_feature_ids);
     const previousRounds = database
       ? plainRows(
         db.prepare(`
@@ -301,6 +341,10 @@ export function handleSearchCoord(db, args) {
       database,
       title: caseRow.title,
       application_number: caseRow.application_number,
+      applicant: caseRow.applicant || "",
+      inventor: caseRow.inventor || "",
+      applicant_tokens: splitPartyTokens(caseRow.applicant),
+      inventor_tokens: splitPartyTokens(caseRow.inventor),
       cutoff_date: caseRow.cutoff_date,
       baseline: baseline ? { element_id: baseline.element_id, reference_kind: baseline.reference_kind } : null,
       elements,
@@ -308,9 +352,10 @@ export function handleSearchCoord(db, args) {
       current_x_docs: xDocs,
       current_y_docs: yDocs,
       optimal_y_combinations: cover.best_combinations,
-      gaps: cover.uncovered_inventive_points,
+      gaps: combinedGaps,
       independent_gaps: split.independent_gaps,
       dependent_gaps: split.dependent_gaps,
+      arbiter_rebound: arbiterSignals,
       previous_rounds: previousRounds,
       ...(previousReaderFeedback ? { previous_reader_feedback: previousReaderFeedback } : {}),
     };
@@ -522,12 +567,21 @@ export function handleSearchCoord(db, args) {
 
     const scope = loadClaimScope(db, caseId, claimNo);
     const libDocs = loadEvaluatedDocs(db, caseId, claimNo, database);
-    const xDocs = libDocs.filter((d) => d.verdict_type === "X");
-    const yDocs = libDocs.filter((d) => d.verdict_type === "Y");
+    const arbiterSignals = loadArbiterReboundSignals(db, caseId, claimNo, database);
+    const disqXSet = new Set(arbiterSignals.disqualified_x_doc_keys);
+    const xDocs = libDocs.filter((d) => d.verdict_type === "X" && !disqXSet.has(d.doc_key));
+    const yDocs = libDocs.filter((d) => d.verdict_type === "Y" || (d.verdict_type === "X" && disqXSet.has(d.doc_key)));
     const cover = computeEffectiveCover(scope.active_target_features, xDocs, yDocs);
-    const split = splitGapsByClaimScope(cover.uncovered_inventive_points, scope.primary_feature_ids);
+    const activeTargetIdSet = new Set(scope.active_target_features.map((f) => String(f.feature_id)));
+    const disclosedLibSet = new Set([...xDocs, ...yDocs].flatMap((d) => d.disclosed_feature_ids.map(String)));
+    const requiresSearchGaps = scope.post_search_ck_list
+      .filter((item) => item.verdict === "requires_search" && activeTargetIdSet.has(item.feature_id) && !disclosedLibSet.has(item.feature_id))
+      .map((item) => item.feature_id);
+    const combinedGaps = [...new Set([...cover.uncovered_inventive_points, ...requiresSearchGaps, ...arbiterSignals.arbiter_exposed_gaps])];
+    const split = splitGapsByClaimScope(combinedGaps, scope.primary_feature_ids);
     const primaryActiveIds = [...scope.primary_feature_ids].filter((fid) => !scope.pre_search_ck_ids.has(fid));
-    const independentXDocs = libDocs.filter((d) => primaryActiveIds.length > 0 && primaryActiveIds.every((fid) => d.disclosed_feature_ids.includes(fid)));
+    const independentXDocs = libDocs.filter((d) => !disqXSet.has(d.doc_key) && primaryActiveIds.length > 0 && primaryActiveIds.every((fid) => d.disclosed_feature_ids.includes(fid)));
+    const stopMetrics = computeLibraryStopMetrics(cover, libDocs, disqXSet);
 
     const currentRoundBatchesAll = loadBatchFeedbackRows(db, caseId, claimNo, database, round, { includeAllStatuses: true });
     const currentRoundBatches = currentRoundBatchesAll.filter((b) => b.status === "completed" || b.status === "partial");
@@ -553,6 +607,10 @@ export function handleSearchCoord(db, args) {
       yDocsCount: yDocs.length,
       valuableDocsCount: xDocs.length + yDocs.length,
       inventiveGapsCount: cover.uncovered_inventive_points.length,
+      activeGapsCount: combinedGaps.length,
+      bestYComboCardinality: stopMetrics.bestYComboCardinality,
+      hasQualifiedD1: stopMetrics.hasQualifiedD1,
+      reboundTargetRound: arbiterSignals.rebound_target_round,
       allShardsExhausted,
       shardsComplete,
       currentRound: round,
@@ -562,11 +620,14 @@ export function handleSearchCoord(db, args) {
 
     const allRounds = plainRows(
       db.prepare(`
-        SELECT round, level, strategy_group, total_hits FROM search_rounds
+        SELECT round, level, strategy_group, query, total_hits FROM search_rounds
         WHERE case_id = ? AND claim_no = ? AND database = ?
         ORDER BY round ASC
       `).all(caseId, claimNo, database),
     );
+    const caseParties = plainRow(db.prepare("SELECT applicant, inventor FROM cases WHERE case_id = ?").get(caseId));
+    const hasApplicantOrInventor = splitPartyTokens(caseParties?.applicant).length > 0 || splitPartyTokens(caseParties?.inventor).length > 0;
+    const usedExtraFilterPaIn = hasPaOrInFilter(allRounds);
     const allShardsFeedback = loadShardFeedbackRows(db, caseId, claimNo, database);
     const currentRoundShards = shards.map((s) => ({
       shard_index: s.shard_index,
@@ -583,7 +644,7 @@ export function handleSearchCoord(db, args) {
       stopDecision,
       xDocsCount: xDocs.length,
       yDocsCount: yDocs.length,
-      gaps: cover.uncovered_inventive_points,
+      gaps: combinedGaps,
       independentGaps: split.independent_gaps,
       dependentGaps: split.dependent_gaps,
       allRounds,
@@ -592,6 +653,8 @@ export function handleSearchCoord(db, args) {
       currentRoundBatches,
       allBatchesFeedback,
       existingClassCodes: loadExistingClassCodes(db, caseId, claimNo),
+      hasApplicantOrInventor,
+      usedExtraFilterPaIn,
     });
 
     return {
@@ -625,7 +688,7 @@ export function handleSearchCoord(db, args) {
       independent_x_docs: independentXDocs,
       y_docs: yDocs,
       optimal_y_combinations: cover.best_combinations,
-      gaps: cover.uncovered_inventive_points,
+      gaps: combinedGaps,
       independent_gaps: split.independent_gaps,
       dependent_gaps: split.dependent_gaps,
       term_hints_zh: termHintsZh,
@@ -654,13 +717,15 @@ export function handleSearchCoord(db, args) {
     return withImmediateTransaction(db, () => {
       const sessions = plainRows(
         db.prepare(`
-          SELECT round, level, strategy_group, session_id, total_hits FROM search_rounds
+          SELECT round, level, strategy_group, query, session_id, total_hits FROM search_rounds
           WHERE case_id = ? AND claim_no = ? AND database = ? ORDER BY round ASC
         `).all(caseId, claimNo, database),
       );
       const libDocs = loadEvaluatedDocs(db, caseId, claimNo, database);
-      const xDocs = libDocs.filter((d) => d.verdict_type === "X");
-      const yDocs = libDocs.filter((d) => d.verdict_type === "Y");
+      const arbiterSignals = loadArbiterReboundSignals(db, caseId, claimNo, database);
+      const disqXSet = new Set(arbiterSignals.disqualified_x_doc_keys);
+      const effectiveX = libDocs.filter((d) => d.verdict_type === "X" && !disqXSet.has(d.doc_key));
+      const yDocs = libDocs.filter((d) => d.verdict_type === "Y" || (d.verdict_type === "X" && disqXSet.has(d.doc_key)));
 
       const incompleteShards = plainRows(
         db.prepare(`
@@ -699,15 +764,37 @@ export function handleSearchCoord(db, args) {
           );
         }
         const scope = loadClaimScope(db, caseId, claimNo);
-        const cover = computeEffectiveCover(scope.active_target_features, xDocs, yDocs);
-        const split = splitGapsByClaimScope(cover.uncovered_inventive_points, scope.primary_feature_ids);
+        const cover = computeEffectiveCover(scope.active_target_features, effectiveX, yDocs);
+        const activeTargetIdSet = new Set(scope.active_target_features.map((f) => String(f.feature_id)));
+        const disclosedLibSet = new Set([...effectiveX, ...yDocs].flatMap((d) => d.disclosed_feature_ids.map(String)));
+        const requiresSearchGaps = scope.post_search_ck_list
+          .filter((item) => item.verdict === "requires_search" && activeTargetIdSet.has(item.feature_id) && !disclosedLibSet.has(item.feature_id))
+          .map((item) => item.feature_id);
+        const combinedGaps = [...new Set([...cover.uncovered_inventive_points, ...requiresSearchGaps, ...arbiterSignals.arbiter_exposed_gaps])];
+        const split = splitGapsByClaimScope(combinedGaps, scope.primary_feature_ids);
         const libraryStats = loadLibraryHitStats(db, caseId, claimNo, database);
         const depth = libraryStats.effective_reviewed;
         const roundsCompleted = sessions.length;
-        const hasUsableDocs = xDocs.length > 0 || yDocs.length > 0;
+        const hasUsableDocs = effectiveX.length > 0 || yDocs.length > 0;
         const effectiveMaxRounds = hasUsableDocs ? maxRounds : hardMaxRounds;
-        const genuineDone = depth >= MIN_FULL_TEXT_PER_LIBRARY
-          && (xDocs.length > 0 || (hasUsableDocs && cover.uncovered_inventive_points.length === 0));
+        const stopMetrics = computeLibraryStopMetrics(cover, libDocs, disqXSet);
+        const stopCheck = evaluateLibraryStop({
+          cumulativeFullTextRead: libraryStats.cumulative_full_text_read,
+          effectiveReviewed: libraryStats.effective_reviewed,
+          xDocsCount: effectiveX.length,
+          yDocsCount: yDocs.length,
+          inventiveGapsCount: cover.uncovered_inventive_points.length,
+          activeGapsCount: combinedGaps.length,
+          bestYComboCardinality: stopMetrics.bestYComboCardinality,
+          hasQualifiedD1: stopMetrics.hasQualifiedD1,
+          reboundTargetRound: arbiterSignals.rebound_target_round,
+          allShardsExhausted: false,
+          shardsComplete: true,
+          currentRound: roundsCompleted,
+          maxRounds,
+          hardMaxRounds,
+        });
+        const genuineDone = stopCheck.stop_reason === "library_done";
         const prematureDone = stopReason === "library_done" && !genuineDone;
         const prematureMax = stopReason === "max_rounds"
           && roundsCompleted < effectiveMaxRounds
@@ -719,14 +806,17 @@ export function handleSearchCoord(db, args) {
           const lastRound = sessions.length > 0 ? Number(sessions.at(-1).round) : 0;
           const currentRoundShards = allShardsFeedback.filter((s) => Number(s.round) === lastRound);
           const currentRoundBatches = allBatchesFeedback.filter((b) => Number(b.round) === lastRound);
+          const caseParties = plainRow(db.prepare("SELECT applicant, inventor FROM cases WHERE case_id = ?").get(caseId));
+          const hasApplicantOrInventor = splitPartyTokens(caseParties?.applicant).length > 0 || splitPartyTokens(caseParties?.inventor).length > 0;
+          const usedExtraFilterPaIn = hasPaOrInFilter(sessions);
           const feedback = buildAdaptiveFeedback({
             currentRound: lastRound,
             maxRounds,
             effectiveMaxRounds,
             stopDecision: { should_stop: false, adaptive_extension_active: !hasUsableDocs && roundsCompleted >= maxRounds },
-            xDocsCount: xDocs.length,
+            xDocsCount: effectiveX.length,
             yDocsCount: yDocs.length,
-            gaps: cover.uncovered_inventive_points,
+            gaps: combinedGaps,
             independentGaps: split.independent_gaps,
             dependentGaps: split.dependent_gaps,
             allRounds: sessions,
@@ -735,18 +825,22 @@ export function handleSearchCoord(db, args) {
             currentRoundBatches,
             allBatchesFeedback,
             existingClassCodes: loadExistingClassCodes(db, caseId, claimNo),
+            hasApplicantOrInventor,
+            usedExtraFilterPaIn,
           });
           fail(
             "PREMATURE_LIBRARY_STOP",
-            `Cannot stop ${database} with stop_reason='${stopReason}' after ${roundsCompleted}/${effectiveMaxRounds} round(s) (reviewed=${depth}, X=${xDocs.length}, Y=${yDocs.length}, gaps=${cover.uncovered_inventive_points.length}). Continue pivoting using reader feedback.`,
+            `Cannot stop ${database} with stop_reason='${stopReason}' after ${roundsCompleted}/${effectiveMaxRounds} round(s) (reviewed=${depth}, X=${effectiveX.length}, Y=${yDocs.length}, gaps=${combinedGaps.length}, bestY=${stopMetrics.bestYComboCardinality ?? "n/a"}, qualifiedD1=${stopMetrics.hasQualifiedD1}). Continue pivoting using reader feedback.`,
             {
               details: {
                 rounds_completed: roundsCompleted,
                 effective_max_rounds: effectiveMaxRounds,
                 reviewed_depth: depth,
-                x_count: xDocs.length,
+                x_count: effectiveX.length,
                 y_count: yDocs.length,
-                uncovered_gaps: cover.uncovered_inventive_points,
+                uncovered_gaps: combinedGaps,
+                best_y_combo_cardinality: stopMetrics.bestYComboCardinality,
+                has_qualified_d1: stopMetrics.hasQualifiedD1,
                 untried_levels: feedback.untried_levels,
                 untried_strategy_groups: feedback.untried_strategy_groups,
                 suggested_new_class_codes: feedback.suggested_new_class_codes,
@@ -788,9 +882,9 @@ export function handleSearchCoord(db, args) {
         preliminary: preliminary === 1,
         rounds: sessions.length,
         sessions: sessions.map((s) => s.session_id),
-        x_count: xDocs.length,
+        x_count: effectiveX.length,
         y_count: yDocs.length,
-        x_list: xDocs.map((d) => d.display_pn),
+        x_list: effectiveX.map((d) => d.display_pn),
         y_list: yDocs.map((d) => ({
           pn: d.display_pn,
           disclosed_features: d.disclosed_feature_ids,

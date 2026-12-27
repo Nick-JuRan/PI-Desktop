@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { WORKFLOW_CONFIG } from "./config.mjs";
 
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -80,6 +81,7 @@ CREATE TABLE IF NOT EXISTS search_elements (
   keywords_zh_json TEXT NOT NULL DEFAULT '[]',
   keywords_en_json TEXT NOT NULL DEFAULT '[]',
   keyword_units_json TEXT NOT NULL DEFAULT '[]',
+  search_patterns_json TEXT NOT NULL DEFAULT '[]',
   keyword_unresolved_reason TEXT NOT NULL DEFAULT '',
   classified_at INTEGER,
   keywords_at INTEGER,
@@ -173,6 +175,11 @@ CREATE TABLE IF NOT EXISTS patent_documents (
   missing_features_json TEXT NOT NULL DEFAULT '[]',
   irrelevant_reason TEXT NOT NULL DEFAULT '',
   unavailable_reason TEXT NOT NULL DEFAULT '',
+  unavailable_databases_json TEXT NOT NULL DEFAULT '[]',
+  field_proximity TEXT NOT NULL DEFAULT 'unknown',
+  problem_alignment TEXT NOT NULL DEFAULT 'unknown',
+  d1_fitness TEXT NOT NULL DEFAULT 'unknown',
+  combination_barriers TEXT NOT NULL DEFAULT '',
   sim_val REAL,
   evaluated_database TEXT NOT NULL DEFAULT '',
   owner_database TEXT NOT NULL DEFAULT '',
@@ -304,6 +311,53 @@ CREATE TABLE IF NOT EXISTS feature_ck_assessments (
   FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS arbitration_packs (
+  case_id TEXT NOT NULL,
+  claim_no INTEGER NOT NULL,
+  generation INTEGER NOT NULL,
+  pack_id TEXT NOT NULL,
+  pack_rank INTEGER NOT NULL,
+  pack_type TEXT NOT NULL,
+  pool_digest TEXT NOT NULL,
+  candidate_doc_keys_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'pending',
+  recheck_prompts_json TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (case_id, claim_no, pack_id),
+  FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS arbitration_verdicts (
+  case_id TEXT NOT NULL,
+  claim_no INTEGER NOT NULL,
+  generation INTEGER NOT NULL,
+  pack_id TEXT NOT NULL,
+  phase INTEGER NOT NULL DEFAULT 1,
+  final_verdict TEXT NOT NULL,
+  confidence_score INTEGER NOT NULL DEFAULT 0,
+  confirmed_d1_doc_key TEXT NOT NULL DEFAULT '',
+  confirmed_supp_doc_keys_json TEXT NOT NULL DEFAULT '[]',
+  d1_qualification_note TEXT NOT NULL DEFAULT '',
+  distinguishing_features_json TEXT NOT NULL DEFAULT '[]',
+  objective_technical_problem TEXT NOT NULL DEFAULT '',
+  combination_motivation TEXT NOT NULL DEFAULT '',
+  compatibility_and_teaching_away TEXT NOT NULL DEFAULT '',
+  unexpected_effect_assessment TEXT NOT NULL DEFAULT '',
+  disqualification_code TEXT NOT NULL DEFAULT '',
+  rebound_search_direction TEXT NOT NULL DEFAULT '',
+  verified_features_json TEXT NOT NULL DEFAULT '[]',
+  residual_ck_json TEXT NOT NULL DEFAULT '[]',
+  per_claim_verdicts_json TEXT NOT NULL DEFAULT '[]',
+  all_target_claims_refuted INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (case_id, claim_no, pack_id),
+  FOREIGN KEY (case_id, claim_no, pack_id)
+    REFERENCES arbitration_packs(case_id, claim_no, pack_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_arb_packs_case ON arbitration_packs(case_id, claim_no, generation);
+CREATE INDEX IF NOT EXISTS idx_arb_verdicts_case ON arbitration_verdicts(case_id, claim_no);
 CREATE INDEX IF NOT EXISTS idx_ck_assess_case ON feature_ck_assessments(case_id, claim_no);
 CREATE INDEX IF NOT EXISTS idx_batches_shard
   ON reader_batches(case_id, claim_no, database, round, shard_index, batch_index);
@@ -385,6 +439,9 @@ export function openDatabase(dbPath, { workspacePath } = {}) {
         if (!elementCols.some((c) => c.name === "priority")) {
           db.exec("ALTER TABLE search_elements ADD COLUMN priority TEXT NOT NULL DEFAULT 'core'");
         }
+        if (!elementCols.some((c) => c.name === "search_patterns_json")) {
+          db.exec("ALTER TABLE search_elements ADD COLUMN search_patterns_json TEXT NOT NULL DEFAULT '[]'");
+        }
         const analysisCols = plainRows(db.prepare("PRAGMA table_info(claim_analyses)").all());
         if (analysisCols.length > 0) {
           if (!analysisCols.some((c) => c.name === "target_claims_json")) {
@@ -400,6 +457,35 @@ export function openDatabase(dbPath, { workspacePath } = {}) {
         const docCols = plainRows(db.prepare("PRAGMA table_info(patent_documents)").all());
         if (!docCols.some((c) => c.name === "owner_batch")) {
           db.exec("ALTER TABLE patent_documents ADD COLUMN owner_batch TEXT NOT NULL DEFAULT ''");
+        }
+        if (!docCols.some((c) => c.name === "unavailable_databases_json")) {
+          db.exec("ALTER TABLE patent_documents ADD COLUMN unavailable_databases_json TEXT NOT NULL DEFAULT '[]'");
+        }
+        if (!docCols.some((c) => c.name === "field_proximity")) {
+          db.exec("ALTER TABLE patent_documents ADD COLUMN field_proximity TEXT NOT NULL DEFAULT 'unknown'");
+        }
+        if (!docCols.some((c) => c.name === "problem_alignment")) {
+          db.exec("ALTER TABLE patent_documents ADD COLUMN problem_alignment TEXT NOT NULL DEFAULT 'unknown'");
+        }
+        if (!docCols.some((c) => c.name === "d1_fitness")) {
+          db.exec("ALTER TABLE patent_documents ADD COLUMN d1_fitness TEXT NOT NULL DEFAULT 'unknown'");
+        }
+        if (!docCols.some((c) => c.name === "combination_barriers")) {
+          db.exec("ALTER TABLE patent_documents ADD COLUMN combination_barriers TEXT NOT NULL DEFAULT ''");
+        }
+        // Backfill failing database provenance on legacy unavailable rows so tiered rescue stays accurate.
+        if (docCols.some((c) => c.name === "owner_database") && docCols.some((c) => c.name === "status")) {
+          const aliasCases = Object.entries(WORKFLOW_CONFIG.databaseAliases ?? {})
+            .map(([alias, target]) => `WHEN '${alias.toUpperCase().replace(/'/g, "''")}' THEN '${target.toUpperCase().replace(/'/g, "''")}'`)
+            .join(" ");
+          const normalizedExpr = aliasCases
+            ? `CASE upper(trim(owner_database)) ${aliasCases} ELSE upper(trim(owner_database)) END`
+            : "upper(trim(owner_database))";
+          db.exec(`
+            UPDATE patent_documents
+            SET unavailable_databases_json = json_array(${normalizedExpr})
+            WHERE status = 'unavailable' AND trim(owner_database) != '' AND unavailable_databases_json = '[]'
+          `);
         }
         const featureCols = plainRows(db.prepare("PRAGMA table_info(claim_features)").all());
         if (featureCols.length > 0 && !featureCols.some((c) => c.name === "semantic_spec_json")) {

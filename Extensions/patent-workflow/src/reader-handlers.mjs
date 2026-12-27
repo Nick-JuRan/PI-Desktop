@@ -1,6 +1,7 @@
 import { computeEffectiveCover, formatClaimFeature, formatScopeFeature, loadApplicationContext, loadClaimScope, splitGapsByClaimScope } from "./claim-scope.mjs";
+import { canonicalizeDatabaseCode, canRescueUnavailableDoc, WORKFLOW_CONFIG } from "./config.mjs";
 import { plainRow, plainRows, withImmediateTransaction } from "./db.mjs";
-import { validateAndComputeEvaluation } from "./disclosure-policy.mjs";
+import { validateAndComputeEvaluation, validateDocProfile } from "./disclosure-policy.mjs";
 import { backfillDocMetadata, mergeDocClusters, resolveDocKey, upsertHit } from "./doc-clusters.mjs";
 import { fail } from "./errors.mjs";
 import { extractCandidateAliases, normalizeDatabase } from "./normalize.mjs";
@@ -18,7 +19,7 @@ import {
 } from "./reader-batches.mjs";
 import { loadEvaluatedDocs } from "./search-handlers.mjs";
 
-export const DEFAULT_LEASE_TTL_MS = 15 * 60 * 1000;
+export const DEFAULT_LEASE_TTL_MS = WORKFLOW_CONFIG.readerAndLeases.leaseTtlMs;
 
 function parseJsonArray(text) {
   try {
@@ -253,17 +254,50 @@ export function handleReaderCoord(db, args, { leaseTtlMs = DEFAULT_LEASE_TTL_MS,
             reason: doc.irrelevant_reason,
           });
         } else if (doc.status === "unavailable") {
-          upsertHit(db, { caseId, claimNo, docKey: doc.doc_key, database, round, shardIndex, rawPnId, simVal, action: "reused_unavailable", now });
-          results.push({
-            pn_id: rawPnId,
-            doc_key: doc.doc_key,
-            primary_pn: doc.primary_pn,
-            decision: "SKIP_UNAVAILABLE",
-            reason: doc.unavailable_reason,
-          });
+          const unavailableDbs = parseJsonArray(doc.unavailable_databases_json);
+          if (canRescueUnavailableDoc({ doc, incomingDatabase: database, unavailableDbs })) {
+            db.prepare(`
+              UPDATE patent_documents
+              SET status = 'reading',
+                  owner_database = ?, owner_round = ?, owner_shard = ?, owner_batch = '',
+                  lease_expires_at = ?, updated_at = ?
+              WHERE case_id = ? AND claim_no = ? AND doc_key = ?
+            `).run(database, round, shardIndex, now + leaseTtlMs, now, caseId, claimNo, doc.doc_key);
+            upsertHit(db, { caseId, claimNo, docKey: doc.doc_key, database, round, shardIndex, rawPnId, simVal, action: "claimed", now });
+            claimedInBatch.add(doc.doc_key);
+            claimedItems.push({
+              doc_key: doc.doc_key,
+              pn_id: rawPnId || doc.raw_pn_id || doc.primary_pn,
+              primary_pn: doc.primary_pn,
+              title: title || doc.title,
+              sim_val: simVal ?? doc.sim_val,
+            });
+            results.push({
+              pn_id: rawPnId,
+              doc_key: doc.doc_key,
+              primary_pn: doc.primary_pn,
+              decision: "CLAIMED",
+              rescued_from_unavailable: true,
+              prior_unavailable_databases: unavailableDbs.length > 0
+                ? unavailableDbs
+                : (doc.owner_database ? [doc.owner_database] : []),
+            });
+          } else {
+            upsertHit(db, { caseId, claimNo, docKey: doc.doc_key, database, round, shardIndex, rawPnId, simVal, action: "reused_unavailable", now });
+            results.push({
+              pn_id: rawPnId,
+              doc_key: doc.doc_key,
+              primary_pn: doc.primary_pn,
+              decision: "SKIP_UNAVAILABLE",
+              reason: doc.unavailable_reason,
+            });
+          }
         } else {
           const sameOwner = doc.owner_database === database && doc.owner_round === round && doc.owner_shard === shardIndex;
           const expired = Number(doc.lease_expires_at) <= now;
+          const unavailableDbs = parseJsonArray(doc.unavailable_databases_json);
+          const blockedByPriorUnavailable = !sameOwner && unavailableDbs.length > 0
+            && !canRescueUnavailableDoc({ doc, incomingDatabase: database, unavailableDbs });
           if (sameOwner && claimedInBatch.has(doc.doc_key)) {
             upsertHit(db, { caseId, claimNo, docKey: doc.doc_key, database, round, shardIndex, rawPnId, simVal, action: "claimed", now });
             results.push({
@@ -276,7 +310,7 @@ export function handleReaderCoord(db, args, { leaseTtlMs = DEFAULT_LEASE_TTL_MS,
               owner_round: doc.owner_round,
               owner_shard: doc.owner_shard,
             });
-          } else if (sameOwner || expired) {
+          } else if (sameOwner || (expired && !blockedByPriorUnavailable)) {
             db.prepare(`
               UPDATE patent_documents
               SET owner_database = ?, owner_round = ?, owner_shard = ?, owner_batch = CASE WHEN ? THEN owner_batch ELSE '' END,
@@ -298,6 +332,15 @@ export function handleReaderCoord(db, args, { leaseTtlMs = DEFAULT_LEASE_TTL_MS,
               primary_pn: doc.primary_pn,
               decision: "CLAIMED",
               ...(sameOwner ? { already_owned: true } : { lease_taken_over: true }),
+            });
+          } else if (expired && blockedByPriorUnavailable) {
+            upsertHit(db, { caseId, claimNo, docKey: doc.doc_key, database, round, shardIndex, rawPnId, simVal, action: "reused_unavailable", now });
+            results.push({
+              pn_id: rawPnId,
+              doc_key: doc.doc_key,
+              primary_pn: doc.primary_pn,
+              decision: "SKIP_UNAVAILABLE",
+              reason: doc.unavailable_reason || "FULL_TEXT_UNAVAILABLE",
             });
           } else {
             upsertHit(db, { caseId, claimNo, docKey: doc.doc_key, database, round, shardIndex, rawPnId, simVal, action: "skipped_locked", now });
@@ -545,6 +588,15 @@ export function handleReaderCoord(db, args, { leaseTtlMs = DEFAULT_LEASE_TTL_MS,
           && !(sameOwner && (effectiveBatch === "" || doc.owner_batch === "" || doc.owner_batch === effectiveBatch))
           && doc.unavailable_reason !== "";
         const preservedExisting = doc.status === "evaluated" || doc.status === "irrelevant" || otherUnavailOwner;
+        const rawExistingUnavail = parseJsonArray(doc.unavailable_databases_json);
+        const existingUnavail = rawExistingUnavail.map((d) => canonicalizeDatabaseCode(d)).filter(Boolean);
+        if (doc.status === "unavailable" && existingUnavail.length === 0 && doc.owner_database) {
+          const seeded = canonicalizeDatabaseCode(doc.owner_database);
+          if (seeded) existingUnavail.push(seeded);
+        }
+        const nextUnavailableDbs = (doc.status === "evaluated" || doc.status === "irrelevant")
+          ? rawExistingUnavail
+          : [...new Set([...existingUnavail, database])];
         db.prepare(`
           UPDATE patent_documents
           SET status = CASE WHEN status IN ('evaluated', 'irrelevant') THEN status ELSE 'unavailable' END,
@@ -556,6 +608,7 @@ export function handleReaderCoord(db, args, { leaseTtlMs = DEFAULT_LEASE_TTL_MS,
                 ) AND unavailable_reason != '' THEN unavailable_reason
                 ELSE ?
               END,
+              unavailable_databases_json = ?,
               owner_database = CASE WHEN status IN ('evaluated', 'irrelevant', 'unavailable') AND owner_database != '' THEN owner_database ELSE ? END,
               owner_round = CASE WHEN status IN ('evaluated', 'irrelevant', 'unavailable') AND owner_database != '' THEN owner_round ELSE ? END,
               owner_shard = CASE WHEN status IN ('evaluated', 'irrelevant', 'unavailable') AND owner_database != '' THEN owner_shard ELSE ? END,
@@ -564,7 +617,11 @@ export function handleReaderCoord(db, args, { leaseTtlMs = DEFAULT_LEASE_TTL_MS,
               lease_expires_at = 0,
               updated_at = ?
           WHERE case_id = ? AND claim_no = ? AND doc_key = ?
-        `).run(database, round, shardIndex, effectiveBatch, effectiveBatch, reason, database, round, shardIndex, effectiveBatch, simVal, now, caseId, claimNo, docKey);
+        `).run(
+          database, round, shardIndex, effectiveBatch, effectiveBatch, reason,
+          JSON.stringify(nextUnavailableDbs),
+          database, round, shardIndex, effectiveBatch, simVal, now, caseId, claimNo, docKey,
+        );
         upsertHit(db, { caseId, claimNo, docKey, database, round, shardIndex, rawPnId, simVal, action: "unavailable", now });
         if (batchId) {
           refreshBatchSiblingLeases(db, {
@@ -582,7 +639,16 @@ export function handleReaderCoord(db, args, { leaseTtlMs = DEFAULT_LEASE_TTL_MS,
           : { doc_key: docKey, verdict_type: "UNAVAILABLE", disclosed_features: [], missing_features: [] };
       }
 
-      // Validate charter & evaluation payload only after shard/doc/lease checks pass.
+      // Validate doc_profile, charter & evaluation payload only after shard/doc/lease checks pass.
+      const profileCheck = validateDocProfile(args.doc_profile);
+      if (profileCheck.violations.length > 0) {
+        fail(
+          "INVALID_EVALUATION",
+          `Evaluation failed ${profileCheck.violations.length} doc_profile validation rule(s). Fix and resubmit.`,
+          { violations: profileCheck.violations },
+        );
+      }
+      const profile = profileCheck.value;
       const scope = loadClaimScope(db, caseId, claimNo);
       const targetFeatures = scope.evaluation_features;
       const allFeatureIds = scope.all_features.map((f) => String(f.feature_id));
@@ -627,6 +693,26 @@ export function handleReaderCoord(db, args, { leaseTtlMs = DEFAULT_LEASE_TTL_MS,
             owner_shard = CASE WHEN evaluated_database = '' THEN ? ELSE owner_shard END,
             owner_batch = CASE WHEN evaluated_database = '' THEN ? ELSE owner_batch END,
             evaluated_database = CASE WHEN evaluated_database = '' THEN ? ELSE evaluated_database END,
+            field_proximity = CASE
+              WHEN (evaluated_database = '' OR evaluated_database = ?) AND ? != 'unknown' THEN ?
+              WHEN field_proximity = 'unknown' AND ? != 'unknown' THEN ?
+              ELSE field_proximity
+            END,
+            problem_alignment = CASE
+              WHEN (evaluated_database = '' OR evaluated_database = ?) AND ? != 'unknown' THEN ?
+              WHEN problem_alignment = 'unknown' AND ? != 'unknown' THEN ?
+              ELSE problem_alignment
+            END,
+            d1_fitness = CASE
+              WHEN (evaluated_database = '' OR evaluated_database = ?) AND ? != 'unknown' THEN ?
+              WHEN d1_fitness = 'unknown' AND ? != 'unknown' THEN ?
+              ELSE d1_fitness
+            END,
+            combination_barriers = CASE
+              WHEN (evaluated_database = '' OR evaluated_database = ?) AND ? != '' THEN ?
+              WHEN combination_barriers = '' AND ? != '' THEN ?
+              ELSE combination_barriers
+            END,
             sim_val = COALESCE(?, sim_val),
             lease_expires_at = 0,
             updated_at = ?
@@ -637,6 +723,10 @@ export function handleReaderCoord(db, args, { leaseTtlMs = DEFAULT_LEASE_TTL_MS,
         database, JSON.stringify(computed.missing_features),
         database, round, shardIndex, effectiveBatch,
         database,
+        database, profile.field_proximity, profile.field_proximity, profile.field_proximity, profile.field_proximity,
+        database, profile.problem_alignment, profile.problem_alignment, profile.problem_alignment, profile.problem_alignment,
+        database, profile.d1_fitness, profile.d1_fitness, profile.d1_fitness, profile.d1_fitness,
+        database, profile.combination_barriers, profile.combination_barriers, profile.combination_barriers, profile.combination_barriers,
         simVal,
         now,
         caseId, claimNo, docKey,
