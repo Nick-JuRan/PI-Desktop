@@ -352,7 +352,18 @@ test("review regressions: tightened CN-DB wildcards, leading wildcards, ++, en/z
     assert.ok(exclAnd.query.includes("NOTS"));
     assert.ok(exclAnd.query.includes(") AND ("));
 
-    // 6. Compound subsumption rejected (parts: ["feed","forward"], fused: "feed+")
+    // 6. Wildcard-first compound passes while subsuming compound remains rejected
+    const wildCompound = assertCompilesAndLints(db, {
+      case_id: caseId, claim_no: 1, database: "ENTXT", level: "L2", strategy_group: "G1",
+      class_blocks: [{ codes: [{ code: "H01M10/615", scope: "EXACT", system: "IC" }] }],
+      text_blocks: [{
+        feature_id: "1.1", role: "residual",
+        operands: [{ kind: "compound", label: "锁相", parts: ["phase+", "lock+"], hyphenated: "phase-lock+", fused: "phaselock+" }],
+      }],
+    });
+    assert.ok(wildCompound.query.includes('"phase-lock+"') || wildCompound.query.includes("phase-lock+"));
+    assert.ok(wildCompound.query.includes("phaselock+"));
+
     assert.throws(() => handleSearchCoord(db, {
       action: "compile_query", case_id: caseId, claim_no: 1, database: "ENTXT", level: "L2", strategy_group: "G1",
       class_blocks: [{ codes: [{ code: "H01M10/615", scope: "EXACT", system: "IC" }] }],

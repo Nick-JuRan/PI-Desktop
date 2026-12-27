@@ -717,7 +717,7 @@ export function handleSearchCoord(db, args) {
     return withImmediateTransaction(db, () => {
       const sessions = plainRows(
         db.prepare(`
-          SELECT round, level, strategy_group, session_id, total_hits FROM search_rounds
+          SELECT round, level, strategy_group, query, session_id, total_hits FROM search_rounds
           WHERE case_id = ? AND claim_no = ? AND database = ? ORDER BY round ASC
         `).all(caseId, claimNo, database),
       );
@@ -806,6 +806,9 @@ export function handleSearchCoord(db, args) {
           const lastRound = sessions.length > 0 ? Number(sessions.at(-1).round) : 0;
           const currentRoundShards = allShardsFeedback.filter((s) => Number(s.round) === lastRound);
           const currentRoundBatches = allBatchesFeedback.filter((b) => Number(b.round) === lastRound);
+          const caseParties = plainRow(db.prepare("SELECT applicant, inventor FROM cases WHERE case_id = ?").get(caseId));
+          const hasApplicantOrInventor = splitPartyTokens(caseParties?.applicant).length > 0 || splitPartyTokens(caseParties?.inventor).length > 0;
+          const usedExtraFilterPaIn = hasPaOrInFilter(sessions);
           const feedback = buildAdaptiveFeedback({
             currentRound: lastRound,
             maxRounds,
@@ -822,6 +825,8 @@ export function handleSearchCoord(db, args) {
             currentRoundBatches,
             allBatchesFeedback,
             existingClassCodes: loadExistingClassCodes(db, caseId, claimNo),
+            hasApplicantOrInventor,
+            usedExtraFilterPaIn,
           });
           fail(
             "PREMATURE_LIBRARY_STOP",

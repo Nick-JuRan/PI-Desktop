@@ -46,6 +46,34 @@ function groupByDocKey(rows) {
   return map;
 }
 
+function compactArbitrationForSummary(arbitration, maxTextLen) {
+  if (!maxTextLen || !arbitration?.winning_verdict || !Array.isArray(arbitration.winning_verdict.verified_features)) {
+    return arbitration;
+  }
+  const trim = (val) => (typeof val === "string" && val.length > maxTextLen ? truncateText(val, maxTextLen) : val);
+  const compactVerified = arbitration.winning_verdict.verified_features
+    .filter((vf) => vf && (vf.status === "disclosed" || vf.status === "disclosed_ck"))
+    .map((vf) => ({
+      ...vf,
+      ...(typeof vf.evidence_quote_summary === "string" && vf.evidence_quote_summary
+        ? { evidence_quote_summary: trim(vf.evidence_quote_summary) }
+        : {}),
+      ...(typeof vf.equivalence_note === "string" && vf.equivalence_note
+        ? { equivalence_note: trim(vf.equivalence_note) }
+        : {}),
+      ...(typeof vf.common_knowledge === "string" && vf.common_knowledge
+        ? { common_knowledge: trim(vf.common_knowledge) }
+        : {}),
+    }));
+  return {
+    ...arbitration,
+    winning_verdict: {
+      ...arbitration.winning_verdict,
+      verified_features: compactVerified,
+    },
+  };
+}
+
 function truncateText(text, maxChars = SUMMARY_CFG.compactTextCap) {
   const str = String(text ?? "");
   if (str.length <= maxChars) return str;
@@ -591,9 +619,9 @@ export function handleSummary(db, args) {
         post_search_reassessments: scope.post_search_ck_list,
         needs_ck_reassessment: groupVerdicts.needs_ck_reassessment,
         unassessed_gaps: groupVerdicts.unassessed_gaps,
-        requires_search_features: groupVerdicts.requires_search_features,
+        requires_search_features: reconciledEffective.requires_search_features,
       },
-      arbitration,
+      arbitration: isCompact ? compactArbitrationForSummary(arbitration, compactTextCap) : arbitration,
       effective_verdict: reconciledEffective,
       manual_attention: {
         unavailable_documents: outUnavailable,

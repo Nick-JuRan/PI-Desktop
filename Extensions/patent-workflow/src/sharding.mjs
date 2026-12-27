@@ -176,7 +176,7 @@ export function evaluateLibraryStop({
     reasons.push(`${effectiveGapsCount} active gap feature(s) remain`);
   }
   if (reboundPending) {
-    reasons.push(`arbiter rebound requires continuing through round ${reboundTargetRound}`);
+    reasons.push(`arbiter rebound requires at least 1 rebound round (through round ${reboundTargetRound})`);
   }
   if (yCardinalityTooWide) {
     reasons.push(`best Y combination requires ${bestYComboCardinality} docs (> early-stop cap ${allowedMaxY}); keep searching for a single X or tighter D1+D2`);

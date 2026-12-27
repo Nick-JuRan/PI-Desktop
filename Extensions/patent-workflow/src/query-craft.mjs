@@ -306,7 +306,7 @@ export function compileCompoundOperand(node, state, depth) {
     pushBranch(`(${validParts.map((p) => formatFusionTerm(p)).join(` ${op} `)})`);
   }
 
-  const checkVariantTerm = (term, variantContext) => {
+  const checkVariantTerm = (term, variantContext, { allowCompoundHyphen = false } = {}) => {
     if (!validateTermSyntax(term, { violations, context: variantContext })) return false;
     if (!checkLanguage(term, { database, isChineseDb, isEnglishDb, violations, context: variantContext })) return false;
     const atomic = checkAtomicTerm(term, {
@@ -316,6 +316,12 @@ export function compileCompoundOperand(node, state, depth) {
       inProximityPhrase: true,
     });
     if (!atomic.ok) {
+      const isPermittedHyphenVariant = allowCompoundHyphen
+        && atomic.rule === "COMPOUND_TERM_DETECTED"
+        && atomic.exemptable === true
+        && term.includes("-")
+        && term.split("-").filter(Boolean).length <= validParts.length;
+      if (isPermittedHyphenVariant) return true;
       addViolation(violations, atomic.rule, atomic.detail, atomic.hint, `${variantContext}:${term}`);
       return false;
     }
@@ -326,7 +332,7 @@ export function compileCompoundOperand(node, state, depth) {
   if (includeHyphen && validParts.length >= 2) {
     const explicitHyphen = stripQuotes(node?.hyphenated ?? "");
     if (explicitHyphen) {
-      if (checkVariantTerm(explicitHyphen, `${context}:hyphen`)) {
+      if (checkVariantTerm(explicitHyphen, `${context}:hyphen`, { allowCompoundHyphen: isEnglishDb })) {
         pushBranch(formatFusionTerm(explicitHyphen));
         branchLiterals.push(explicitHyphen);
         recordedTerms.push(explicitHyphen);
@@ -357,7 +363,7 @@ export function compileCompoundOperand(node, state, depth) {
     }
   }
 
-  const subsumptionPool = isChineseDb ? branchLiterals : [...validParts, ...branchLiterals];
+  const subsumptionPool = branchLiterals;
   for (const sub of findOrSubsumptions(subsumptionPool, { isChinese: isChineseDb })) {
     addViolation(
       violations,

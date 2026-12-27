@@ -158,7 +158,8 @@ export function selectArbitrationPacks({
   // 4. Alternative unpacking: surface distinct high-fitness same-coverage patent
   // ("咖啡杯" rescue) if slots remain.
   if (packs.length < effectiveMaxPacks && d1Combinations.length > 0) {
-    const rank1 = d1Combinations[0];
+    const rank1 = d1Combinations.find((p) => !excludedXSet.has(String(p.d1.doc_key)) && (p.supplemental_docs?.length ?? 0) > 0)
+      ?? d1Combinations[0];
     const suppKeys = (rank1.supplemental_docs ?? []).map((s) => s.doc_key);
     if (1 + suppKeys.length <= maxDocsPerPack) {
       for (const alt of rank1.d1.same_coverage_alternative_details ?? []) {

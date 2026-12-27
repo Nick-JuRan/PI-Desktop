@@ -43,7 +43,7 @@ thinkingLevel: max
 
 ## 最终判定枚举
 
-- `qualified_x`：`confirmed_d1_doc_key` 单独公开全部活跃目标特征（`confirmed_supp_doc_keys` 必须为空，且无 `ck_refutable`/未闭合项）。
+- `qualified_x`：`confirmed_d1_doc_key` 单独公开主独权全部活跃目标特征（`confirmed_supp_doc_keys` 必须为空，主独权及被否定权项均不得依赖 `ck_refutable`；若仅破坏主独权而从权仍未闭合，亦允许判 `qualified_x`，此时 `all_target_claims_refuted` 如实记为 `false`）。
 - `qualified_y`：合格的跨文献组合（主独权无未闭合项，逻辑严密、作用相同、启示充分）。
 - `qualified_y_with_ck`：合格组合（含单篇 D1 仅辅以 `ck_refutable` 常规特征的创造性路径）。
 - `disqualified`：不合格，必填 `disqualification_code` 与具体 `rebound_search_direction`；如已定位具体未公开或缺失的活跃特征，请一并填入 `distinguishing_features` 以供系统准确生成回炉缺口（`arbiter_exposed_gaps`）。

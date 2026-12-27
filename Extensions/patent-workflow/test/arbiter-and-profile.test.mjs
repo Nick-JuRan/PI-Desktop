@@ -6,7 +6,9 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import { handleArbiter, handleArbiterCoord } from "../src/arbiter-handlers.mjs";
-import { computeBlindRecheckPrompts } from "../src/arbiter-packs.mjs";
+import { computeBlindRecheckPrompts, selectArbitrationPacks } from "../src/arbiter-packs.mjs";
+import { loadArbiterReboundSignals } from "../src/arbiter-state.mjs";
+import { isCircularProblemSnippet } from "../src/arbiter-validation.mjs";
 import { handleApplication } from "../src/case-handlers.mjs";
 import { canRescueUnavailableDoc, createWorkflowConfig, TERM_LEXICON } from "../src/config.mjs";
 import { openDatabase, plainRow, plainRows, SCHEMA_VERSION } from "../src/db.mjs";
@@ -914,5 +916,300 @@ test("save_application stores applicant/inventor and case-handlers exposes metad
     const ctx = handleSearchCoord(db, { action: "get_search_context", case_id: saved.case_id, claim_no: 1, database: "CNTXT" });
     assert.deepEqual(ctx.applicant_tokens, ["某大学", "某公司"]);
     assert.deepEqual(ctx.inventor_tokens, ["王五"]);
+  });
+});
+
+test("primary-only qualified_x succeeds with all_target_claims_refuted=false and loses to full-group qualified_y", () => {
+  withTempDb((db) => {
+    const caseId = seedMultiClaimCase(db, { caseId: "ARB_PRIM_X", targetClaims: [1, 2] });
+    const allFids = ["1.0", "1.1", "1.2", "2.0", "2.1"];
+    insertEvaluatedDoc(db, {
+      caseId, docKey: "DOC_PRIM_X", displayPn: "CN20240101A", title: "仅破坏主独权文献",
+      database: "CNTXT", verdict: "X", allFeatureIds: allFids, disclosedIds: ["1.0", "1.1", "1.2"],
+      fieldProximity: "same", problemAlignment: "same", d1Fitness: "strong",
+    });
+    insertEvaluatedDoc(db, {
+      caseId, docKey: "DOC_Y1", displayPn: "US20240201A1", title: "主体架构D1",
+      database: "ENTXT", verdict: "Y", allFeatureIds: allFids, disclosedIds: ["1.0", "1.1", "1.2"],
+      fieldProximity: "same", problemAlignment: "same", d1Fitness: "strong",
+    });
+    insertEvaluatedDoc(db, {
+      caseId, docKey: "DOC_Y2", displayPn: "EP20240202A1", title: "磁吸盖D2",
+      database: "DWPI", verdict: "Y", allFeatureIds: allFids, disclosedIds: ["2.0", "2.1"],
+      fieldProximity: "same", problemAlignment: "same", d1Fitness: "moderate",
+    });
+
+    const prep = handleArbiterCoord(db, { action: "prepare_arbitration_packs", case_id: caseId, claim_no: 1 });
+    const xPack = prep.packs.find((p) => p.pack_type === "x_verify" && p.candidate_doc_keys.includes("DOC_PRIM_X"));
+    const yPack = prep.packs.find((p) => p.pack_type === "y_combo"
+      && p.candidate_doc_keys.includes("DOC_Y1")
+      && p.candidate_doc_keys.includes("DOC_Y2"));
+    assert.ok(xPack && yPack);
+
+    const xRes = handleArbiter(db, {
+      action: "submit_arbitration", case_id: caseId, claim_no: 1, pack_id: xPack.pack_id, phase: 1,
+      final_verdict: "qualified_x", confidence_score: 96,
+      confirmed_d1_doc_key: "DOC_PRIM_X", confirmed_supp_doc_keys: [],
+      d1_qualification_note: "该文献与本申请同属智能温控杯领域，单独公开主独权全部活跃技术特征。",
+      verified_features: [
+        { doc_key: "DOC_PRIM_X", feature_id: "1.0", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: "温控杯装置" },
+        { doc_key: "DOC_PRIM_X", feature_id: "1.1", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: "圆形中空壳体" },
+        { doc_key: "DOC_PRIM_X", feature_id: "1.2", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: "NTC动态调节加热膜" },
+        { doc_key: "DOC_PRIM_X", feature_id: "2.1", status: "not_disclosed", rejection_note: "未公开磁吸式防烫杯盖" },
+      ],
+    });
+    assert.equal(xRes.status, "completed");
+    assert.equal(xRes.all_target_claims_refuted, false);
+    assert.equal(xRes.winning_pack_id, xPack.pack_id);
+
+    const yRes = handleArbiter(db, {
+      action: "submit_arbitration", case_id: caseId, claim_no: 1, pack_id: yPack.pack_id, phase: 1,
+      final_verdict: "qualified_y", confidence_score: 82,
+      confirmed_d1_doc_key: "DOC_Y1", confirmed_supp_doc_keys: ["DOC_Y2"],
+      d1_qualification_note: "US20240201A1与本申请同属智能温控咖啡杯领域，公开主独权完整方案。",
+      distinguishing_features: ["2.1"],
+      objective_technical_problem: "如何减少杯口散热并避免用户握持杯口时烫伤。",
+      combination_motivation: "EP20240202A1在相同饮具领域公开了杯盖密封防烫方案，所起作用相同。",
+      compatibility_and_teaching_away: "两者杯口结构完全兼容，无反向教导或电路冲突。",
+      unexpected_effect_assessment: "组合后未产生超出各部件常规作用叠加的预料不到的效果。",
+      verified_features: [
+        { doc_key: "DOC_Y1", feature_id: "1.0", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: "温控杯装置" },
+        { doc_key: "DOC_Y1", feature_id: "1.1", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: "圆形中空壳体" },
+        { doc_key: "DOC_Y1", feature_id: "1.2", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: "NTC动态调节加热膜" },
+        { doc_key: "DOC_Y2", feature_id: "2.0", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: "饮具装置" },
+        { doc_key: "DOC_Y2", feature_id: "2.1", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: "磁吸式防烫杯盖" },
+      ],
+    });
+    assert.equal(yRes.status, "completed");
+    assert.equal(yRes.all_target_claims_refuted, true);
+    assert.equal(yRes.winning_pack_id, yPack.pack_id);
+  });
+});
+
+test("anti-circularity avoids false positives on 4-char CJK gist and 2-word EN phrase while rejecting 6+ Han copy", () => {
+  assert.equal(isCircularProblemSnippet("如何实现更好的密封保温效果", "如何实现更好的密封保温效果", new Set(), "密封保温", 8), false);
+  assert.equal(isCircularProblemSnippet("how to improve thermal insulation efficiency for drinks", "howtoimprovethermalinsulationefficiencyfordrinks", new Set(["improve", "thermal", "insulation", "efficiency", "drinks"]), "thermal insulation", 8), false);
+  assert.equal(isCircularProblemSnippet("如何在杯口增加磁吸式防烫杯盖", "如何在杯口增加磁吸式防烫杯盖", new Set(), "磁吸式防烫杯盖", 8), true);
+
+  withTempDb((db) => {
+    const caseId = seedMultiClaimCase(db, {
+      caseId: "ARB_GIST_OK",
+      targetClaims: [1, 2],
+      features: [
+        { claim_no: 1, feature_id: "1.0", verbatim_text: "一种温控咖啡杯装置", gist: "温控杯", is_inventive_point: false },
+        { claim_no: 1, feature_id: "1.1", verbatim_text: "圆形中空壳体结构", gist: "圆形壳体", is_inventive_point: true },
+        { claim_no: 1, feature_id: "1.2", verbatim_text: "嵌入杯底的微控制器根据负温度系数探头动态调整加热膜占空比", gist: "PID控温", is_inventive_point: true },
+        { claim_no: 2, parent_claim_no: 1, feature_id: "2.0", verbatim_text: "根据权利要求1所述的温控咖啡杯装置", gist: "引用权1", is_inventive_point: false },
+        { claim_no: 2, parent_claim_no: 1, feature_id: "2.1", verbatim_text: "杯壁设有磁吸式防烫杯盖用于密封保温", gist: "密封保温", is_inventive_point: true },
+      ],
+    });
+    // Populate a valid semantic_spec with a 6-char CJK technical means phrase.
+    db.prepare("UPDATE claim_features SET semantic_spec_json = ? WHERE case_id = ? AND feature_id = '2.1'")
+      .run(JSON.stringify({
+        meaning_and_role: "通过杯盖结构实现饮品密封和防烫保护",
+        essential_elements: ["磁吸防烫杯盖"],
+        non_essential_variations: "磁体数量与具体形状可常规调整",
+      }), caseId);
+    const allFids = ["1.0", "1.1", "1.2", "2.0", "2.1"];
+    insertEvaluatedDoc(db, {
+      caseId, docKey: "D1", displayPn: "US100A1", title: "D1",
+      database: "ENTXT", verdict: "Y", allFeatureIds: allFids, disclosedIds: ["1.0", "1.1", "1.2"],
+      fieldProximity: "same", problemAlignment: "same", d1Fitness: "strong",
+    });
+    insertEvaluatedDoc(db, {
+      caseId, docKey: "D2", displayPn: "EP200A1", title: "D2",
+      database: "DWPI", verdict: "Y", allFeatureIds: allFids, disclosedIds: ["2.0", "2.1"],
+      fieldProximity: "same", problemAlignment: "same", d1Fitness: "moderate",
+    });
+    const prep = handleArbiterCoord(db, { action: "prepare_arbitration_packs", case_id: caseId, claim_no: 1 });
+    const pack = prep.packs.find((p) => p.pack_type === "y_combo");
+    assert.ok(pack);
+
+    // Copying 6-char CJK essential_elements MUST still be rejected.
+    assert.throws(() => handleArbiter(db, {
+      action: "submit_arbitration", case_id: caseId, claim_no: 1, pack_id: pack.pack_id, phase: 1,
+      final_verdict: "qualified_y", confidence_score: 85,
+      confirmed_d1_doc_key: "D1", confirmed_supp_doc_keys: ["D2"],
+      d1_qualification_note: "US100A1与本申请同属智能温控饮具领域，公开主体架构。",
+      distinguishing_features: ["2.1"],
+      objective_technical_problem: "如何采用磁吸防烫杯盖以防止热量散失。",
+      combination_motivation: "EP200A1公开了在饮具上实现密封与防烫作用，结合启示明确。",
+      compatibility_and_teaching_away: "两者杯口结构兼容，无反向教导。",
+      unexpected_effect_assessment: "未产生预料不到的技术效果。",
+      verified_features: [
+        { doc_key: "D1", feature_id: "1.0", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: "温控杯" },
+        { doc_key: "D1", feature_id: "1.1", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: "壳体" },
+        { doc_key: "D1", feature_id: "1.2", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: "控温" },
+        { doc_key: "D2", feature_id: "2.0", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: "饮具" },
+        { doc_key: "D2", feature_id: "2.1", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: "磁吸防烫杯盖" },
+      ],
+    }), (err) => err.code === "INVALID_ARBITRATION" && err.violations.some((v) => v.rule === "CIRCULAR_TECHNICAL_PROBLEM"));
+
+    // Valid effect-based problem mentioning 4-char CJK gist "密封保温" MUST pass!
+    const ok = handleArbiter(db, {
+      action: "submit_arbitration", case_id: caseId, claim_no: 1, pack_id: pack.pack_id, phase: 1,
+      final_verdict: "qualified_y", confidence_score: 85,
+      confirmed_d1_doc_key: "D1", confirmed_supp_doc_keys: ["D2"],
+      d1_qualification_note: "US100A1与本申请同属智能温控饮具领域，公开主体架构。",
+      distinguishing_features: ["2.1"],
+      objective_technical_problem: "如何进一步提升饮品容器上端的密封保温效果并降低烫伤风险。",
+      combination_motivation: "EP200A1在相同饮具领域公开了相应结构，所起作用相同，结合启示明确。",
+      compatibility_and_teaching_away: "两者杯口结构兼容，无反向教导。",
+      unexpected_effect_assessment: "未产生预料不到的技术效果。",
+      verified_features: [
+        { doc_key: "D1", feature_id: "1.0", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: "温控杯" },
+        { doc_key: "D1", feature_id: "1.1", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: "壳体" },
+        { doc_key: "D1", feature_id: "1.2", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: "控温" },
+        { doc_key: "D2", feature_id: "2.0", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: "饮具" },
+        { doc_key: "D2", feature_id: "2.1", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: "磁吸防烫杯盖" },
+      ],
+    });
+    assert.equal(ok.status, "completed");
+  });
+});
+
+test("Gen-2 demotes disqualified X for y_combo/alt unpacking, rebound stops at preRebound+1, and compact summary reconciles/truncates", () => {
+  // Step 4 alternative unpacking skips disqualified X at Rank 1 and unpacks top eligible Y combo.
+  const unpacked = selectArbitrationPacks({
+    xDocuments: [],
+    excludedXDocKeys: new Set(["BAD_X"]),
+    d1Combinations: [
+      {
+        total_docs: 1,
+        d1: { doc_key: "BAD_X", same_coverage_alternative_details: [] },
+        supplemental_docs: [],
+      },
+      {
+        total_docs: 2,
+        d1: {
+          doc_key: "Y_D1",
+          same_coverage_alternative_details: [
+            { doc_key: "Y_D1_ALT", field_proximity: "same", problem_alignment: "same", d1_fitness: "strong" },
+          ],
+        },
+        supplemental_docs: [{ doc_key: "Y_D2", same_coverage_alternative_details: [] }],
+      },
+    ],
+    yCombinations: [],
+    maxPacks: 3,
+  });
+  assert.ok(unpacked.some((p) => p.pack_type === "y_combo" && p.candidate_doc_keys.includes("Y_D1") && p.candidate_doc_keys.includes("Y_D2")));
+  assert.ok(unpacked.some((p) => p.pack_type === "y_combo" && p.candidate_doc_keys.includes("Y_D1_ALT") && p.candidate_doc_keys.includes("Y_D2")));
+
+  withTempDb((db) => {
+    const caseId = seedMultiClaimCase(db, { caseId: "ARB_GEN2_REBOUND", targetClaims: [1] });
+    const allFids = ["1.0", "1.1", "1.2"];
+    const baseTime = Date.now() - 10_000;
+    db.prepare(`
+      INSERT INTO search_rounds (
+        case_id, claim_no, database, round, level, strategy_group, query, session_id, total_hits,
+        total_pages, shard_count, min_reads_per_shard, recommended_action, created_at
+      ) VALUES (?, 1, 'CNTXT', 1, 'L1', 'G1', 'q1', 's1', 10, 1, 0, 0, 'broaden_or_stop', ?)
+    `).run(caseId, baseTime);
+    db.prepare(`
+      INSERT INTO feature_ck_assessments (
+        case_id, claim_no, feature_id, stage, verdict, technical_problem, rationale, supporting_docs_json, updated_at
+      ) VALUES (?, 1, '1.2', 'post_search', 'requires_search', '控温', '尚需补检', '[]', ?)
+    `).run(caseId, baseTime);
+
+    insertEvaluatedDoc(db, {
+      caseId, docKey: "BAD_X", displayPn: "CN100BADX", title: "假X",
+      database: "CNTXT", verdict: "X", allFeatureIds: allFids, disclosedIds: allFids,
+      fieldProximity: "same", problemAlignment: "same", d1Fitness: "strong",
+    });
+    const gen1 = handleArbiterCoord(db, { action: "prepare_arbitration_packs", case_id: caseId, claim_no: 1 });
+    assert.equal(gen1.packs.length, 1);
+    handleArbiter(db, {
+      action: "submit_arbitration", case_id: caseId, claim_no: 1, pack_id: gen1.packs[0].pack_id, phase: 1,
+      final_verdict: "disqualified", confidence_score: 95,
+      disqualification_code: "false_disclosure_in_reader",
+      rebound_search_direction: "应补检闭环控温加热膜方案",
+      distinguishing_features: ["1.2"],
+      verified_features: [
+        { doc_key: "BAD_X", feature_id: "1.0", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: "杯" },
+        { doc_key: "BAD_X", feature_id: "1.1", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: "壳" },
+        { doc_key: "BAD_X", feature_id: "1.2", status: "not_disclosed", rejection_note: "[0015]未公开NTC与PWM闭环控温" },
+      ],
+    });
+
+    // preReboundRounds = 1 -> rebound_target_round = 2 (NOT 1 + 3).
+    const sigPre = loadArbiterReboundSignals(db, caseId, 1, "CNTXT");
+    assert.equal(sigPre.rebound_target_round, 2);
+    assert.deepEqual(sigPre.arbiter_exposed_gaps, ["1.2"]);
+    const blockedAtPre = evaluateLibraryStop({
+      cumulativeFullTextRead: 35, effectiveReviewed: 35,
+      currentRound: 1, maxRounds: 4, xDocsCount: 0, yDocsCount: 2, valuableDocsCount: 2,
+      inventiveGapsCount: 0, activeGapsCount: 0, bestYComboCardinality: 2, hasQualifiedD1: true,
+      reboundTargetRound: sigPre.rebound_target_round, allShardsExhausted: true, shardsComplete: true,
+    });
+    assert.equal(blockedAtPre.should_stop, false);
+    assert.ok(blockedAtPre.explanation.includes("at least 1 rebound round (through round 2)"));
+
+    // finish_library PREMATURE_LIBRARY_STOP includes /PA /IN self-collision pivot!
+    assert.throws(() => handleSearchCoord(db, {
+      action: "finish_library", case_id: caseId, claim_no: 1, database: "CNTXT", stop_reason: "library_done",
+    }), (err) => err.code === "PREMATURE_LIBRARY_STOP"
+      && err.details.recommended_next_pivots.some((p) => p.includes("field: 'PA'") || p.includes("field: 'IN'")));
+
+    // Add a qualified Y2 doc AFTER disqualification closing gap 1.2 + ensure Gen-2 demotes BAD_X into Y!
+    const afterDisq = Date.now() + 2000;
+    insertEvaluatedDoc(db, {
+      caseId, docKey: "GOOD_D2", displayPn: "US20250202A1", title: "新检出控温D2",
+      database: "ENTXT", verdict: "Y", allFeatureIds: allFids, disclosedIds: ["1.2"],
+      fieldProximity: "same", problemAlignment: "same", d1Fitness: "strong",
+    });
+    db.prepare("UPDATE patent_documents SET updated_at = ? WHERE case_id = ? AND doc_key = 'GOOD_D2'").run(afterDisq, caseId);
+
+    const sigAfter = loadArbiterReboundSignals(db, caseId, 1, "CNTXT");
+    assert.deepEqual(sigAfter.arbiter_exposed_gaps, []);
+    const stoppedAtR2 = evaluateLibraryStop({
+      cumulativeFullTextRead: 35, effectiveReviewed: 35,
+      currentRound: 2, maxRounds: 4, xDocsCount: 0, yDocsCount: 2, valuableDocsCount: 2,
+      inventiveGapsCount: 0, activeGapsCount: sigAfter.arbiter_exposed_gaps.length,
+      bestYComboCardinality: 2, hasQualifiedD1: true,
+      reboundTargetRound: sigAfter.rebound_target_round, allShardsExhausted: true, shardsComplete: true,
+    });
+    assert.equal(stoppedAtR2.should_stop, true);
+    assert.equal(stoppedAtR2.stop_reason, "library_done");
+
+    const gen2 = handleArbiterCoord(db, { action: "prepare_arbitration_packs", case_id: caseId, claim_no: 1 });
+    assert.equal(gen2.generation, 2);
+    const yCombo = gen2.packs.find((p) => p.pack_type === "y_combo");
+    assert.ok(yCombo);
+    assert.ok(yCombo.candidate_doc_keys.includes("BAD_X"));
+    assert.ok(yCombo.candidate_doc_keys.includes("GOOD_D2"));
+
+    // Complete Gen-2 pack with a long evidence_quote_summary + a not_disclosed entry;
+    // verify compact summary reconciles common_knowledge.requires_search_features AND compacts verified_features.
+    const longQuote = "详述闭环控温".repeat(60);
+    const gen2Res = handleArbiter(db, {
+      action: "submit_arbitration", case_id: caseId, claim_no: 1, pack_id: yCombo.pack_id, phase: 1,
+      final_verdict: "qualified_y", confidence_score: 90,
+      confirmed_d1_doc_key: "BAD_X", confirmed_supp_doc_keys: ["GOOD_D2"],
+      d1_qualification_note: "BAD_X经复核仍与本申请同属智能温控杯领域，公开壳体部分。",
+      distinguishing_features: ["1.2"],
+      objective_technical_problem: "如何精确稳定饮品温度并降低波动。",
+      combination_motivation: "GOOD_D2在相同饮具领域公开闭环控温作用相同，结合启示明确。",
+      compatibility_and_teaching_away: "两者杯口与供电结构兼容，不存在反向教导。",
+      unexpected_effect_assessment: "未产生预料不到的技术效果。",
+      verified_features: [
+        { doc_key: "BAD_X", feature_id: "1.0", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: "温控杯" },
+        { doc_key: "BAD_X", feature_id: "1.1", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: "圆形壳体" },
+        { doc_key: "BAD_X", feature_id: "1.2", status: "not_disclosed", rejection_note: "[0015]未公开闭环控温特征1.2" },
+        { doc_key: "GOOD_D2", feature_id: "1.2", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: longQuote },
+      ],
+    });
+    assert.equal(gen2Res.status, "completed");
+    const compact = handleSummary(db, { action: "get_case_summary", case_id: caseId, claim_no: 1, detail: "compact" });
+    assert.deepEqual(compact.common_knowledge.requires_search_features, compact.effective_verdict.requires_search_features);
+    assert.deepEqual(compact.common_knowledge.requires_search_features, []);
+    const compactVf = compact.arbitration.winning_verdict.verified_features;
+    assert.equal(compactVf.some((v) => v.status === "not_disclosed"), false);
+    const vf12 = compactVf.find((v) => v.feature_id === "1.2");
+    assert.ok(vf12 && vf12.evidence_quote_summary.length < longQuote.length && vf12.evidence_quote_summary.endsWith("…"));
+
+    const full = handleSummary(db, { action: "get_case_summary", case_id: caseId, claim_no: 1, detail: "full" });
+    assert.equal(full.arbitration.winning_verdict.verified_features.find((v) => v.doc_key === "GOOD_D2" && v.feature_id === "1.2").evidence_quote_summary, longQuote);
+    assert.ok(full.arbitration.winning_verdict.verified_features.some((v) => v.status === "not_disclosed"));
   });
 });
