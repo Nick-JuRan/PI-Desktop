@@ -73,13 +73,16 @@ test("R1-H1: conflict primary cell follows doc.evaluated_database, not alphabeti
   const { db, close } = makeTempDb();
   try {
     seedTwoClaimCase(db);
-    const dwClaim = handleReaderCoord(db, {
-      action: "claim_documents", case_id: "CN202310001001", claim_no: 1, database: "DWPI", round: 1, shard_index: 1,
+    // Use two abstract-only databases (VEN first, DWPI second) so database precedence ties
+    // and evaluated_database stays VEN even though DWPI < VEN alphabetically.
+    const venClaim = handleReaderCoord(db, {
+      action: "claim_documents", case_id: "CN202310001001", claim_no: 1, database: "VEN", round: 1, shard_index: 1,
       candidates: [{ pn_id: "US300A1", sim_val: 95 }],
     });
     handleReaderCoord(db, {
-      action: "record_evaluation", case_id: "CN202310001001", claim_no: 1, database: "DWPI", round: 1, shard_index: 1,
-      batch_id: dwClaim.results[0].batch_id, doc_key: "US300A1", outcome: "valuable",
+      action: "record_evaluation", case_id: "CN202310001001", claim_no: 1, database: "VEN", round: 1, shard_index: 1,
+      batch_id: venClaim.results[0].batch_id, doc_key: "US300A1", outcome: "valuable",
+      doc_profile: { field_proximity: "same", problem_alignment: "same", d1_fitness: "strong" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0001]"], summary: "device" },
         { feature_id: "1.1", status: "disclosed", paragraphs: ["[0010]"], summary: "part A" },
@@ -87,8 +90,9 @@ test("R1-H1: conflict primary cell follows doc.evaluated_database, not alphabeti
       ],
     });
     handleReaderCoord(db, {
-      action: "record_evaluation", case_id: "CN202310001001", claim_no: 1, database: "CNTXT", round: 1, shard_index: 1,
+      action: "record_evaluation", case_id: "CN202310001001", claim_no: 1, database: "DWPI", round: 1, shard_index: 1,
       doc_key: "US300A1", outcome: "valuable",
+      doc_profile: { field_proximity: "same", problem_alignment: "same", d1_fitness: "strong" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0001]"], summary: "装置" },
         { feature_id: "1.1", status: "not_disclosed" },
@@ -100,7 +104,7 @@ test("R1-H1: conflict primary cell follows doc.evaluated_database, not alphabeti
     assert.equal(summary.x_documents.length, 1);
     assert.deepEqual(summary.x_documents[0].citations["1.1"], ["[0010]"]);
     assert.deepEqual(summary.x_documents[0].citations["1.2"], ["[0012]"]);
-    assert.equal(summary.manual_attention.conflicts[0].features[0].primary_database, "DWPI");
+    assert.equal(summary.manual_attention.conflicts[0].features[0].primary_database, "VEN");
   } finally {
     close();
   }
@@ -119,6 +123,7 @@ test("R1-H2/H3: mergeDocClusters ranks X>Y>A, backfills metadata, preserves redi
     handleReaderCoord(db, {
       action: "record_evaluation", case_id: "CN202310001001", claim_no: 1, database: "CNTXT", round: 1, shard_index: 1,
       batch_id: c100.results[0].batch_id, doc_key: "CN100A", outcome: "valuable",
+      doc_profile: { field_proximity: "same", problem_alignment: "related", d1_fitness: "moderate" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0001]"], summary: "装置" },
         { feature_id: "1.1", status: "disclosed", paragraphs: ["[0002]"], summary: "部件A" },
@@ -132,6 +137,7 @@ test("R1-H2/H3: mergeDocClusters ranks X>Y>A, backfills metadata, preserves redi
     handleReaderCoord(db, {
       action: "record_evaluation", case_id: "CN202310001001", claim_no: 1, database: "DWPI", round: 1, shard_index: 1,
       batch_id: c200.results[0].batch_id, doc_key: "US200A1", outcome: "valuable",
+      doc_profile: { field_proximity: "same", problem_alignment: "same", d1_fitness: "strong" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0001]"], summary: "device" },
         { feature_id: "1.1", status: "disclosed", paragraphs: ["[0002]"], summary: "part A" },
@@ -283,6 +289,7 @@ test("R1-H7/M3/M4: distinct hit stats, no skipped_locked leak, 0-shard max_round
     handleReaderCoord(db, {
       action: "record_evaluation", case_id: "CN202310001001", claim_no: 1, database: "CNTXT", round: 1, shard_index: 1,
       batch_id: c700.results[0].batch_id, doc_key: "CN700A", outcome: "valuable",
+      doc_profile: { field_proximity: "same", problem_alignment: "same", d1_fitness: "strong" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0001]"], summary: "装置" },
         { feature_id: "1.1", status: "disclosed", paragraphs: ["[0002]"], summary: "部件A" },
@@ -322,6 +329,7 @@ test("R1-H7/M3/M4: distinct hit stats, no skipped_locked leak, 0-shard max_round
     handleReaderCoord(db, {
       action: "record_evaluation", case_id: "CN202310001001", claim_no: 1, database: "DWPI", round: 1, shard_index: 1,
       doc_key: "CN700A", outcome: "valuable",
+      doc_profile: { field_proximity: "same", problem_alignment: "same", d1_fitness: "strong" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0001]"], summary: "device" },
         { feature_id: "1.1", status: "disclosed", paragraphs: ["[0002]"], summary: "part A" },
@@ -350,7 +358,8 @@ test("R1-M2/M5: set-cover empty charter, aligned 0-inventive-point semantics, an
       { feature_id: "1.1", status: "not_disclosed" },
     ],
   });
-  assert.equal(zeroInv.verdict_type, "Y");
+  // v0.6.0: active non-.0 feature 1.1 is required regardless of is_inventive_point=0, so 1.0-only stays A.
+  assert.equal(zeroInv.verdict_type, "A");
 
   // Inverted range & mismatched bracket rejected; valid 5-digit accepted
   assert.throws(
@@ -583,6 +592,7 @@ test("064b05d9 regression: exhausted zero-usable round blocks premature stop and
     handleReaderCoord(db, {
       action: "record_evaluation", case_id: "CN202310001001", claim_no: 1, database: "CNTXT", round: 2, shard_index: 1,
       batch_id: c3001.results[0].batch_id, doc_key: "CN3001A", outcome: "valuable",
+      doc_profile: { field_proximity: "same", problem_alignment: "same", d1_fitness: "strong" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0001]"], summary: "装置" },
         { feature_id: "1.1", status: "disclosed", paragraphs: ["[0002]"], summary: "部件A" },

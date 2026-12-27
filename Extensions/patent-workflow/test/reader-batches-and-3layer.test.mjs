@@ -170,11 +170,11 @@ test("full 3-layer workflow batches 5 claimed docs into [3,2], merges two-layer 
     assert.equal(brief.max_docs_per_reader, 3);
     assert.deepEqual(brief.batches, []);
 
-    // Screener claims 7 rows: 1 SKIP_IRRELEVANT + 1 same_batch_duplicate + 5 fresh CLAIMED -> [3, 2]
+    // Screener claims 7 rows: 1 DWPI-irrelevant rescued by CNTXT + 1 same_batch_duplicate + 5 fresh CLAIMED -> 6 docs [3, 3]
     const claim = handleReaderCoord(db, {
       action: "claim_documents", case_id: "CN202410003001", claim_no: 1, database: "CNTXT", round: 1, shard_index: 1,
       candidates: [
-        { pn_id: "CN9000B", title: "已判废同族" },
+        { pn_id: "CN9000B", title: "摘要库判废由全文库救援" },
         { pn_id: "CN1001A", title: "D1" },
         { pn_id: "CN1001B", title: "D1同族重复" },
         { pn_id: "CN1002A", title: "D2" },
@@ -184,12 +184,14 @@ test("full 3-layer workflow batches 5 claimed docs into [3,2], merges two-layer 
       ],
     });
     assert.equal(claim.max_docs_per_reader, 3);
-    assert.equal(claim.results[0].decision, "SKIP_IRRELEVANT");
+    assert.equal(claim.results[0].decision, "CLAIMED");
+    assert.equal(claim.results[0].rescued_from_irrelevant, true);
+    assert.equal(claim.results[0].rescue_reason, "abstract_only_tier");
     assert.equal(claim.results[2].decision, "SKIP_LOCKED");
     assert.equal(claim.results[2].same_batch_duplicate, true);
     assert.deepEqual(claim.reader_batches.map((b) => [b.batch_id, b.doc_count, b.existing]), [
       ["R1-S1-B1", 3, false],
-      ["R1-S1-B2", 2, false],
+      ["R1-S1-B2", 3, false],
     ]);
 
     // Screener retry with same candidates reuses R1-S1-B1/R1-S1-B2 instead of creating duplicates
@@ -204,7 +206,7 @@ test("full 3-layer workflow batches 5 claimed docs into [3,2], merges two-layer 
     assert.equal(retryClaim.results[0].batch_id, "R1-S1-B1");
     assert.equal(retryClaim.results[1].batch_id, "R1-S1-B2");
 
-    // Layer 3: R1-S1-B1 reads 3 docs (1 irrelevant + 2 irrelevant), reports IPC ONLY in reader batch feedback
+    // Layer 3: R1-S1-B1 reads 3 docs, reports IPC ONLY in reader batch feedback
     const b1 = handleReaderCoord(db, {
       action: "get_reader_batch", case_id: "CN202410003001", claim_no: 1, database: "CNTXT", round: 1, shard_index: 1, batch_id: "R1-S1-B1",
     });
@@ -223,11 +225,11 @@ test("full 3-layer workflow batches 5 claimed docs into [3,2], merges two-layer 
     assert.equal(b1Fin.status, "completed");
     assert.equal(b1Fin.released_leases, 0);
 
-    // Layer 3: R1-S1-B2 reads 2 docs
+    // Layer 3: R1-S1-B2 reads 3 docs (CN1003A, CN1004A, CN1005A)
     const b2 = handleReaderCoord(db, {
       action: "get_reader_batch", case_id: "CN202410003001", claim_no: 1, database: "CNTXT", round: 1, shard_index: 1, batch_id: "R1-S1-B2",
     });
-    assert.equal(b2.pending_docs.length, 2);
+    assert.equal(b2.pending_docs.length, 3);
     for (const d of b2.pending_docs) {
       handleReaderCoord(db, {
         action: "record_evaluation", case_id: "CN202410003001", claim_no: 1, database: "CNTXT", round: 1, shard_index: 1,
@@ -358,6 +360,7 @@ test("per-library pn_id survives DWPI family merge and cross-batch merge rejects
     handleReaderCoord(db, {
       action: "record_evaluation", case_id: "CN202410003001", claim_no: 1, database: "CNTXT", round: 1, shard_index: 1,
       batch_id: "R1-S1-B1", doc_key: "CN3001A", outcome: "valuable",
+      doc_profile: { field_proximity: "same", problem_alignment: "same", d1_fitness: "strong" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0001]"], summary: "系统" },
         { feature_id: "1.1", status: "disclosed", paragraphs: ["[0002]"], summary: "液冷板" },
@@ -550,13 +553,13 @@ test("review regressions: cross-batch reading merge hand-off, BATCH_ID_REQUIRED,
     assert.equal(evalHandoff.ok, true);
     assert.equal(evalHandoff.doc_key, "CN6001A");
 
-    // Bug #3: intra-call merge into pre-evaluated doc creates NO phantom batch and updates result decision
+    // Bug #3: intra-call merge into pre-evaluated full-text doc creates NO phantom batch and updates result decision
     const evPre = handleReaderCoord(db, {
-      action: "claim_documents", case_id: "CN202410003001", claim_no: 1, database: "DWPI", round: 1, shard_index: 1,
+      action: "claim_documents", case_id: "CN202410003001", claim_no: 1, database: "CNTXT", round: 1, shard_index: 1,
       candidates: [{ pn_id: "US7001A1" }],
     });
     handleReaderCoord(db, {
-      action: "record_evaluation", case_id: "CN202410003001", claim_no: 1, database: "DWPI", round: 1, shard_index: 1,
+      action: "record_evaluation", case_id: "CN202410003001", claim_no: 1, database: "CNTXT", round: 1, shard_index: 1,
       batch_id: evPre.results[0].batch_id, doc_key: "US7001A1", outcome: "irrelevant", reason: "pre-irrelevant",
     });
     const intra = handleReaderCoord(db, {

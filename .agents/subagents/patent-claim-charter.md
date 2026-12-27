@@ -15,13 +15,14 @@ thinkingLevel: max
 
 ## 拆分规则
 
-1. 按原编号顺序覆盖全部权利要求（含多独权，每个独权 `parent_claim_no` 为 `null`）；从属权利要求只拆新增限定，并在 `parent_claim_no` 填写被引用父权编号（遇“如权利要求1至4任一项”等多项从属引用时，填首个/最主要父权编号并在 `notes` 记录完整引用关系）。
+1. 按原编号顺序覆盖全部权利要求（含多独权，每个独权 `parent_claim_no` 为 `null`、`parent_claim_nos` 为 `[]`）；从属权利要求只拆新增限定。**多项从属引用图（`parent_claim_nos[]`）**：遇“如权利要求1至4任一项”、“权利要求1或2”、“claims 1 to 3”等引用关系时，须在 `parent_claim_nos` 传入全部被引用父权编号数组（如 `[1,2,3,4]`），并在 `parent_claim_no` 填首个/主父权编号（若仅传 `parent_claim_no` 且符合原文，工具会自动升级补全 `parent_claim_nos`；缺漏或错填会触发 `PARENT_CLAIM_MISMATCH`）。下游将按全部父权分支展开判定（仅部分分支闭合时标 `partially_refuted`，不误判整项完全闭合）。
 2. 一个特征 = 一个可独立核对是否被公开的技术内容（部件、步骤、连接/控制关系、参数范围或功能限定）；共同发挥同一作用的限定合并为一个特征，不机械按逗号切分。
 3. 主题名称/引题（“其特征在于”或“其中”/新增限定之前）作为 `x.0`；编号 `feature_id` 严格为 `x.0, x.1, x.2, ...` 连续递增。**从属权利要求的 `x.0` 在下游解析时会被自动跳过，因此绝不可将新增限定放进 `x.0`**（即使没有“其特征在于”，也要把“根据权利要求N所述的XX”单独作 `x.0`、`is_inventive_point: false`，新增限定从 `x.1` 开始）。
-4. **发明点标记（对齐两级分流）**：
+4. **发明点标记（对齐两级分流与 Set-Cover 规则）**：
    - `x.0` 引题与命中 `pre_search_ck`（100% 确定公知常识）的特征标为 **`is_inventive_point: false`**；
    - 独权核心改进特征及非公知的从权实质限定标为 **`is_inventive_point: true`**（不再把所有从权新增限定一刀切全标 `true`）。
-5. `verbatim_text` 必须逐字取自对应权利要求原文（工具会强校验）。
+   - **重要**：自 v0.6.0 起，所有活跃的非 `.0`、非 `certain_ck` 特征都会进入 Set-Cover 必覆盖集合与缺口闭合计算，无论 `is_inventive_point` 为 `true` 或 `false`（`is_inventive_point` 现仅作为组合排序优先级权重/平局打破依据），因此绝不可依赖标 `false` 来忽略实质限定。
+5. `verbatim_text` 必须逐字取自对应权利要求原文，且**全文覆盖门禁（`INCOMPLETE_CLAIM_COVERAGE`）**会核对各特征拼接后是否完整覆盖权项正文（默认覆盖率 ≥90%，无连续遗漏 ≥12 个汉字或 ≥24 个拉丁字符的限定）；漏拆时工具会返回 `coverage_ratio` 与 `missing_snippets`。
 6. `gist` 为一句简短的技术特征性概括，禁止出现 `[NNNN]`、`说明书`、`理解发明`、`特征基准`、`6-2`、`权N` 等引用或流程词（**含从属权 `x.0` 的 `gist` 也不得写“权1/权N”**，应写“所述装置”等）。
 7. **开放式语义卡片 `semantic_spec`（供下游 `patent-screener`/`patent-reader` 实质比对，防机械逐字也防漏信息）**：
    - 对全部 `is_inventive_point: true` 及含实质技术限定的特征**填写 `semantic_spec`**（`x.0` 引题与 `certain_ck` 特征可省略不填）。
@@ -33,8 +34,8 @@ thinkingLevel: max
 
 ## 写入
 
-1. 调用 `pw_charter({ action: "save_feature_charter", case_id, claims: [{ claim_no, parent_claim_no, features: [{ feature_id, is_inventive_point, verbatim_text, gist, semantic_spec? }] }] })`。
-   - 若返回 `INVALID_CHARTER`，按 `violations` 一次修完重提。
+1. 调用 `pw_charter({ action: "save_feature_charter", case_id, claims: [{ claim_no, parent_claim_no, parent_claim_nos?, features: [{ feature_id, is_inventive_point, verbatim_text, gist, semantic_spec? }] }] })`。
+   - 若返回 `INVALID_CHARTER`（含 `INCOMPLETE_CLAIM_COVERAGE` 或 `PARENT_CLAIM_MISMATCH`），按 `violations` 一次修完重提。
 2. **绑定一级公知常识**：若 `save_feature_charter` 成功（或已冻结）且 `pw_analysis.pre_search_ck` 非空，将每条 `pre_search_ck` 精确映射到对应冻结 `feature_id`（必须落在当前 `target_claims` 范围内，且仅映射确实 100% 匹配的条目，不得扩大范围），调用：
    `pw_analysis({ action: "save_feature_ck_assessments", case_id, claim_no, stage: "pre_search", replace: true, assessments: [{ feature_id, verdict: "certain_ck", rationale }] })`（在尚未产生评价前传入 `replace: true` 可清除旧的误绑项；若返回 `CASE_LOCKED` 说明该权项组已有文献评价且锁定，直接按已锁定跳过并写入 `notes`）。
    - 若 `save_feature_charter` 返回 `status: "skipped"`，且 `pw_analysis.ck_assessments.pre_search` 已完成绑定，直接如实回执（`summary_by_claim` 填 `none`，`notes` 填 `reason`）；若尚未绑定则可顺便完成绑定。

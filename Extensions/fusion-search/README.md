@@ -184,6 +184,14 @@ provider's `message`; HTML without claim or description cells is
 is retried once after a token refresh and is declared `risk: low`, which never
 opens an approval card.
 
+In v0.7.4, successful `fusion_full_text` reads lazily record parsed description
+paragraphs and heading paragraph numbers into a local SQLite WAL anti-hallucination
+grounding index (`grounding.sqlite` under `PI_PATENT_GROUNDING_DIR` or
+`<tmpdir>/pi-patent-fulltext-grounding-v1`). The cache stores no credentials or
+tokens, keeps up to 300 recently fetched unique `pn_id` documents with a 24-hour
+TTL, leaves the plain-text tool output unchanged, and fails open so cache errors
+never break full-text reads.
+
 ### `fusion_semantic_baseline`
 
 `fusion_semantic_baseline` has two actions:

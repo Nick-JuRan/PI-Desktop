@@ -19,7 +19,7 @@ description: 主代理用：对一份专利申请执行完整的现有技术检�
 若已有 `case_id`，先调用 `pw_summary({ action: "get_workflow_status", case_id, claim_no })`，跳过已完成（`done: true`）的前置阶段（对于数组 `stages.libraries`，跳过 `library_status === "done" && !preliminary && stop_reason !== "error"` 的库）。
 
 ### 第 1 步　整理申请文件（每份申请一次）
-`Task(patent-splitter)` 启动后结束本轮，等待后台自动回传回执（不要轮询 `TaskList`）。验收：返回有效 `case_id`、`claim_count >= 1`；`missing` 记下。
+`Task(patent-splitter)` 启动后结束本轮，等待后台自动回传回执（不要轮询 `TaskList`）。支持的本地申请文件（`.txt`/`.md`/`.xml`/`.html`/`.htm`/`.docx`）优先通过 `import_application_file` 确定性解析入库，并强校验结构化日期、权项连续性与反截断。验收：返回有效 `case_id`、`claim_count >= 1`；`missing` 记下。
 
 ### 第 2 步　理解发明 + 公知一级分流（每个目标权项组一次，串行；每步启动后结束本轮等待后台自动回传回执，验收通过再启动下一步）
 1. `Task(patent-analyst)`（传入 `case_id`、`claim_no`、`target_claims` 及用户检索范围要求，让其站位本领域技术人员拆解 `algorithm_flow`，将独权核心 + 从权实质发明点一并入库 `elements`，仅把 100% 绝对确定的公知常识放入 `pre_search_ck`）→ 验收：`elements_total >= 1`。
@@ -55,7 +55,8 @@ description: 主代理用：对一份专利申请执行完整的现有技术检�
   - 全部 `patent-arbiter` 返回后（若某个返回 `recheck_required`，其内部已自动按零剧透段号完成 Phase 2 提交），依次调用：
     - `pw_arbiter_coord({ action: "get_arbitration_summary", case_id, claim_no })`
     - 若存在任何 `pending` / 失败的包（`completed_packs < total_packs`），须先单独重派一次对应的 `patent-arbiter`（`{ case_id, claim_no, pack_id }`）直至全部包完成或重派仍失败；
-    - `pw_summary({ action: "get_case_summary", case_id, claim_no })`（此时 `effective_verdict` 与 `winning_verdict` 仅在整代仲裁收官 `qualified`/`all_disqualified` 后同步经全文拍板认证的结论与残余公知常识 `residual_ck`）。
+    - `pw_summary({ action: "get_case_summary", case_id, claim_no })`（此时 `effective_verdict` 与 `winning_verdict` 仅在整代仲裁收官 `qualified`/`all_disqualified` 后同步经全文拍板认证的结论与残余公知常识 `residual_ck`；当 `arbitration.status === "qualified"` 且 `winning_verdict.all_target_claims_refuted === true` 时，`get_workflow_status` 的 `stages.ck_reassessment.needed` 自动清为 `false`）。
+- **引用接地校验**：`local.fusion-search >= 0.7.4` 会在全文读取时懒写入 `grounding.sqlite` 段落索引，`pw_reader_coord(record_evaluation)` 与 `pw_arbiter(submit_arbitration)` 自动校验 `[NNNN]` 段号、节标题、串文献误引与可选 `quote`。
 - **拍板否决回炉闭环**：若 `all_disqualified === true` 且 `rebound_recommendation.should_rebound === true`（最多 1 个回炉周期）：
   - 针对相关库重新并发派发 `patent-searcher`（传入 **`max_rounds = existing_rounds + 3`** 与 `delivery: "batch"`，说明须攻坚 `rebound_recommendation.arbiter_exposed_gaps` 与 `rebound_search_directions`），完成后再重跑一次第 5a → 5b 步（`generation: 2`）。
 - **兜底路径（0 篇 X/Y 候选或无可用包）**：仅当 `prepare_arbitration_packs` 返回 `status: "no_candidates"` 时，按需回派 `patent-searcher` 或在 `common_knowledge.needs_ck_reassessment === true` 时保留 `patent-analyst` 模式二评估缺口。
@@ -78,7 +79,7 @@ description: 主代理用：对一份专利申请执行完整的现有技术检�
 ## 前提（首次运行确认）
 
 - Settings → Agent → Subagents：Maximum subagent depth = 3；启用 9 个专利子代理（三层检索架构：`patent-searcher` → `patent-screener`（≤200 篇 1 个，201–399 篇最多 2 个） → 每批最多 3 篇并发 `patent-reader`，以及主代理直属的独立盲审拍板者 `patent-arbiter`）。
-- `local.patent-workflow >= 0.5.0` 已加载（无需任何网络或文件权限）。
-- `local.fusion-search >= 0.7.3` 已加载并配置凭据（内置语法防火墙、64 会话快照、`dbAll` 缓存、只读超时重试与缺标题容错）。
+- `local.patent-workflow >= 0.6.0` 已加载（无需任何网络或文件权限）。
+- `local.fusion-search >= 0.7.4` 已加载并配置凭据（内置语法防火墙、64 会话快照、`dbAll` 缓存、只读超时重试、缺标题容错与 `grounding.sqlite` 全文段落接地缓存）。
 - `local.classification-queryer` 已授权。
 - `MAX_SUBAGENT_CONCURRENCY >= 50`（本仓库为 50）。

@@ -556,7 +556,7 @@ test("end-to-end substantive disclosure flow: context injection, no false confli
         background: "单次阈值易误报",
         summary: "加权风险值配合连续三周期确认",
         drawings: "",
-        embodiments: "具体实施方式...",
+        embodiments: "具体实施方式详述电芯温度与电压采样及连续周期告警。",
       },
     });
     handleAnalysis(db, {
@@ -670,6 +670,7 @@ test("end-to-end substantive disclosure flow: context injection, no false confli
 
     handleReaderCoord(db, {
       action: "record_evaluation", case_id: caseId, claim_no: 1, database: "CNTXT", batch_id: batch.batch_id, doc_key: "CN1001A",
+      doc_profile: { field_proximity: "same", problem_alignment: "same", d1_fitness: "strong" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0001]"], summary: "公开电池热失控预警方法" },
         {
@@ -684,6 +685,7 @@ test("end-to-end substantive disclosure flow: context injection, no false confli
     });
     handleReaderCoord(db, {
       action: "record_evaluation", case_id: caseId, claim_no: 1, database: "CNTXT", batch_id: batch.batch_id, doc_key: "CN3003A",
+      doc_profile: { field_proximity: "same", problem_alignment: "related", d1_fitness: "moderate" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0001]"], summary: "公开电池预警方法" },
         { feature_id: "1.1", status: "not_disclosed", gap_note: longGap },
@@ -693,6 +695,7 @@ test("end-to-end substantive disclosure flow: context injection, no false confli
     // Cross-library agreement: DWPI records explicit at exact same paragraphs -> NO false conflict!
     handleReaderCoord(db, {
       action: "record_evaluation", case_id: caseId, claim_no: 1, database: "DWPI", round: 1, shard_index: 1, doc_key: "CN1001A",
+      doc_profile: { field_proximity: "same", problem_alignment: "same", d1_fitness: "strong" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0001]"], summary: "battery thermal runaway method" },
         { feature_id: "1.1", status: "disclosed", disclosure_mode: "explicit", paragraphs: ["[0042]-[0045]"], summary: "weighted risk and 3-cycle alert" },
@@ -706,6 +709,7 @@ test("end-to-end substantive disclosure flow: context injection, no false confli
     });
     handleReaderCoord(db, {
       action: "record_evaluation", case_id: caseId, claim_no: 1, database: "CNTXT", batch_id: d4Cn.reader_batches[0].batch_id, doc_key: "CN4004A",
+      doc_profile: { field_proximity: "same", problem_alignment: "related", d1_fitness: "moderate" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0002]"], summary: "方法" },
         { feature_id: "1.1", status: "not_disclosed", gap_note: "缺少连续三周期限定" },
@@ -717,6 +721,7 @@ test("end-to-end substantive disclosure flow: context injection, no false confli
     });
     handleReaderCoord(db, {
       action: "record_evaluation", case_id: caseId, claim_no: 1, database: "DWPI", batch_id: d4Us.reader_batches[0].batch_id, doc_key: "US4004A1",
+      doc_profile: { field_proximity: "same", problem_alignment: "same", d1_fitness: "strong" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0002]"], summary: "method" },
         {
@@ -790,6 +795,7 @@ test("end-to-end substantive disclosure flow: context injection, no false confli
     });
     handleReaderCoord(db, {
       action: "record_evaluation", case_id: caseId, claim_no: 1, database: "CNTXT", batch_id: d5.reader_batches[0].batch_id, doc_key: "CN5005A",
+      doc_profile: { field_proximity: "same", problem_alignment: "same", d1_fitness: "strong" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed", paragraphs: ["[0001]"], summary: exact240 },
         { feature_id: "1.1", status: "disclosed", disclosure_mode: "explicit", paragraphs: ["[0010]"], summary: "s1" },
@@ -797,6 +803,7 @@ test("end-to-end substantive disclosure flow: context injection, no false confli
     });
     handleReaderCoord(db, {
       action: "record_evaluation", case_id: caseId, claim_no: 1, database: "DWPI", round: 1, shard_index: 1, doc_key: "CN5005A",
+      doc_profile: { field_proximity: "same", problem_alignment: "same", d1_fitness: "strong" },
       evaluations: [
         { feature_id: "1.0", status: "disclosed_ck", paragraphs: ["[0001]"], summary: "s0", common_knowledge: "ck" },
         { feature_id: "1.1", status: "disclosed", disclosure_mode: "substantive", paragraphs: ["[0020]"], summary: "s2", equivalence_note: "eq" },

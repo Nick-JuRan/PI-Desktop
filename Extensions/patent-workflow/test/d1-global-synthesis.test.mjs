@@ -542,7 +542,8 @@ test("pruneDominatedGroups preserves twins & exact optimality across 60+ Y docs 
       yDocuments.push({ doc_key: `D${d}`, display_pn: `PN${d}`, disclosed_feature_ids: disclosed });
     }
     const solved = solveOptimalYCombinations({ targetFeatures, yDocuments });
-    const invIds = targetFeatures.filter((f) => f.is_inventive_point).map((f) => f.feature_id);
+    // v0.6.0: all active non-.0 features (including is_inventive_point: 0) enter required cover
+    const invIds = targetFeatures.filter((f) => !f.feature_id.endsWith(".0")).map((f) => f.feature_id);
     const reachable = new Set(yDocuments.flatMap((d) => d.disclosed_feature_ids).filter((id) => invIds.includes(id)));
     if (reachable.size === 0) {
       assert.equal(solved.best_combinations.length, 0);
@@ -606,7 +607,8 @@ test("solveD1AnchoredCombinations 200-trial brute-force cross-check verifies che
       ...Array.from({ length: numInv }, (_, i) => ({ feature_id: `i.${i}`, is_inventive_point: 1 })),
       ...Array.from({ length: numNonInv }, (_, i) => ({ feature_id: `n.${i}`, is_inventive_point: 0 })),
     ];
-    const invIds = targetFeatures.filter((f) => f.is_inventive_point).map((f) => f.feature_id);
+    // v0.6.0: all active non-.0 features (including n.*) are required cover targets
+    const invIds = targetFeatures.filter((f) => !f.feature_id.endsWith(".0")).map((f) => f.feature_id);
     const docs = [];
     const nDocs = 10;
     for (let d = 0; d < nDocs; d += 1) {
@@ -722,19 +724,23 @@ test("allEvalMask slot separation, cross-library drift guard, legacy mode defaul
     // 0-inventive-point Y doc must NOT steal a D1 slot when inventive hits exist.
     insertDoc(db, { caseId, docKey: "ZERO_INV", displayPn: "US_ZERO", verdict: "Y", database: "ENTXT", allFeatureIds: allFids, disclosedIds: ["1.2", "4.2", "7.2"] });
 
+    // In v0.6.0 active non-.0 feature 1.2 is required in Set-Cover regardless of is_inventive_point=false,
+    // so ZERO_INV (disclosing 1.2) occupies its own D1 slot behind CK_42 and CK_72.
     const sum = handleSummary(db, { action: "get_case_summary", case_id: caseId, claim_no: 1 });
-    assert.deepEqual(sum.d1_combinations.map((p) => p.d1.doc_key), ["CK_42", "CK_72"]);
+    assert.deepEqual(sum.d1_combinations.map((p) => p.d1.doc_key), ["CK_42", "CK_72", "ZERO_INV"]);
     // Legacy empty disclosure_mode on disclosed row falls back to STATUS_POLICY.disclosed.defaultMode === 'explicit'.
     assert.equal(sum.d1_combinations[0].d1.explicit_count, 2);
     assert.equal(sum.d1_combinations[0].d1.substantive_count, 0);
     assert.equal(sum.d1_combinations[0].d1.same_coverage_alternatives.length, 10);
     assert.equal(sum.d1_combinations[0].d1.same_coverage_alternatives_total, 13);
     assert.equal(sum.d1_combinations[0].d1.same_coverage_alternative_details.length, 3);
-    // Non-primary ENTXT row claiming 2.1 must be ignored; 2.1 remains unclosed (requires_search), 1.2 is ck_refutable.
+    // Non-primary ENTXT row claiming 2.1 must be ignored; 2.1 remains unclosed (requires_search).
+    // In v0.6.0 active non-.0 feature 1.2 enters Set-Cover, so CK_42 + ZERO_INV closes claim 1 purely by literature.
     const c1 = sum.d1_combinations[0].per_claim_coverage.find((c) => c.claim_no === 1);
     const c2 = sum.d1_combinations[0].per_claim_coverage.find((c) => c.claim_no === 2);
-    assert.equal(c1.status, "refuted_with_ck");
-    assert.deepEqual(c1.ck_refutable_features, ["1.2"]);
+    assert.equal(c1.status, "refuted_by_literature");
+    assert.deepEqual(c1.ck_refutable_features, []);
+    assert.ok(sum.d1_combinations[0].supplemental_docs.some((d) => d.doc_key === "ZERO_INV"));
     assert.equal(c2.status, "not_refuted");
     assert.deepEqual(c2.unclosed_features, ["2.1"]);
 
@@ -746,14 +752,15 @@ test("allEvalMask slot separation, cross-library drift guard, legacy mode defaul
   });
 
   // >40 non-dominated supplemental groups force greedy fallback and prune redundant zero-contribution docs.
-  const greedyFeats = Array.from({ length: 12 }, (_, i) => ({ feature_id: `f.${i}`, is_inventive_point: 1 }));
+  // Use f.1..f.12 (avoiding .0 suffix which v0.6.0 treats as preamble excluded from Set-Cover).
+  const greedyFeats = Array.from({ length: 12 }, (_, i) => ({ feature_id: `f.${i + 1}`, is_inventive_point: 1 }));
   const greedyDocs = [
-    { doc_key: "ANCHOR", display_pn: "PA", title: "A", verdict_type: "Y", primary_database: "CNTXT", libraries_hit: ["CNTXT R1"], disclosed_feature_ids: ["f.0"], explicit_count: 1, substantive_count: 0 },
+    { doc_key: "ANCHOR", display_pn: "PA", title: "A", verdict_type: "Y", primary_database: "CNTXT", libraries_hit: ["CNTXT R1"], disclosed_feature_ids: ["f.1"], explicit_count: 1, substantive_count: 0 },
   ];
-  // Create 44 non-dominated 2-element pairs covering remaining 11 bits (f.1..f.11).
+  // Create 44 non-dominated 2-element pairs covering remaining 11 bits (f.2..f.12).
   let idx = 0;
-  for (let i = 1; i <= 10; i += 1) {
-    for (let j = i + 1; j <= 11 && idx < 44; j += 1) {
+  for (let i = 2; i <= 11; i += 1) {
+    for (let j = i + 1; j <= 12 && idx < 44; j += 1) {
       greedyDocs.push({
         doc_key: `G_${String(idx++).padStart(2, "0")}`,
         display_pn: `PG${idx}`,
@@ -770,7 +777,7 @@ test("allEvalMask slot separation, cross-library drift guard, legacy mode defaul
   const greedyPkgs = solveD1AnchoredCombinations({
     targetFeatures: greedyFeats,
     evaluationFeatures: greedyFeats,
-    primaryFeatureIds: new Set(["f.0"]),
+    primaryFeatureIds: new Set(["f.1"]),
     primaryClaimNo: 1,
     targetClaims: [1],
     perClaimFeatures: new Map([[1, greedyFeats.map((f) => ({ feature_id: f.feature_id, parent_claim_no: null }))]]),

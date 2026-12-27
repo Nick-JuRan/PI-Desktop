@@ -1,8 +1,18 @@
+import { readFileSync, statSync } from "node:fs";
+import { extname, isAbsolute, resolve } from "node:path";
+import {
+  extractDocxText,
+  extractHeaderForPriorityScan,
+  parseApplicationText,
+  validateAndComputeApplicationDates,
+  validateClaimCompletenessAndAntiTruncation,
+} from "./application-parser.mjs";
 import { formatClaimFeature, handleSaveFeatureCkAssessments, loadFeatureCkAssessments, normalizeTargetClaims, resolveScopeFeatures } from "./claim-scope.mjs";
+import { WORKFLOW_CONFIG } from "./config.mjs";
 import { plainRow, plainRows, withImmediateTransaction } from "./db.mjs";
 import { PARAGRAPH_REF_LEAK_RE } from "./disclosure-policy.mjs";
 import { fail } from "./errors.mjs";
-import { generateCaseId, normalizeCutoffDate } from "./normalize.mjs";
+import { generateCaseId } from "./normalize.mjs";
 import { validateClassifications, validateFeatureCharter, validateKeywords } from "./validators.mjs";
 
 const DESCRIPTION_SECTIONS = Object.freeze([
@@ -27,151 +37,184 @@ function assertCaseExists(db, caseId) {
   if (!row) fail("CASE_NOT_FOUND", `Case '${caseId}' does not exist. Run patent-splitter first.`);
 }
 
-export function handleApplication(db, args) {
+function persistApplication(db, input) {
+  const title = String(input.title ?? "").trim();
+  if (!title) fail("INVALID_INPUT", "title is required.");
+  const rawTitle = String(input.raw_title ?? title).trim() || title;
+  const applicationNumber = String(input.application_number ?? "").trim();
+  const rawDate = String(input.cutoff_date ?? "").trim();
+  const description = input.description && typeof input.description === "object" ? input.description : {};
+  const notes = String(input.notes ?? "").trim();
+  const abstractText = String(input.abstract ?? "").trim();
+  const dateInfo = validateAndComputeApplicationDates({
+    cutoffDateRaw: rawDate,
+    filingDateRaw: input.filing_date ?? "",
+    priorityDatesRaw: input.priority_dates ?? [],
+    publicationDateRaw: input.publication_date ?? "",
+    scanTexts: [notes, ...(input.scanTexts ?? [])],
+  });
+  const caseId = generateCaseId({ caseId: input.case_id, applicationNumber, title });
+  const claims = Array.isArray(input.claims) ? input.claims : [];
+  if (claims.length === 0) fail("INVALID_INPUT", "claims must be a non-empty array.");
+  const seenClaimNos = new Set();
+  const normalizedClaims = claims.map((c) => {
+    const no = Number(c?.claim_no);
+    if (!Number.isSafeInteger(no) || no < 1) fail("INVALID_INPUT", `Invalid claim_no: ${c?.claim_no}`);
+    if (seenClaimNos.has(no)) fail("INVALID_INPUT", `Duplicate claim_no: ${no}`);
+    seenClaimNos.add(no);
+    const text = String(c?.text ?? c?.claim_text ?? "").trim();
+    if (!text) fail("INVALID_INPUT", `Claim ${no} text must not be empty.`);
+    return { claim_no: no, claim_text: text };
+  }).sort((a, b) => a.claim_no - b.claim_no);
+  validateClaimCompletenessAndAntiTruncation({
+    normalizedClaims,
+    description,
+    cancelledClaims: Array.isArray(input.cancelled_claims) ? input.cancelled_claims : [],
+  });
+  const status = ["completed", "partial", "failed"].includes(input.status) ? input.status : "completed";
+  const missing = Array.isArray(input.missing) ? input.missing.map(String) : [];
+  const sectionLengths = {};
+  const now = Date.now();
+  withImmediateTransaction(db, () => {
+    const existingCase = plainRow(db.prepare("SELECT cutoff_date FROM cases WHERE case_id = ?").get(caseId));
+    if (existingCase) {
+      const downstreamCount = Number(plainRow(db.prepare(`
+        SELECT (
+          (SELECT COUNT(*) FROM claim_features WHERE case_id = ?) + (SELECT COUNT(*) FROM claim_analyses WHERE case_id = ?) +
+          (SELECT COUNT(*) FROM semantic_baselines WHERE case_id = ?) + (SELECT COUNT(*) FROM search_rounds WHERE case_id = ?) +
+          (SELECT COUNT(*) FROM library_runs WHERE case_id = ?) + (SELECT COUNT(*) FROM patent_documents WHERE case_id = ?) +
+          (SELECT COUNT(*) FROM feature_evaluations WHERE case_id = ?)
+        ) AS cnt
+      `).get(caseId, caseId, caseId, caseId, caseId, caseId, caseId)).cnt);
+      if (downstreamCount > 0) {
+        const existingClaims = plainRows(db.prepare("SELECT claim_no, claim_text FROM case_claims WHERE case_id = ? ORDER BY claim_no ASC").all(caseId));
+        const claimsChanged = existingClaims.length !== normalizedClaims.length
+          || existingClaims.some((ec, idx) => ec.claim_no !== normalizedClaims[idx].claim_no || ec.claim_text !== normalizedClaims[idx].claim_text);
+        if (claimsChanged || existingCase.cutoff_date !== dateInfo.cutoff_date) {
+          fail("CASE_LOCKED", `Case '${caseId}' already has downstream analysis/charter/search records; claims and cutoff_date cannot be overwritten.`);
+        }
+      }
+    }
+    db.prepare(`
+      INSERT INTO cases (
+        case_id, title, raw_title, application_number, filing_date, priority_dates_json, publication_date,
+        cutoff_date, raw_date, applicant, inventor, agency, abstract, status, missing_json, notes, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(case_id) DO UPDATE SET
+        title = excluded.title, raw_title = excluded.raw_title, application_number = excluded.application_number,
+        filing_date = excluded.filing_date, priority_dates_json = excluded.priority_dates_json,
+        publication_date = excluded.publication_date, cutoff_date = excluded.cutoff_date, raw_date = excluded.raw_date,
+        applicant = excluded.applicant, inventor = excluded.inventor, agency = excluded.agency,
+        abstract = excluded.abstract, status = excluded.status, missing_json = excluded.missing_json,
+        notes = excluded.notes, updated_at = excluded.updated_at
+    `).run(
+      caseId, title, rawTitle, applicationNumber, dateInfo.filing_date, JSON.stringify(dateInfo.priority_dates),
+      dateInfo.publication_date, dateInfo.cutoff_date, rawDate, String(input.applicant ?? "").trim(),
+      String(input.inventor ?? "").trim(), String(input.agency ?? "").trim(), abstractText, status,
+      JSON.stringify(missing), notes, now, now,
+    );
+    db.prepare("DELETE FROM case_claims WHERE case_id = ?").run(caseId);
+    const insertClaim = db.prepare("INSERT INTO case_claims (case_id, claim_no, claim_text) VALUES (?, ?, ?)");
+    for (const c of normalizedClaims) insertClaim.run(caseId, c.claim_no, c.claim_text);
+    db.prepare("DELETE FROM case_description_sections WHERE case_id = ?").run(caseId);
+    const insertSection = db.prepare("INSERT INTO case_description_sections (case_id, section_key, section_order, content) VALUES (?, ?, ?, ?)");
+    DESCRIPTION_SECTIONS.forEach((key, order) => {
+      const content = String(description[key] ?? "").trim();
+      sectionLengths[key] = content.length;
+      insertSection.run(caseId, key, order, content);
+    });
+  });
+  return {
+    ok: true,
+    case_id: caseId,
+    title,
+    cutoff_date: dateInfo.cutoff_date,
+    filing_date: dateInfo.filing_date,
+    priority_dates: dateInfo.priority_dates,
+    publication_date: dateInfo.publication_date,
+    claim_count: normalizedClaims.length,
+    section_lengths: sectionLengths,
+    status,
+    missing,
+    warnings: [...(input.extraWarnings ?? []), ...dateInfo.warnings],
+  };
+}
+
+export function handleApplication(db, args, { workspacePath } = {}) {
   const action = args?.action;
   if (action === "list_cases") {
     const rows = plainRows(
-      db.prepare(
-        "SELECT case_id, title, application_number, cutoff_date, status, updated_at FROM cases ORDER BY updated_at DESC",
-      ).all(),
+      db.prepare("SELECT case_id, title, application_number, cutoff_date, status, updated_at FROM cases ORDER BY updated_at DESC").all(),
     );
     return { ok: true, cases: rows };
   }
 
-  if (action === "save_application") {
-    const title = String(args.title ?? "").trim();
-    if (!title) fail("INVALID_INPUT", "title is required.");
-    const rawTitle = String(args.raw_title ?? title).trim() || title;
-    const applicationNumber = String(args.application_number ?? "").trim();
-    const rawDate = String(args.cutoff_date ?? "").trim();
-    const cutoffDate = normalizeCutoffDate(rawDate, { allowRaw: true });
-    const warnings = [];
-    if (rawDate && !cutoffDate) {
-      warnings.push(`Could not parse cutoff_date '${rawDate}' into YYYY.MM.DD; stored in raw_date for manual review.`);
+  if (action === "import_application_file") {
+    const rawPath = String(args.file_path ?? "").trim();
+    if (!rawPath) fail("INVALID_INPUT", "file_path is required.");
+    const fullPath = isAbsolute(rawPath) ? resolve(rawPath) : workspacePath ? resolve(workspacePath, rawPath) : resolve(rawPath);
+    const ext = extname(fullPath).toLowerCase();
+    const ingCfg = WORKFLOW_CONFIG.applicationIngestion;
+    if (!ingCfg.allowedExtensions.includes(ext)) {
+      fail("INVALID_INPUT", `Unsupported application file extension '${ext}'. Allowed: ${ingCfg.allowedExtensions.join(", ")}.`);
     }
-    const caseId = generateCaseId({ caseId: args.case_id, applicationNumber, title });
-    const claims = Array.isArray(args.claims) ? args.claims : [];
-    if (claims.length === 0) fail("INVALID_INPUT", "claims must be a non-empty array.");
-    const description = args.description && typeof args.description === "object" ? args.description : {};
-    const status = ["completed", "partial", "failed"].includes(args.status) ? args.status : "completed";
-    const missing = Array.isArray(args.missing) ? args.missing.map(String) : [];
-    const notes = String(args.notes ?? "").trim();
-    const now = Date.now();
-
-    const seenClaimNos = new Set();
-    const normalizedClaims = claims.map((c) => {
-      const no = Number(c?.claim_no);
-      if (!Number.isSafeInteger(no) || no < 1) {
-        fail("INVALID_INPUT", `Invalid claim_no: ${c?.claim_no}`);
+    let st;
+    try {
+      st = statSync(fullPath);
+    } catch (error) {
+      if (error?.code === "ENOENT" || error?.code === "ENOTDIR") fail("FILE_NOT_FOUND", `Application file not found: '${fullPath}'.`);
+      throw error;
+    }
+    if (!st.isFile()) fail("INVALID_INPUT", `Application path is not a regular file: '${fullPath}'.`);
+    if (st.size > ingCfg.maxFileBytes) {
+      fail("FILE_TOO_LARGE", `Application file size (${st.size}) exceeds limit (${ingCfg.maxFileBytes}).`);
+    }
+    const rawText = ext === ".docx"
+      ? extractDocxText(readFileSync(fullPath), ingCfg.maxDocxUncompressedBytes)
+      : readFileSync(fullPath, "utf8");
+    const parsed = parseApplicationText(rawText, { fileName: fullPath });
+    const desc = { ...parsed.description };
+    if (args.description && typeof args.description === "object") {
+      for (const [k, v] of Object.entries(args.description)) {
+        if (v !== undefined) desc[k] = v;
       }
-      if (seenClaimNos.has(no)) fail("INVALID_INPUT", `Duplicate claim_no: ${no}`);
-      seenClaimNos.add(no);
-      const text = String(c?.text ?? "").trim();
-      if (!text) fail("INVALID_INPUT", `Claim ${no} text must not be empty.`);
-      return { claim_no: no, claim_text: text };
-    }).sort((a, b) => a.claim_no - b.claim_no);
-
-    withImmediateTransaction(db, () => {
-      const existingCase = plainRow(
-        db.prepare("SELECT cutoff_date FROM cases WHERE case_id = ?").get(caseId),
-      );
-      if (existingCase) {
-        const downstreamCount = Number(plainRow(
-          db.prepare(`
-            SELECT (
-              (SELECT COUNT(*) FROM claim_features WHERE case_id = ?) +
-              (SELECT COUNT(*) FROM claim_analyses WHERE case_id = ?) +
-              (SELECT COUNT(*) FROM semantic_baselines WHERE case_id = ?) +
-              (SELECT COUNT(*) FROM search_rounds WHERE case_id = ?) +
-              (SELECT COUNT(*) FROM library_runs WHERE case_id = ?) +
-              (SELECT COUNT(*) FROM patent_documents WHERE case_id = ?) +
-              (SELECT COUNT(*) FROM feature_evaluations WHERE case_id = ?)
-            ) AS cnt
-          `).get(caseId, caseId, caseId, caseId, caseId, caseId, caseId),
-        ).cnt);
-        if (downstreamCount > 0) {
-          const existingClaims = plainRows(
-            db.prepare("SELECT claim_no, claim_text FROM case_claims WHERE case_id = ? ORDER BY claim_no ASC").all(caseId),
-          );
-          const claimsChanged = existingClaims.length !== normalizedClaims.length
-            || existingClaims.some((ec, idx) => (
-              ec.claim_no !== normalizedClaims[idx].claim_no
-              || ec.claim_text !== normalizedClaims[idx].claim_text
-            ));
-          const cutoffChanged = existingCase.cutoff_date !== cutoffDate;
-          if (claimsChanged || cutoffChanged) {
-            fail(
-              "CASE_LOCKED",
-              `Case '${caseId}' already has downstream analysis/charter/search records; claims and cutoff_date cannot be overwritten.`,
-            );
-          }
-        }
-      }
-
-      db.prepare(`
-        INSERT INTO cases (
-          case_id, title, raw_title, application_number, cutoff_date, raw_date,
-          applicant, inventor, agency, abstract, status, missing_json, notes, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(case_id) DO UPDATE SET
-          title = excluded.title,
-          raw_title = excluded.raw_title,
-          application_number = excluded.application_number,
-          cutoff_date = excluded.cutoff_date,
-          raw_date = excluded.raw_date,
-          applicant = excluded.applicant,
-          inventor = excluded.inventor,
-          agency = excluded.agency,
-          abstract = excluded.abstract,
-          status = excluded.status,
-          missing_json = excluded.missing_json,
-          notes = excluded.notes,
-          updated_at = excluded.updated_at
-      `).run(
-        caseId,
-        title,
-        rawTitle,
-        applicationNumber,
-        cutoffDate,
-        rawDate,
-        String(args.applicant ?? "").trim(),
-        String(args.inventor ?? "").trim(),
-        String(args.agency ?? "").trim(),
-        String(args.abstract ?? "").trim(),
-        status,
-        JSON.stringify(missing),
-        notes,
-        now,
-        now,
-      );
-
-      db.prepare("DELETE FROM case_claims WHERE case_id = ?").run(caseId);
-      const insertClaim = db.prepare(
-        "INSERT INTO case_claims (case_id, claim_no, claim_text) VALUES (?, ?, ?)",
-      );
-      for (const c of normalizedClaims) {
-        insertClaim.run(caseId, c.claim_no, c.claim_text);
-      }
-
-      db.prepare("DELETE FROM case_description_sections WHERE case_id = ?").run(caseId);
-      const insertSection = db.prepare(
-        "INSERT INTO case_description_sections (case_id, section_key, section_order, content) VALUES (?, ?, ?, ?)",
-      );
-      DESCRIPTION_SECTIONS.forEach((key, order) => {
-        insertSection.run(caseId, key, order, String(description[key] ?? "").trim());
-      });
-    });
-
-    return {
-      ok: true,
-      case_id: caseId,
-      title,
-      cutoff_date: cutoffDate,
-      claim_count: claims.length,
-      status,
-      missing,
-      warnings,
+    }
+    const merged = {
+      case_id: args.case_id,
+      title: args.title !== undefined ? args.title : parsed.title,
+      raw_title: args.raw_title !== undefined ? args.raw_title : (args.title !== undefined ? args.title : parsed.raw_title),
+      application_number: args.application_number !== undefined ? args.application_number : parsed.application_number,
+      filing_date: args.filing_date !== undefined ? args.filing_date : parsed.filing_date,
+      priority_dates: args.priority_dates !== undefined ? args.priority_dates : parsed.priority_dates,
+      publication_date: args.publication_date !== undefined ? args.publication_date : parsed.publication_date,
+      cutoff_date: args.cutoff_date ?? "",
+      applicant: args.applicant !== undefined ? args.applicant : parsed.applicant,
+      inventor: args.inventor !== undefined ? args.inventor : parsed.inventor,
+      agency: args.agency !== undefined ? args.agency : parsed.agency,
+      abstract: args.abstract !== undefined ? args.abstract : parsed.abstract,
+      claims: args.claims !== undefined ? args.claims : parsed.claims,
+      description: desc,
+      notes: args.notes ?? "",
+      cancelled_claims: args.cancelled_claims,
+      extraWarnings: parsed.warnings,
+      scanTexts: [extractHeaderForPriorityScan(rawText, { fileName: fullPath })],
     };
+    const missing = Array.isArray(args.missing) ? args.missing.map(String) : [
+      ...(!String(merged.title ?? "").trim() ? ["title"] : []),
+      ...(!Array.isArray(merged.claims) || merged.claims.length === 0 ? ["claims"] : []),
+      ...(!String(merged.filing_date ?? "").trim() && (!Array.isArray(merged.priority_dates) || merged.priority_dates.length === 0) ? ["filing_date"] : []),
+      ...(!String(merged.abstract ?? "").trim() ? ["abstract"] : []),
+      ...(!Object.values(desc).some((v) => String(v ?? "").trim()) ? ["description"] : []),
+    ];
+    const status = ["completed", "partial", "failed"].includes(args.status)
+      ? args.status
+      : (missing.length > 0 ? "partial" : "completed");
+    return { ...persistApplication(db, { ...merged, status, missing }), source_file: fullPath };
+  }
+
+  if (action === "save_application") {
+    const { section_lengths, ...result } = persistApplication(db, args);
+    return result;
   }
 
   if (action === "get_application") {
@@ -188,57 +231,30 @@ export function handleApplication(db, args) {
         fail("INVALID_INPUT", "claim_no must be a positive integer.");
       }
     }
-    let claims = [];
-    if (includeClaims) {
-      if (claimNoFilter !== null) {
-        claims = plainRows(
-          db.prepare("SELECT claim_no, claim_text FROM case_claims WHERE case_id = ? AND claim_no = ?").all(caseId, claimNoFilter),
-        );
-      } else {
-        claims = plainRows(
-          db.prepare("SELECT claim_no, claim_text FROM case_claims WHERE case_id = ? ORDER BY claim_no ASC").all(caseId),
-        );
-      }
-    }
-
+    const claims = includeClaims
+      ? plainRows(claimNoFilter !== null
+        ? db.prepare("SELECT claim_no, claim_text FROM case_claims WHERE case_id = ? AND claim_no = ?").all(caseId, claimNoFilter)
+        : db.prepare("SELECT claim_no, claim_text FROM case_claims WHERE case_id = ? ORDER BY claim_no ASC").all(caseId))
+      : [];
     const sectionFilter = Array.isArray(args.sections) ? new Set(args.sections.map(String)) : null;
     const sectionOffset = Number.isSafeInteger(args.section_offset) && args.section_offset >= 0 ? args.section_offset : 0;
     const sectionLimit = Number.isSafeInteger(args.section_limit) && args.section_limit > 0 ? args.section_limit : null;
-    const rawSections = plainRows(
-      db.prepare("SELECT section_key, content FROM case_description_sections WHERE case_id = ? ORDER BY section_order ASC").all(caseId),
-    );
+    const rawSections = plainRows(db.prepare("SELECT section_key, content FROM case_description_sections WHERE case_id = ? ORDER BY section_order ASC").all(caseId));
     const description = {};
     const sectionLengths = {};
     for (const s of rawSections) {
       if (sectionFilter && !sectionFilter.has(s.section_key)) continue;
       sectionLengths[s.section_key] = s.content.length;
-      if (sectionLimit !== null) {
-        description[s.section_key] = s.content.slice(sectionOffset, sectionOffset + sectionLimit);
-      } else if (sectionOffset > 0) {
-        description[s.section_key] = s.content.slice(sectionOffset);
-      } else {
-        description[s.section_key] = s.content;
-      }
+      description[s.section_key] = sectionLimit !== null ? s.content.slice(sectionOffset, sectionOffset + sectionLimit) : sectionOffset > 0 ? s.content.slice(sectionOffset) : s.content;
     }
-
     return {
-      ok: true,
-      case_id: caseRow.case_id,
-      title: caseRow.title,
-      raw_title: caseRow.raw_title,
-      application_number: caseRow.application_number,
-      cutoff_date: caseRow.cutoff_date,
-      raw_date: caseRow.raw_date,
-      applicant: caseRow.applicant,
-      inventor: caseRow.inventor,
-      agency: caseRow.agency,
-      abstract: caseRow.abstract,
-      status: caseRow.status,
-      missing: parseJsonArray(caseRow.missing_json),
-      notes: caseRow.notes,
-      claims,
-      description,
-      section_lengths: sectionLengths,
+      ok: true, case_id: caseRow.case_id, title: caseRow.title, raw_title: caseRow.raw_title,
+      application_number: caseRow.application_number, filing_date: caseRow.filing_date || "",
+      priority_dates: parseJsonArray(caseRow.priority_dates_json), publication_date: caseRow.publication_date || "",
+      cutoff_date: caseRow.cutoff_date, raw_date: caseRow.raw_date, applicant: caseRow.applicant,
+      inventor: caseRow.inventor, agency: caseRow.agency, abstract: caseRow.abstract,
+      status: caseRow.status, missing: parseJsonArray(caseRow.missing_json), notes: caseRow.notes,
+      claims, description, section_lengths: sectionLengths,
     };
   }
 
@@ -691,55 +707,29 @@ export function handleCharter(db, args) {
 
   if (action === "save_feature_charter") {
     const result = withImmediateTransaction(db, () => {
-      const existingCount = plainRow(
-        db.prepare("SELECT COUNT(*) AS cnt FROM claim_features WHERE case_id = ?").get(caseId),
-      ).cnt;
+      const existingCount = plainRow(db.prepare("SELECT COUNT(*) AS cnt FROM claim_features WHERE case_id = ?").get(caseId)).cnt;
       if (existingCount > 0) {
-        return {
-          ok: true,
-          status: "skipped",
-          reason: `Feature charter already frozen (${existingCount} features).`,
-          case_id: caseId,
-          features_total: existingCount,
-        };
+        return { ok: true, status: "skipped", reason: `Feature charter already frozen (${existingCount} features).`, case_id: caseId, features_total: existingCount };
       }
-      const claims = plainRows(
-        db.prepare("SELECT claim_no, claim_text FROM case_claims WHERE case_id = ? ORDER BY claim_no ASC").all(caseId),
-      );
+      const claims = plainRows(db.prepare("SELECT claim_no, claim_text FROM case_claims WHERE case_id = ? ORDER BY claim_no ASC").all(caseId));
       const rows = validateFeatureCharter({ claims, submittedClaims: args.claims });
       const insert = db.prepare(`
         INSERT INTO claim_features (
-          case_id, feature_id, claim_no, parent_claim_no, feature_order,
+          case_id, feature_id, claim_no, parent_claim_no, parent_claim_nos_json, feature_order,
           is_inventive_point, verbatim_text, gist, semantic_spec_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
-      for (const r of rows) {
-        insert.run(
-          caseId,
-          r.feature_id,
-          r.claim_no,
-          r.parent_claim_no,
-          r.feature_order,
-          r.is_inventive_point,
-          r.verbatim_text,
-          r.gist,
-          JSON.stringify(r.semantic_spec ?? {}),
-        );
-      }
-
       const summaryByClaim = {};
       for (const r of rows) {
+        insert.run(
+          caseId, r.feature_id, r.claim_no, r.parent_claim_no, JSON.stringify(r.parent_claim_nos ?? []),
+          r.feature_order, r.is_inventive_point, r.verbatim_text, r.gist, JSON.stringify(r.semantic_spec ?? {}),
+        );
         if (!summaryByClaim[r.claim_no]) summaryByClaim[r.claim_no] = { total: 0, inventive: 0 };
         summaryByClaim[r.claim_no].total += 1;
         summaryByClaim[r.claim_no].inventive += r.is_inventive_point;
       }
-      return {
-        ok: true,
-        status: "completed",
-        case_id: caseId,
-        features_total: rows.length,
-        summary_by_claim: summaryByClaim,
-      };
+      return { ok: true, status: "completed", case_id: caseId, features_total: rows.length, summary_by_claim: summaryByClaim };
     });
     return result;
   }
@@ -748,23 +738,12 @@ export function handleCharter(db, args) {
     let claimNoFilter = null;
     if (args.claim_no !== undefined && args.claim_no !== null) {
       claimNoFilter = Number(args.claim_no);
-      if (!Number.isSafeInteger(claimNoFilter) || claimNoFilter < 1) {
-        fail("INVALID_INPUT", "claim_no must be a positive integer.");
-      }
+      if (!Number.isSafeInteger(claimNoFilter) || claimNoFilter < 1) fail("INVALID_INPUT", "claim_no must be a positive integer.");
     }
-    const rows = claimNoFilter !== null
-      ? plainRows(
-        db.prepare("SELECT * FROM claim_features WHERE case_id = ? AND claim_no = ? ORDER BY feature_order ASC").all(caseId, claimNoFilter),
-      )
-      : plainRows(
-        db.prepare("SELECT * FROM claim_features WHERE case_id = ? ORDER BY claim_no ASC, feature_order ASC").all(caseId),
-      );
-    return {
-      ok: true,
-      case_id: caseId,
-      frozen: rows.length > 0,
-      features: rows.map((r) => formatClaimFeature(r, { includeParentClaim: true })),
-    };
+    const rows = plainRows(claimNoFilter !== null
+      ? db.prepare("SELECT * FROM claim_features WHERE case_id = ? AND claim_no = ? ORDER BY feature_order ASC").all(caseId, claimNoFilter)
+      : db.prepare("SELECT * FROM claim_features WHERE case_id = ? ORDER BY claim_no ASC, feature_order ASC").all(caseId));
+    return { ok: true, case_id: caseId, frozen: rows.length > 0, features: rows.map((r) => formatClaimFeature(r, { includeParentClaim: true })) };
   }
 
   fail("INVALID_INPUT", `Unsupported pw_charter action: '${action}'.`);

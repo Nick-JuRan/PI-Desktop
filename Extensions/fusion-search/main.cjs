@@ -8,6 +8,7 @@ let recordRegistry = null;
 let resultSnapshots = null;
 let catalogCache = null;
 let searchLock = null;
+let groundingCache = null;
 let implementations = null;
 let toErrorResult = (error) => ({
   ok: false,
@@ -22,14 +23,15 @@ function getContribution(name) {
 
 async function loadImplementations() {
   if (!implementations) {
-    const [toolExecutor, tokenManagerModule, recordRegistryModule, resultSnapshotModule, booleanSearchModule] = await Promise.all([
+    const [toolExecutor, tokenManagerModule, recordRegistryModule, resultSnapshotModule, booleanSearchModule, groundingCacheModule] = await Promise.all([
       import("./src/tool-executor.mjs"),
       import("./src/token-manager.mjs"),
       import("./src/record-registry.mjs"),
       import("./src/result-snapshot.mjs"),
       import("./src/boolean-search.mjs"),
+      import("./src/grounding-cache.mjs"),
     ]);
-    implementations = { toolExecutor, tokenManagerModule, recordRegistryModule, resultSnapshotModule, booleanSearchModule };
+    implementations = { toolExecutor, tokenManagerModule, recordRegistryModule, resultSnapshotModule, booleanSearchModule, groundingCacheModule };
   }
   return implementations;
 }
@@ -72,6 +74,14 @@ function getSearchLock() {
   return searchLock;
 }
 
+/** Persistent paragraph grounding index shared with downstream verification tools. */
+function getGroundingCache() {
+  if (!groundingCache) {
+    groundingCache = implementations.groundingCacheModule.createGroundingCache();
+  }
+  return groundingCache;
+}
+
 async function onToolExecute(name, args, context) {
   const common = {
     args,
@@ -100,6 +110,7 @@ async function onToolExecute(name, args, context) {
     return implementations.toolExecutor.executeFusionFullTextTool({
       ...common,
       registry: getRecordRegistry(),
+      groundingCache: getGroundingCache(),
     });
   }
   const result = await implementations.toolExecutor.executeFusionTool(common);
@@ -143,6 +154,7 @@ async function onLoad() {
 
 async function onUnload() {
   tokenManager?.dispose();
+  groundingCache?.close();
   try {
     if (registered) {
       await Promise.all(registeredToolNames.map((name) => pi.agent.unregisterTool(name)));
@@ -155,6 +167,7 @@ async function onUnload() {
     resultSnapshots = null;
     catalogCache = null;
     searchLock = null;
+    groundingCache = null;
     activeSemanticElementId = null;
     implementations = null;
   }

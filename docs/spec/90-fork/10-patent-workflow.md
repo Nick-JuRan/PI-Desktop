@@ -17,28 +17,33 @@ trees across the `patent-analyse`, `patent-presearch`, and
   fallback `<workspacePath>/.patent-workflow/workflow.sqlite` only when
   `dataPath` is absent), writing zero files into user workspaces. This workflow
   DB is strictly isolated from Rust `host-core`'s PI-Desktop application SQLite.
-- Schema v6 (`v0.5.0`) stores structured application metadata, claims,
+- Schema v7 (`v0.6.0`) stores structured application metadata (including
+  `filing_date`, `priority_dates_json`, `publication_date`), claims,
   description sections, claim-group analyses (`target_claims_json`,
   `algorithm_flow`, `pre_search_ck_json`), search elements (including
   `keyword_units_json`, `search_patterns_json`, `source_claims_json`,
   `priority`), IPC/CPC classification paths, `verified_class_codes`, keywords,
-  frozen claim features (including optional open-ended `semantic_spec_json`
+  frozen claim features (including `parent_claim_nos_json` multi-dependent
+  graph and optional open-ended `semantic_spec_json`
   anchors with `meaning_and_role`, `essential_elements`, and
   `non_essential_variations`), two-stage PHOSITA common-knowledge assessments
   (`feature_ck_assessments`), semantic baselines, search rounds, Option B
   tuned reader shards (`MAX_SHARDS = 2`, `TARGET_PAGES_PER_SHARD = 10`:
-  `1–200` hits → 1 shard, `201–399` hits → 2 shards), bounded `reader_batches`
+  `1–200` hits → 1 shard, `201–399` hits → 2 shards, `400–800` soft-truncated
+  hits → `dispatch_readers_truncated` with 1 shard pages `1..10`, `> 800` →
+  `narrow_query`), bounded `reader_batches`
   (`MAX_DOCS_PER_READER = 3`, `R<round>-S<shard>-B<n>` IDs such as `R1-S1-B1`
   preserving per-library `pn_id`), patent documents (including `owner_batch`,
-  `unavailable_databases_json`, `field_proximity`, `problem_alignment`,
-  `d1_fitness`, and `combination_barriers`), alias clusters, library hits,
-  per-feature evaluations (including orthogonal `disclosure_mode`,
-  `equivalence_note`, and `gap_note`), and blind arbitration tables
-  (`arbitration_packs`, `arbitration_verdicts`), with idempotent transactional
-  `v1/v2/v3/v4/v5 -> v6` migrations and legacy `unavailable_databases_json`
-  backfill on open. Declarative policies and lexicons live in
-  `config/workflow-policy.json` and `config/term-lexicon.json` (loaded and
-  deep-frozen by `src/config.mjs`).
+  `irrelevant_databases_json`, `unavailable_databases_json`, `field_proximity`,
+  `problem_alignment`, `d1_fitness`, and `combination_barriers`), alias
+  clusters, library hits, per-feature evaluations (including orthogonal
+  `disclosure_mode`, `quote`, `equivalence_note`, and `gap_note`), and blind
+  arbitration tables (`arbitration_packs`, `arbitration_verdicts`), with
+  idempotent transactional `v1/v2/v3/v4/v5/v6 -> v7` migrations and legacy
+  `unavailable_databases_json` / `irrelevant_databases_json` /
+  `parent_claim_nos_json` backfill on open. Declarative policies and lexicons
+  live in `config/workflow-policy.json` and `config/term-lexicon.json` (loaded
+  and deep-frozen by `src/config.mjs`, with `unknown = 0` profile scores).
 - Runs all writes inside `BEGIN IMMEDIATE` transactions with WAL mode,
   `busy_timeout = 10000`, `foreign_keys = ON`, and bounded busy retries.
 - Declares only `["agent.tool.register"]` permission (no network or filesystem
@@ -141,15 +146,52 @@ trees across the `patent-analyse`, `patent-presearch`, and
   and `get_document_evidence` loads specific documents verbatim on demand by
   `doc_key`, `doc_key_redirects`, `primary_pn`, or alias (retaining
   `not_disclosed` primary cells that carry cross-library disagreements).
+- In v0.6.0, four new modules harden accuracy, recall, and observability:
+  (1) `src/application-parser.mjs` powers
+  `pw_application(import_application_file)` (`.txt`/`.md`/`.xml`/`.html`/`.htm`/`.docx`
+  with zip-bomb protection), computes `cutoff_date = min(priority_dates,
+  filing_date)` (`CUTOFF_DATE_MISMATCH`, `CUTOFF_DATE_IS_PUBLICATION_DATE`,
+  `FUTURE_CUTOFF_DATE`, `UNEXTRACTED_EARLIER_PRIORITY_DATE`), enforces
+  contiguous claims with `cancelled_claims` (`NON_CONTIGUOUS_CLAIMS`), and
+  blocks dropped-prose truncation markers (`TRUNCATED_APPLICATION_TEXT`,
+  allowing math sequences like `1, 2, ..., n`);
+  (2) `src/claim-graph.mjs` enforces full-claim charter coverage
+  (`INCOMPLETE_CLAIM_COVERAGE`), validates multi-dependent `parent_claim_nos[]`
+  (`PARENT_CLAIM_MISMATCH`) with per-branch verdicts (`partially_refuted` vs
+  full refutation), and keeps all active non-`.0` non-`certain_ck` features in
+  Set-Cover regardless of `is_inventive_point`;
+  (3) `src/citation-grounding.mjs` validates `[NNNN]` citations, heading-only
+  citations, optional `quote` (<=400 chars), unfetched sibling targets, and
+  cross-document transpositions against `local.fusion-search >= 0.7.4`
+  `grounding.sqlite` on both `record_evaluation` and `submit_arbitration`;
+  (4) `src/search-telemetry.mjs` computes `round_novelty` (`novelty_ratio`,
+  `HIGH_OVERLAP_WITH_PRIOR_ROUNDS`), `knowledge_utilization`
+  (`unused_elements`, `unused_search_patterns`, `element_coverage_ratio`), and
+  AST `query_adjustment_prescriptions` (`0`-hit and `>=400`-hit rounds),
+  paired with `400..800` soft truncation (`dispatch_readers_truncated`) and
+  `INCOMPLETE_SHARD_SCAN` guards on `finish_shard`.
+  `record_evaluation(outcome: "valuable")` additionally requires explicit
+  non-`"unknown"` `doc_profile` (`MISSING_DOC_PROFILE` /
+  `INCOMPLETE_DOC_PROFILE`), high-`sim_val` (`>= 0.75` or `>= 75`) `irrelevant`
+  verdicts require a concrete `>= 12`-char reason
+  (`INSUFFICIENT_IRRELEVANT_REASON`), `compareDatabasePrecedence` promotes
+  full-text native DB evaluations over abstract-only rows, cross-DB conflicts
+  feed zero-spoiler Phase-2 `recheck_prompts`, `reserveExplicitEvidenceSlot`
+  diversifies arbitration packs when Y packs are substantive-heavy, and
+  `get_workflow_status` clears `stages.ck_reassessment.needed` to `false` once
+  `arbitration.status === "qualified"` and
+  `winning_verdict.all_target_claims_refuted === true`.
 - Prevents duplicate full-text reading across libraries and patent families via
   canonical alias matching (`pn`, `pn_stem`, normalized `anId` including CN
   check-digit normalization), Union-Find cluster merging on multi-member rows,
   atomic TTL leases with bounded `<=3`-doc `reader_batches` isolation
-  (`patent-searcher` → `patent-screener` → concurrent `patent-reader`),
-  shared `irrelevant` verdicts, and tiered cross-library `unavailable` rescue
-  (`unavailable_databases_json`: `full_text` vs `abstract_only` so `DWPI`/`VEN`
-  never block full-text databases, and `mergeDocClusters` preserves a live
-  full-text `reading` lease over an `abstract_only` `unavailable` row).
+  (`patent-searcher` → `patent-screener` → concurrent `patent-reader`), and
+  tiered cross-library `unavailable` / `irrelevant` rescue
+  (`unavailable_databases_json` and `irrelevant_databases_json`: `full_text` vs
+  `abstract_only` so `DWPI`/`VEN` never block full-text databases,
+  `rescued_from_irrelevant` supports `abstract_only_tier` and `arbiter_rebound`,
+  and `mergeDocClusters` preserves a live full-text `reading` lease over
+  `abstract_only` `unavailable`/`irrelevant` rows).
 - Blind full-text final arbitration (`pw_arbiter` / `pw_arbiter_coord`,
   `patent-arbiter`): physically separates blind adjudication (`pw_arbiter`)
   from orchestrator pack management (`pw_arbiter_coord`); neutral
@@ -167,7 +209,7 @@ trees across the `patent-analyse`, `patent-presearch`, and
 
 | Tool | Actions | Purpose |
 | --- | --- | --- |
-| `pw_application` | `save_application`, `get_application`, `list_cases` | Structured application persistence and bounded reads |
+| `pw_application` | `save_application`, `import_application_file`, `get_application`, `list_cases` | Structured application import/persistence and bounded reads |
 | `pw_analysis` | `save_analysis`, `get_analysis`, `save_classifications`, `save_keywords`, `save_feature_ck_assessments` | Claim-group understanding, algorithm flow, classifications, keywords, and two-stage CK assessments |
 | `pw_charter` | `save_feature_charter`, `get_feature_charter` | Frozen `x.n` feature charter with verbatim checks and open-ended `semantic_spec` anchors |
 | `pw_search_coord` | `save_baseline`, `get_baseline`, `get_search_context`, `compile_query`, `record_search_round`, `get_round_summary`, `finish_library` | Search-round state, query compilation & quality gate, shard math, Set Cover, stop decisions |
@@ -328,3 +370,36 @@ trees across the `patent-analyse`, `patent-presearch`, and
 - **Status**: Covered by `arbiter-and-profile.test.mjs`,
   `query-craft-and-patterns.test.mjs`, `prompts-contract.test.mjs`, and
   `Extensions/fusion-search/test/query-linter.test.mjs`
+
+#### E2E-PLUGIN-patent-workflow-accuracy-grounding-and-recall
+
+- **Preconditions**: `local.patent-workflow` v0.6.0 (Schema v7) and
+  `local.fusion-search` v0.7.4 (`grounding-cache.mjs`) are loaded.
+- **Steps**: 1) Import `.txt`/`.md`/`.xml`/`.docx` applications via
+  `import_application_file`, verifying structured date calculation,
+  `cancelled_claims` continuity, and anti-truncation rejection. 2) Save a
+  multi-dependent claim charter verifying `INCOMPLETE_CLAIM_COVERAGE`,
+  `parent_claim_nos[]`, `partially_refuted` branches, and active non-`.0`
+  Set-Cover inclusion. 3) Populate `grounding.sqlite` via `fusion_full_text`
+  and exercise `record_evaluation` / `submit_arbitration` citation grounding
+  (missing `[0999]`, heading `[0001]`, `quote` match/mismatch, cross-doc
+  transposition, `FULL_TEXT_NOT_FETCHED`), mandatory explicit `doc_profile`,
+  `compareDatabasePrecedence`, and `INSUFFICIENT_IRRELEVANT_REASON`. 4) Run
+  `400..800` soft truncation (`dispatch_readers_truncated`),
+  `INCOMPLETE_SHARD_SCAN`, tiered `irrelevant` rescue
+  (`abstract_only_tier` / `arbiter_rebound`), `round_novelty` /
+  `knowledge_utilization` / `query_adjustment_prescriptions`, cross-DB
+  `recheck_prompts`, `reserveExplicitEvidenceSlot`, and `ck_reassessment.needed`
+  clearing on qualified arbitration.
+- **Expected**: Every hallucinated/transposed citation, missing profile,
+  truncated spec, omitted limitation, and unreasoned high-`sim_val` skip is
+  hard-rejected; soft-truncated rounds and tiered `irrelevant` rescues preserve
+  recall; telemetry guides next-round pivots; qualified winning arbitration
+  clears `stages.ck_reassessment.needed`.
+- **Specs linked**: this page; `03-fusion-search.md`;
+  `Extensions/patent-workflow/README.md`; `Extensions/fusion-search/README.md`
+- **Acceptance**: End-to-end citation grounding, deterministic application/graph
+  validation, recall rescue, telemetry, and arbitration diversity
+- **Status**: Covered by `accuracy-grounding-and-recall.test.mjs`,
+  `host-runtime.test.mjs`, `prompts-contract.test.mjs`, and
+  `Extensions/fusion-search/test/grounding-cache.test.mjs`

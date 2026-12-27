@@ -55,13 +55,39 @@
     "earlyStopLateRoundRatio": 0.67,
     "earlyStopMaxYComboCardinalityEarly": 2,
     "earlyStopMaxYComboCardinalityLate": 3,
-    "earlyStopRequireQualifiedD1": true
+    "earlyStopRequireQualifiedD1": true,
+    "softTruncatedMaxHits": 800,
+    "truncatedReadMaxPages": 10,
+    "lowNoveltyThreshold": 0.2,
+    "minSampleForOverlapWarning": 5,
+    "minExhaustedPageCoverageRatio": 0.5
   },
   "readerAndLeases": {
     "maxDocsPerReader": 3,
     "leaseTtlMs": 900000,
     "maxHintsPerBatch": 10,
-    "maxCombinationBarriersLength": 1000
+    "maxCombinationBarriersLength": 1000,
+    "requireExplicitDocProfile": true,
+    "highSimValIrrelevantThreshold": 0.75,
+    "minHighSimIrrelevantReasonLength": 12
+  },
+  "applicationIngestion": {
+    "maxFileBytes": 10485760,
+    "maxDocxUncompressedBytes": 20971520,
+    "allowedExtensions": [".txt", ".md", ".xml", ".html", ".htm", ".docx"],
+    "rejectFutureDates": true,
+    "requireContiguousClaims": true
+  },
+  "claimCharter": {
+    "minCoverageRatio": 0.9,
+    "maxUncoveredHanChars": 12,
+    "maxUncoveredLatinChars": 24
+  },
+  "citationGrounding": {
+    "enabled": true,
+    "minQuoteMatchRatio": 0.8,
+    "minSummaryTokenLengthEn": 4,
+    "minCrossDocHits": 2
   },
   "queryCompiler": {
     "maxOperandDepth": 3,
@@ -97,19 +123,19 @@
       "fieldProximity": {
         "same": 30,
         "adjacent": 15,
-        "unknown": 10,
+        "unknown": 0,
         "distant": -25
       },
       "problemAlignment": {
         "same": 25,
         "related": 12,
-        "unknown": 8,
+        "unknown": 0,
         "unrelated": -15
       },
       "d1Fitness": {
         "strong": 35,
         "moderate": 15,
-        "unknown": 10,
+        "unknown": 0,
         "poor": -40
       }
     }
@@ -120,6 +146,7 @@
     "maxDocsPerPack": 3,
     "includeTopXVerification": true,
     "enableBlindParagraphRecheck": true,
+    "reserveExplicitEvidenceSlot": true,
     "maxReboundCycles": 1,
     "minRationaleLengths": {
       "d1Qualification": 10,

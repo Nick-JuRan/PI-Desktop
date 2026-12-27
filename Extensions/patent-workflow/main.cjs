@@ -46,7 +46,7 @@ async function resolveCurrentDb(activeModules, activePool) {
     dataPath = typeof dp === "string" ? dp : null;
   }
   const dbPath = activeModules.dbMod.resolveDbPath({ workspacePath, dataPath });
-  return activePool.get(dbPath, { workspacePath });
+  return { db: activePool.get(dbPath, { workspacePath }), workspacePath };
 }
 
 async function onToolExecute(name, args) {
@@ -55,10 +55,10 @@ async function onToolExecute(name, args) {
   if (!activeModules || !activePool) {
     throw new Error("patent-workflow plugin is not loaded");
   }
-  const db = await resolveCurrentDb(activeModules, activePool);
+  const { db, workspacePath } = await resolveCurrentDb(activeModules, activePool);
   switch (name) {
     case "pw_application":
-      return activeModules.caseMod.handleApplication(db, args);
+      return activeModules.caseMod.handleApplication(db, args, { workspacePath });
     case "pw_analysis":
       return activeModules.caseMod.handleAnalysis(db, args);
     case "pw_charter":

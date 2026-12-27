@@ -154,6 +154,7 @@ export async function executeFusionFullTextTool({
   tokenManager,
   fetchImpl,
   registry,
+  groundingCache,
   executeFullTextImpl = executeFullText,
 } = {}) {
   const invalid = validateFullTextInput(args);
@@ -163,6 +164,6 @@ export async function executeFusionFullTextTool({
     tokenManager,
     retryAfterRefresh: true,
     refreshMessage: "Authentication was refreshed, but the full-text read still failed. Retry the same pnId.",
-    invoke: (authorization) => executeFullTextImpl({ args, authorization, signal, fetchImpl, registry }),
+    invoke: (authorization) => executeFullTextImpl({ args, authorization, signal, fetchImpl, registry, groundingCache }),
   });
 }

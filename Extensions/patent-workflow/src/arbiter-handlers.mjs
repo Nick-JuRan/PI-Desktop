@@ -21,6 +21,7 @@ import {
   loadXyDocsForPool,
 } from "./arbiter-state.mjs";
 import { FINAL_VERDICTS, validateArbitrationSubmission } from "./arbiter-validation.mjs";
+import { verifyGroundedCitations } from "./citation-grounding.mjs";
 import { computeEffectiveCover, formatScopeFeature, loadClaimScope } from "./claim-scope.mjs";
 import { computeDocProfileScore, WORKFLOW_CONFIG } from "./config.mjs";
 import { plainRow, plainRows, withImmediateTransaction } from "./db.mjs";
@@ -125,6 +126,7 @@ export function handleArbiterCoord(db, args) {
         primaryClaimNo: claimNo,
         targetClaims: scope.target_claims,
         perClaimFeatures: scope.per_claim_features,
+        perClaimBranches: scope.per_claim_branches,
         preSearchCkIds: scope.pre_search_ck_ids,
         postSearchCkMap: scope.post_search_ck_map,
         evaluatedDocs: effectivePoolDocs,
@@ -177,7 +179,7 @@ export function handleArbiterCoord(db, args) {
 }
 
 /** Blind-arbiter-only tool (`pw_arbiter`): fetch zero-spoiler brief and submit adjudication. */
-export function handleArbiter(db, args) {
+export function handleArbiter(db, args, { groundingStore } = {}) {
   const action = args?.action;
   const { caseId, claimNo } = assertCaseHeader(db, args);
 
@@ -298,6 +300,57 @@ export function handleArbiter(db, args) {
       });
       if (validated.violations.length > 0) {
         fail("INVALID_ARBITRATION", `Arbitration failed ${validated.violations.length} validation rule(s).`, { violations: validated.violations });
+      }
+
+      const groundingViolations = [];
+      if (candidateDocKeys.length > 0) {
+        const placeholders = candidateDocKeys.map(() => "?").join(", ");
+        const docMetaRows = plainRows(db.prepare(`
+          SELECT doc_key, primary_pn, raw_pn_id FROM patent_documents
+          WHERE case_id = ? AND claim_no = ? AND doc_key IN (${placeholders})
+        `).all(caseId, claimNo, ...candidateDocKeys));
+        const aliasRows = plainRows(db.prepare(`
+          SELECT doc_key, alias_value FROM patent_doc_aliases
+          WHERE case_id = ? AND claim_no = ? AND alias_type = 'pn' AND doc_key IN (${placeholders})
+        `).all(caseId, claimNo, ...candidateDocKeys));
+        const docMetaByKey = new Map(docMetaRows.map((d) => [String(d.doc_key), d]));
+        const aliasesByKey = new Map();
+        for (const a of aliasRows) {
+          const dk = String(a.doc_key);
+          if (!aliasesByKey.has(dk)) aliasesByKey.set(dk, []);
+          aliasesByKey.get(dk).push(a.alias_value);
+        }
+        const docProfiles = candidateDocKeys.map((dk) => {
+          const meta = docMetaByKey.get(dk);
+          const members = [meta?.raw_pn_id, meta?.primary_pn, ...(aliasesByKey.get(dk) ?? [])].filter(Boolean);
+          return { doc_key: dk, display_pn: meta?.primary_pn || dk, members };
+        });
+        const entriesByDoc = new Map();
+        for (const vf of validated.verifiedFeatures) {
+          if (!entriesByDoc.has(vf.doc_key)) entriesByDoc.set(vf.doc_key, []);
+          entriesByDoc.get(vf.doc_key).push({
+            feature_id: vf.feature_id,
+            status: vf.status,
+            paragraphs: vf.paragraphs,
+            quote: vf.quote,
+            summary: vf.evidence_quote_summary,
+          });
+        }
+        for (const profile of docProfiles) {
+          const entries = entriesByDoc.get(profile.doc_key);
+          if (!entries || entries.length === 0) continue;
+          const res = verifyGroundedCitations({
+            docMembers: profile.members,
+            docLabel: profile.display_pn,
+            entries,
+            siblingDocs: docProfiles.filter((p) => p.doc_key !== profile.doc_key),
+            ...(groundingStore !== undefined ? { groundingStore } : {}),
+          });
+          groundingViolations.push(...res.violations);
+        }
+      }
+      if (groundingViolations.length > 0) {
+        fail("INVALID_ARBITRATION", `Arbitration failed ${groundingViolations.length} citation grounding rule(s).`, { violations: groundingViolations });
       }
 
       const docDisplayPnMap = buildDisplayPnMap(db, caseId, claimNo);

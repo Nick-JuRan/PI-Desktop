@@ -33,16 +33,24 @@ function isKnownAbstractOnlyUnavailable(row) {
   return effective.length > 0 && effective.every((d) => getDatabasePolicy(d)?.contentTier === "abstract_only");
 }
 
+function isKnownAbstractOnlyIrrelevant(row) {
+  if (row.status !== "irrelevant") return false;
+  const dbs = parseStringArray(row.irrelevant_databases_json).map((d) => canonicalizeDatabaseCode(d)).filter(Boolean);
+  const effective = dbs.length > 0 ? dbs : (row.owner_database ? [canonicalizeDatabaseCode(row.owner_database)] : []);
+  return effective.length > 0 && effective.every((d) => getDatabasePolicy(d)?.contentTier === "abstract_only");
+}
+
 /**
  * Strictly transitive scalar precedence rank for merging document clusters:
- * evaluated(5) > irrelevant(4) > unavailable(full_text or legacy empty/unknown)(3)
- * > reading(live full_text)(2) > unavailable(abstract_only)(1) > reading(other/expired)(0).
+ * evaluated(6) > irrelevant(full_text or legacy empty/unknown)(5)
+ * > unavailable(full_text or legacy empty/unknown)(4) > reading(live full_text)(3)
+ * > irrelevant(abstract_only)(2) > unavailable(abstract_only)(1) > reading(other/expired)(0).
  */
 function clusterMergeRank(row, now) {
-  if (row.status === "evaluated") return 5;
-  if (row.status === "irrelevant") return 4;
-  if (row.status === "unavailable") return isKnownAbstractOnlyUnavailable(row) ? 1 : 3;
-  if (row.status === "reading") return isLiveFullTextReading(row, now) ? 2 : 0;
+  if (row.status === "evaluated") return 6;
+  if (row.status === "irrelevant") return isKnownAbstractOnlyIrrelevant(row) ? 2 : 5;
+  if (row.status === "unavailable") return isKnownAbstractOnlyUnavailable(row) ? 1 : 4;
+  if (row.status === "reading") return isLiveFullTextReading(row, now) ? 3 : 0;
   return -1;
 }
 
@@ -156,6 +164,10 @@ export function mergeDocClusters(db, caseId, claimNo, matchedKeys, now) {
   if (winner.status === "unavailable" && unavailableDbs.length === 0 && winner.owner_database) {
     unavailableDbs = [canonicalizeDatabaseCode(winner.owner_database)].filter(Boolean);
   }
+  let irrelevantDbs = parseStringArray(winner.irrelevant_databases_json).map((d) => canonicalizeDatabaseCode(d)).filter(Boolean);
+  if (winner.status === "irrelevant" && irrelevantDbs.length === 0 && winner.owner_database) {
+    irrelevantDbs = [canonicalizeDatabaseCode(winner.owner_database)].filter(Boolean);
+  }
   let fieldProximity = winner.field_proximity || "unknown";
   let problemAlignment = winner.problem_alignment || "unknown";
   let d1Fitness = winner.d1_fitness || "unknown";
@@ -169,6 +181,12 @@ export function mergeDocClusters(db, caseId, claimNo, matchedKeys, now) {
       if (canon) loserUnavail.push(canon);
     }
     unavailableDbs = mergeUniqueDbs(unavailableDbs, loserUnavail);
+    const loserIrr = parseStringArray(loser.irrelevant_databases_json).map((d) => canonicalizeDatabaseCode(d)).filter(Boolean);
+    if (loser.status === "irrelevant" && loserIrr.length === 0 && loser.owner_database) {
+      const canon = canonicalizeDatabaseCode(loser.owner_database);
+      if (canon) loserIrr.push(canon);
+    }
+    irrelevantDbs = mergeUniqueDbs(irrelevantDbs, loserIrr);
     if (fieldProximity === "unknown" && loser.field_proximity && loser.field_proximity !== "unknown") {
       fieldProximity = loser.field_proximity;
     }
@@ -224,9 +242,14 @@ export function mergeDocClusters(db, caseId, claimNo, matchedKeys, now) {
     const insertEval = db.prepare(`
       INSERT INTO feature_evaluations (
         case_id, claim_no, doc_key, database, feature_id, status, disclosure_mode, paragraphs_json,
-        summary, equivalence_note, common_knowledge, gap_note, round, shard_index, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        quote, summary, equivalence_note, common_knowledge, gap_note, round, shard_index, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(case_id, claim_no, doc_key, database, feature_id) DO UPDATE SET
+        quote = CASE
+          WHEN feature_evaluations.status = excluded.status AND feature_evaluations.quote = '' AND excluded.quote != ''
+            THEN excluded.quote
+          ELSE feature_evaluations.quote
+        END,
         equivalence_note = CASE
           WHEN feature_evaluations.status = excluded.status AND feature_evaluations.equivalence_note = '' AND excluded.equivalence_note != ''
             THEN excluded.equivalence_note
@@ -241,7 +264,7 @@ export function mergeDocClusters(db, caseId, claimNo, matchedKeys, now) {
     for (const ev of evals) {
       insertEval.run(
         caseId, claimNo, winner.doc_key, ev.database, ev.feature_id, ev.status, ev.disclosure_mode ?? "",
-        ev.paragraphs_json, ev.summary, ev.equivalence_note ?? "", ev.common_knowledge, ev.gap_note ?? "",
+        ev.paragraphs_json, ev.quote ?? "", ev.summary, ev.equivalence_note ?? "", ev.common_knowledge, ev.gap_note ?? "",
         ev.round, ev.shard_index, ev.updated_at,
       );
     }
@@ -262,6 +285,7 @@ export function mergeDocClusters(db, caseId, claimNo, matchedKeys, now) {
     UPDATE patent_documents
     SET raw_pn_id = ?, raw_an_id = ?, title = ?, sim_val = ?,
         unavailable_databases_json = ?,
+        irrelevant_databases_json = ?,
         field_proximity = ?, problem_alignment = ?, d1_fitness = ?, combination_barriers = ?,
         lease_expires_at = CASE WHEN status = 'reading' THEN ? ELSE lease_expires_at END,
         updated_at = ?
@@ -269,6 +293,7 @@ export function mergeDocClusters(db, caseId, claimNo, matchedKeys, now) {
   `).run(
     rawPnId, rawAnId, title, simVal,
     JSON.stringify(unavailableDbs),
+    JSON.stringify(irrelevantDbs),
     fieldProximity, problemAlignment, d1Fitness, combinationBarriers,
     leaseExpiresAt, now, caseId, claimNo, winner.doc_key,
   );

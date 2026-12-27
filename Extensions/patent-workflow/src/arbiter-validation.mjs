@@ -25,6 +25,8 @@ export const DISQUALIFICATION_CODES = new Set([
   "unbridgeable_feature_gap",
 ]);
 
+const CONTROL_CHAR_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F]/g;
+const MAX_QUOTE_LENGTH = 400;
 const HAN_RE = /\p{Script=Han}/u;
 const HAN_GLOBAL_RE = /\p{Script=Han}/gu;
 const PUNCT_AND_WS_RE = /[\p{P}\p{S}\s]+/gu;
@@ -98,6 +100,17 @@ export function validateVerifiedFeatures(rawEntries, candidateKeySet, allFeature
       continue;
     }
     const summary = String(e?.evidence_quote_summary ?? "").trim();
+    let quote = "";
+    if (e?.quote !== undefined && e?.quote !== null) {
+      if (typeof e.quote !== "string") {
+        violations.push({ rule: "INVALID_QUOTE", detail: `verified_features[${i}].quote must be a string.` });
+      } else {
+        quote = e.quote.replace(CONTROL_CHAR_RE, "").trim();
+        if (quote.length > MAX_QUOTE_LENGTH) {
+          violations.push({ rule: "INVALID_QUOTE", detail: `verified_features[${i}].quote exceeds ${MAX_QUOTE_LENGTH} characters.` });
+        }
+      }
+    }
     const equivNote = String(e?.equivalence_note ?? "").trim();
     const ckNote = String(e?.common_knowledge ?? "").trim();
     const rejectionNote = String(e?.rejection_note ?? "").trim();
@@ -109,8 +122,8 @@ export function validateVerifiedFeatures(rawEntries, candidateKeySet, allFeature
     if (status === "not_disclosed") {
       const hasRawParas = e?.paragraphs !== undefined && e?.paragraphs !== null
         && (Array.isArray(e.paragraphs) ? e.paragraphs.length > 0 : Boolean(String(e.paragraphs).trim()));
-      if (hasRawParas || summary || ckNote) {
-        violations.push({ rule: "NOT_DISCLOSED_MUST_BE_EMPTY", detail: `not_disclosed (${docKey}, ${fid}) must have empty paragraphs, evidence_quote_summary, and common_knowledge.` });
+      if (hasRawParas || summary || ckNote || quote) {
+        violations.push({ rule: "NOT_DISCLOSED_MUST_BE_EMPTY", detail: `not_disclosed (${docKey}, ${fid}) must have empty paragraphs, quote, evidence_quote_summary, and common_knowledge.` });
       }
       if (equivNote) violations.push({ rule: "UNEXPECTED_EQUIVALENCE_NOTE", detail: `not_disclosed (${docKey}, ${fid}) must not include equivalence_note.` });
       if (rejectionNote && CITATION_SOURCE_LEAK_RE.test(rejectionNote)) {
@@ -157,6 +170,7 @@ export function validateVerifiedFeatures(rawEntries, candidateKeySet, allFeature
       status,
       disclosure_mode: status === "not_disclosed" ? "" : mode,
       paragraphs,
+      quote: status === "not_disclosed" ? "" : quote,
       evidence_quote_summary: summary,
       equivalence_note: equivNote,
       common_knowledge: ckNote,
@@ -175,12 +189,8 @@ export function computeVerifiedPerClaimVerdicts({ scope, confirmedDocKeys, verif
     if (!disclosedByFeature.has(row.feature_id)) disclosedByFeature.set(row.feature_id, []);
     if (!disclosedByFeature.get(row.feature_id).includes(row.doc_key)) disclosedByFeature.get(row.feature_id).push(row.doc_key);
   }
-  return scope.target_claims.map((cNo) => {
-    const reqFeats = (scope.per_claim_features.get(cNo) ?? []).filter((f) => {
-      const fid = String(f.feature_id);
-      const isDepPre = f.parent_claim_no !== null && f.parent_claim_no !== undefined;
-      return !(Number(cNo) !== scope.primary_claim_no && fid.endsWith(".0") && isDepPre && !scope.primary_feature_ids.has(fid));
-    });
+  const isRefuted = (v) => v === "refuted_by_literature" || v === "refuted_with_ck";
+  const evaluateList = (reqFeats) => {
     const disclosed = [];
     const certainCk = [];
     const ckRefutable = [];
@@ -197,14 +207,60 @@ export function computeVerifiedPerClaimVerdicts({ scope, confirmedDocKeys, verif
       if (certainCk.length === 0 && ckRefutable.length === 0) verdict = "refuted_by_literature";
       else if (disclosed.length > 0) verdict = "refuted_with_ck";
     }
+    return { verdict, disclosed, certainCk, ckRefutable, unclosed };
+  };
+  return scope.target_claims.map((cNo) => {
+    const branches = scope.per_claim_branches?.get(cNo);
+    if (Array.isArray(branches) && branches.length > 1) {
+      const branchVerdicts = branches.map((b) => {
+        const res = evaluateList(b.features ?? []);
+        return {
+          branch_path: b.branch_path,
+          parent_claim_no: b.parent_claim_no ?? null,
+          verdict: res.verdict,
+          disclosed_features: res.disclosed,
+          certain_ck_features: res.certainCk,
+          ck_refutable_features: res.ckRefutable,
+          unclosed_features: res.unclosed,
+        };
+      });
+      const refutedBranches = branchVerdicts.filter((b) => isRefuted(b.verdict));
+      let verdict = "not_refuted";
+      if (refutedBranches.length === branchVerdicts.length) {
+        verdict = branchVerdicts.every((b) => b.verdict === "refuted_by_literature")
+          ? "refuted_by_literature"
+          : "refuted_with_ck";
+      } else if (refutedBranches.length > 0) {
+        verdict = "partially_refuted";
+      }
+      const unclosedSource = refutedBranches.length === branchVerdicts.length
+        ? []
+        : branchVerdicts.filter((b) => !isRefuted(b.verdict)).flatMap((b) => b.unclosed_features);
+      return {
+        claim_no: cNo,
+        is_primary: Number(cNo) === scope.primary_claim_no,
+        verdict,
+        disclosed_features: [...new Set(branchVerdicts.flatMap((b) => b.disclosed_features))],
+        certain_ck_features: [...new Set(branchVerdicts.flatMap((b) => b.certain_ck_features))],
+        ck_refutable_features: [...new Set(branchVerdicts.flatMap((b) => b.ck_refutable_features))],
+        unclosed_features: [...new Set(unclosedSource)],
+        branch_verdicts: branchVerdicts,
+      };
+    }
+    const reqFeats = (scope.per_claim_features.get(cNo) ?? []).filter((f) => {
+      const fid = String(f.feature_id);
+      const isDepPre = f.parent_claim_no !== null && f.parent_claim_no !== undefined;
+      return !(Number(cNo) !== scope.primary_claim_no && fid.endsWith(".0") && isDepPre && !scope.primary_feature_ids.has(fid));
+    });
+    const res = evaluateList(reqFeats);
     return {
       claim_no: cNo,
       is_primary: Number(cNo) === scope.primary_claim_no,
-      verdict,
-      disclosed_features: disclosed,
-      certain_ck_features: certainCk,
-      ck_refutable_features: ckRefutable,
-      unclosed_features: unclosed,
+      verdict: res.verdict,
+      disclosed_features: res.disclosed,
+      certain_ck_features: res.certainCk,
+      ck_refutable_features: res.ckRefutable,
+      unclosed_features: res.unclosed,
     };
   });
 }
@@ -319,7 +375,8 @@ export function validateArbitrationSubmission({
 
   const confirmedDocs = finalVerdict === "disqualified" ? candidateDocKeys : [d1Key, ...suppKeys];
   const perClaim = computeVerifiedPerClaimVerdicts({ scope, confirmedDocKeys: confirmedDocs, verifiedFeatures, residualCkMap });
-  const allRefuted = finalVerdict !== "disqualified" && perClaim.length > 0 && perClaim.every((c) => c.verdict !== "not_refuted");
+  const isClaimRefuted = (c) => c.verdict === "refuted_by_literature" || c.verdict === "refuted_with_ck";
+  const allRefuted = finalVerdict !== "disqualified" && perClaim.length > 0 && perClaim.every(isClaimRefuted);
 
   if (finalVerdict !== "disqualified") {
     if (!d1Key || !candidateKeySet.has(d1Key)) {
@@ -346,7 +403,7 @@ export function validateArbitrationSubmission({
     if (finalVerdict === "qualified_y" || finalVerdict === "qualified_y_with_ck") {
       const requiredDist = new Set();
       for (const c of perClaim) {
-        if (c.verdict === "not_refuted") continue;
+        if (!isClaimRefuted(c)) continue;
         for (const fid of [...c.disclosed_features, ...c.ck_refutable_features]) {
           if (activeFeatureIdSet.has(fid) && !d1DisclosedSet.has(fid)) requiredDist.add(fid);
         }
@@ -382,7 +439,7 @@ export function validateArbitrationSubmission({
     }
   }
 
-  const ckRefutableUsedOnRefuted = perClaim.some((c) => c.verdict !== "not_refuted" && c.ck_refutable_features.length > 0);
+  const ckRefutableUsedOnRefuted = perClaim.some((c) => isClaimRefuted(c) && c.ck_refutable_features.length > 0);
   if (finalVerdict === "qualified_x") {
     const primary = perClaim.find((c) => c.is_primary);
     if (!primary || primary.unclosed_features.length > 0 || primary.ck_refutable_features.length > 0 || ckRefutableUsedOnRefuted) {

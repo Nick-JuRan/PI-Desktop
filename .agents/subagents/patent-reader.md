@@ -41,17 +41,18 @@ thinkingLevel: max
         - **实质同一性（判定公开）**：只要本领域技术人员从对比文件全文**无需任何二次创造**即可直接、毫无疑义地得到该特征，且全部核心构成点均完整对应、含义与作用一致，即使存在以下差异也应判定为公开：术语/变量/参数命名不同但物理或技术含义一致；公式形式不同但**数学等价**（如变量改名、常数归一化等不改变计算关系与输出结果的等价变形）；算法整体流程与操作细节本质相同、仅不影响算法机理与数据语义的表述差异；下位具体手段公开上位概括；结合对比文件全文必然推出的隐含内容；对比文件数值或范围落入权利要求范围、两者重叠或有共同端点（**注意**：权利要求窄范围落入对比文件宽范围且无共同端点，或仅取对比文件范围两端点之间的离散值时，判定为 `not_disclosed`）。
         - **完整性与非等价底线（严禁部分公开或等效替代混入 `substantive`）**：逐项核对 `essential_elements`，若遗漏任一核心构成点、对比文件仅上位公开未公开权利要求下位限定、对应特征在对比文件中的作用/含义不一致、**公式或数据结构并非数学/机制等价（仅输入输出或目的相同）**、仅能由附图测量/推测而无文字支持、或需要二次创造/修改机理/拼凑无关实施例才能得到，**绝不可判 `substantive`**（确属对已公开对应手段的惯用置换走 `disclosed_ck`，其余一律判 `not_disclosed`）。
      4. **Step 4 方案一致性、说明书段落核验与四档落库**：对比文件任意部位公开了特征即算公开，**但必须在对比文件自身说明书中定位对应 `[NNNN]` 段落号引用**；若不同特征分散在对比文件不同实施例/章节，须先确认它们属于**同一技术方案**或存在明确互相引用/结合启示（否则仅按主技术方案评价，未结合特征判 `not_disclosed` 并在 `gap_note` 说明）；**严禁推测公开，严禁为未公开特征引用无关段落充数**。
-   - **无价值**：`outcome: "irrelevant"` + `reason`（一句话原因；将全库共享，后续库自动跳过）。
-   - **有价值**：`outcome: "valuable"` + **`doc_profile`（必填文献级适格性画像，供 D1 选拔与防“消防水桶顶替咖啡杯”）** + `evaluations`（覆盖 `target_features` 的**全部**特征，也可顺带记录其他从属权特征）。
+   - **无价值**：`outcome: "irrelevant"` + `reason`（一句话原因；摘要库 `DWPI`/`VEN` 的 `irrelevant` 不阻塞全文库救援，全文库标记后默认跨库跳过，拍板回炉时高相似度记录可重新放开）。**高相似度门禁（`INSUFFICIENT_IRRELEVANT_REASON`）**：`sim_val` 同时支持 `0..1` 余弦分与 `0..100` 百分制；当归一化比率 `>= 0.75`（即 `>= 0.75` 或 `>= 75`）时，必须提供具体非占位的 `reason`（≥12 字符，说明具体技术领域/核心机理差异），否则工具硬拒绝。
+   - **有价值**：`outcome: "valuable"` + **`doc_profile`（必填且禁止填 `"unknown"` 的文献级适格性画像；缺失报 `MISSING_DOC_PROFILE`，任一维度为空或 `"unknown"` 报 `INCOMPLETE_DOC_PROFILE`）** + `evaluations`（覆盖 `target_features` 的**全部**特征，也可顺带记录其他从属权特征）。
      - `doc_profile`: `{ field_proximity: "same"|"adjacent"|"distant", problem_alignment: "same"|"related"|"unrelated", d1_fitness: "strong"|"moderate"|"poor", combination_barriers?: "反向教导/工况冲突/互斥机理简述" }`。
        - **`strong`**：技术领域相同、整体架构/主流程契合，适合作最接近现有技术 `D1`（如“咖啡杯”评本申请“带把手的保温杯”）；
        - **`moderate`**：相近或功能类似领域，整体部分相关，可作备选 `D1` 或副文献 `Y2`；
        - **`poor`**：仅孤立部件/步骤偶合、领域相差甚远（如“消防水桶”虽同样“[圆形、能盛水]”但绝不能作 `D1`！）。
-     - 工具会自动校验出处格式、实质等价依据、画像枚举并计算 `X`/`Y`/`A` 与剩余缺口：
-     - `status: "disclosed"` + `disclosure_mode: "explicit"`（默认）：直接明示公开（或仅简单同义词/语序变化）；`paragraphs` 至少一个说明书段落号（如 `["[0011]-[0013]", "[0025]"]`），`summary` 用一句对比文件自身措辞概括该处内容；**禁止**引用“权利要求N/图N/摘要”，禁止填 `equivalence_note`、`common_knowledge`、`gap_note`。
-     - `status: "disclosed"` + `disclosure_mode: "substantive"`：**实质公开**（符合 Step 3 实质同一性且核心构成点无一遗漏、无需二次创造）；`paragraphs` + `summary` 同上，且**必填 `equivalence_note`**（写清“参数/步骤/结构映射 + 数学/机制等价与作用一致 + 差异为何非实质且无需二次创造”，禁止填“无/N/A”等占位词，禁止引用“权利要求N/图N/摘要”）；禁止填 `common_knowledge`、`gap_note`。
-     - `status: "disclosed_ck"` + `disclosure_mode: "direct_substitution"`（默认）：**仅限**对比文件已公开对应部件/步骤且仅局部采用本领域惯用手段直接置换（例如螺钉↔螺栓）；`paragraphs` + `summary` + 简短必填 `common_knowledge`（可按需附 `equivalence_note`，禁止填 `gap_note`）。**若对比文件根本未公开该对应特征，绝不可标 `disclosed_ck` 虚增为 X，必须判 `not_disclosed` 留待检后公知二级评估处理。**
-     - `status: "not_disclosed"`：`paragraphs: []`、`summary: ""`、`equivalence_note: ""`、`common_knowledge: ""`（**禁止**填 `disclosure_mode`；没有“部分公开”，漏掉任一核心构成点就填 `not_disclosed`）。对接近但未达标的候选特征，建议填可选 `gap_note` 明确写出**具体缺失了哪一个核心构成点**（**严禁**含 `[NNNN]`、`第N段`、`paragraph N` 或“权利要求N/图N/摘要”引用）；若写 `gap_note` 时发现并无实质核心点缺失（仅命名或数学等价变形不同），应自我纠偏改为 `disclosed` + `substantive`。
+     - **引用接地校验（防幻觉段号与串文献）**：对 `disclosed`/`disclosed_ck` 特征**强烈建议填写可选 `quote`**（≤400 字符的极短原文摘录，精确锚定 `[NNNN]` 正文）。当共享全文接地缓存（`grounding.sqlite`）在线时，工具会自动核验并硬拦截：`FULL_TEXT_NOT_FETCHED`（同批兄弟已入缓存而本篇未拉全文）、`PARAGRAPH_NOT_FOUND_IN_DOC`（段号不存在）、`CITATION_POINTS_TO_HEADING`（仅指向节标题）、`CROSS_DOC_CITATION_MISMATCH`（误引同批兄弟文献的段号、`quote` 或摘要内容词）与 `QUOTE_NOT_FOUND_IN_PARAGRAPH`（`quote` 与所引段落不匹配）。
+     - 工具会自动校验出处格式、实质等价依据、画像枚举与引用接地并计算 `X`/`Y`/`A` 与剩余缺口：
+     - `status: "disclosed"` + `disclosure_mode: "explicit"`（默认）：直接明示公开（或仅简单同义词/语序变化）；`paragraphs` 至少一个说明书段落号（如 `["[0011]-[0013]", "[0025]"]`），建议附短原文 `quote`，`summary` 用一句对比文件自身措辞概括该处内容；**禁止**引用“权利要求N/图N/摘要”，禁止填 `equivalence_note`、`common_knowledge`、`gap_note`。
+     - `status: "disclosed"` + `disclosure_mode: "substantive"`：**实质公开**（符合 Step 3 实质同一性且核心构成点无一遗漏、无需二次创造）；`paragraphs` + 可选 `quote` + `summary` 同上，且**必填 `equivalence_note`**（写清“参数/步骤/结构映射 + 数学/机制等价与作用一致 + 差异为何非实质且无需二次创造”，禁止填“无/N/A”等占位词，禁止引用“权利要求N/图N/摘要”）；禁止填 `common_knowledge`、`gap_note`。
+     - `status: "disclosed_ck"` + `disclosure_mode: "direct_substitution"`（默认）：**仅限**对比文件已公开对应部件/步骤且仅局部采用本领域惯用手段直接置换（例如螺钉↔螺栓）；`paragraphs` + 可选 `quote` + `summary` + 简短必填 `common_knowledge`（可按需附 `equivalence_note`，禁止填 `gap_note`）。**若对比文件根本未公开该对应特征，绝不可标 `disclosed_ck` 虚增为 X，必须判 `not_disclosed` 留待检后公知二级评估处理。**
+     - `status: "not_disclosed"`：`paragraphs: []`、`quote: ""`、`summary: ""`、`equivalence_note: ""`、`common_knowledge: ""`（**禁止**填 `disclosure_mode`；没有“部分公开”，漏掉任一核心构成点就填 `not_disclosed`）。对接近但未达标的候选特征，建议填可选 `gap_note` 明确写出**具体缺失了哪一个核心构成点**（**严禁**含 `[NNNN]`、`第N段`、`paragraph N` 或“权利要求N/图N/摘要”引用）；若写 `gap_note` 时发现并无实质核心点缺失（仅命名或数学等价变形不同），应自我纠偏改为 `disclosed` + `substantive`。
 5. 若 `record_evaluation` 返回 `INVALID_EVALUATION`，整篇未写入且租约仍保留；按 `violations` 一次性修正并重提该篇**完整** `evaluations`（不得只提报错的那一条特征）。若返回 `LEASE_LOST`（租约过期被接管或同族合并），跳过该篇并记入 `notes`。
 
 ## 收尾

@@ -243,9 +243,9 @@ test("173-doc stress case (79 A + 94 Y x 28 features): compact summary < 50 KB v
     assert.equal(compact.merged_matrix, undefined);
     assert.equal("merged_matrix" in compact, false);
     assert.deepEqual(compact.dedup_stats.verdict_counts, { X: 0, Y: 94, A: 79 });
-    // Top-2 D1/combo signatures (YY_DOC_001, YY_DOC_002) + 5 supplemental Y docs (incl. YY_DOC_003)
-    assert.equal(compact.selected_documents.length, 7);
-    assert.equal(compact.omitted_matrix_documents, 166);
+    // Top-2 D1/combo signatures (YY_DOC_001, YY_DOC_002, YY_DOC_003 covering active non-.0 features 1.5..1.8) + 5 supplemental Y docs
+    assert.equal(compact.selected_documents.length, 8);
+    assert.equal(compact.omitted_matrix_documents, 165);
     assert.ok(compact.selected_documents.some((d) => d.doc_key === "YY_DOC_001"));
     assert.ok(compact.selected_documents.some((d) => d.doc_key === "YY_DOC_002"));
     assert.ok(compact.selected_documents.some((d) => d.doc_key === "YY_DOC_003"));
@@ -315,22 +315,22 @@ test("selected_documents includes independent-X, unique combo Y, and determinist
     insertEvaluatedDoc(db, { caseId, docKey: "Y_SUPP_2INV_3TOT", primaryPn: "CN12A", verdict: "Y", disclosedIds: ["1.1", "2.1", "2.3"], allFeatureIds: allFids });
 
     const cap0 = handleSummary(db, { action: "get_case_summary", case_id: caseId, claim_no: 1, max_candidate_docs: 0 });
-    // Mandatory: independent-X, combo Y, plus top-2 D1 candidates (IND_FAM, Y_SUPP_2INV_3TOT); lower ranks listed in omitted_d1_doc_keys.
+    // v0.6.0: active non-.0 feature 2.3 is required in Set-Cover, so combo includes IND_FAM + Y_SUPP_2INV_3TOT + Y_COMBO_B.
     assert.deepEqual(cap0.selected_documents.map((d) => d.doc_key), [
       "IND_FAM",
-      "Y_COMBO_B",
       "Y_SUPP_2INV_3TOT",
+      "Y_COMBO_B",
     ]);
     assert.deepEqual(cap0.omitted_d1_doc_keys, ["Y_SUPP_1INV_2TOT", "Y_SUPP_2INV_2TOT_A"]);
 
     const cap0D1 = handleSummary(db, { action: "get_case_summary", case_id: caseId, claim_no: 1, max_candidate_docs: 0, max_d1_candidates: 1 });
-    assert.deepEqual(cap0D1.selected_documents.map((d) => d.doc_key), ["IND_FAM", "Y_COMBO_B"]);
+    assert.deepEqual(cap0D1.selected_documents.map((d) => d.doc_key), ["IND_FAM", "Y_SUPP_2INV_3TOT", "Y_COMBO_B"]);
 
     const cap3 = handleSummary(db, { action: "get_case_summary", case_id: caseId, claim_no: 1, max_candidate_docs: 3, max_d1_candidates: 1 });
-    assert.deepEqual(cap3.selected_documents.slice(2).map((d) => d.doc_key), [
-      "Y_SUPP_2INV_3TOT",
+    assert.deepEqual(cap3.selected_documents.slice(3).map((d) => d.doc_key), [
       "Y_SUPP_2INV_2TOT_A",
       "Y_SUPP_2INV_2TOT_B",
+      "Y_SUPP_1INV_2TOT",
     ]);
   });
 });
@@ -350,8 +350,9 @@ test("selected_documents includes X docs alongside preserved Y combo and supplem
     insertEvaluatedDoc(db, { caseId, docKey: "Y_ONE", primaryPn: "CN9001Y", verdict: "Y", disclosedIds: ["1.1", "1.3"], allFeatureIds: allFids });
     insertEvaluatedDoc(db, { caseId, docKey: "Y_TWO", primaryPn: "CN9002Y", verdict: "Y", disclosedIds: ["1.1", "1.2"], allFeatureIds: allFids });
 
+    // v0.6.0: active non-.0 feature 1.3 enters Set-Cover, so combo is ["Y_ONE", "Y_TWO"] sorted lexicographically.
     const sum = handleSummary(db, { action: "get_case_summary", case_id: caseId, claim_no: 1, max_candidate_docs: 1 });
-    assert.deepEqual(sum.selected_documents.map((d) => d.doc_key), ["X_KEY", "Y_TWO", "Y_ONE"]);
+    assert.deepEqual(sum.selected_documents.map((d) => d.doc_key), ["X_KEY", "Y_ONE", "Y_TWO"]);
   });
 });
 

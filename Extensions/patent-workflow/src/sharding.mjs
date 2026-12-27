@@ -30,6 +30,7 @@ export function computeShardPlan(totalHits) {
   if (hits === 0) {
     return {
       recommended_action: "broaden_or_stop",
+      truncated_top_400: false,
       total_hits: 0,
       retained_hits: 0,
       total_pages: 0,
@@ -38,15 +39,30 @@ export function computeShardPlan(totalHits) {
       shards: [],
     };
   }
-  if (hits >= MAX_RETAINED_HITS) {
+  if (hits > SHARD_CFG.softTruncatedMaxHits) {
     return {
       recommended_action: "narrow_query",
+      truncated_top_400: false,
       total_hits: hits,
       retained_hits: MAX_RETAINED_HITS,
       total_pages: Math.ceil(MAX_RETAINED_HITS / PAGE_SIZE),
       shard_count: 0,
       min_reads_per_shard: 0,
       shards: [],
+    };
+  }
+  if (hits >= MAX_RETAINED_HITS) {
+    const totalPages = Math.ceil(MAX_RETAINED_HITS / PAGE_SIZE);
+    const readPages = Math.min(SHARD_CFG.truncatedReadMaxPages, totalPages);
+    return {
+      recommended_action: "dispatch_readers_truncated",
+      truncated_top_400: true,
+      total_hits: hits,
+      retained_hits: MAX_RETAINED_HITS,
+      total_pages: totalPages,
+      shard_count: 1,
+      min_reads_per_shard: MIN_FULL_TEXT_PER_LIBRARY,
+      shards: [{ shard_index: 1, pages: Array.from({ length: readPages }, (_, i) => i + 1) }],
     };
   }
   const totalPages = Math.ceil(retainedHits / PAGE_SIZE);
@@ -62,6 +78,7 @@ export function computeShardPlan(totalHits) {
   }
   return {
     recommended_action: "dispatch_readers",
+    truncated_top_400: false,
     total_hits: hits,
     retained_hits: retainedHits,
     total_pages: totalPages,
@@ -243,6 +260,9 @@ export function buildAdaptiveFeedback({
   existingClassCodes = new Set(),
   hasApplicantOrInventor = false,
   usedExtraFilterPaIn = false,
+  roundNovelty = null,
+  knowledgeUtilization = null,
+  queryPrescriptions = null,
 }) {
   const usedLevels = [...new Set(allRounds.map((r) => String(r.level ?? "").trim().toUpperCase()).filter((v) => ALL_LEVELS.includes(v)))];
   const untriedLevels = ALL_LEVELS.filter((l) => !usedLevels.includes(l));
@@ -296,7 +316,12 @@ export function buildAdaptiveFeedback({
   );
 
   const hasZeroShardCurrent = allRounds.some((r) => Number(r.round) === currentRound && Number(r.total_hits) === 0);
-  const hasNarrowRoundCurrent = allRounds.some((r) => Number(r.round) === currentRound && Number(r.total_hits) >= MAX_RETAINED_HITS);
+  const hasNarrowRoundCurrent = allRounds.some((r) => Number(r.round) === currentRound && Number(r.total_hits) > SHARD_CFG.softTruncatedMaxHits);
+  const hasSoftTruncatedCurrent = allRounds.some(
+    (r) => Number(r.round) === currentRound
+      && Number(r.total_hits) >= MAX_RETAINED_HITS
+      && Number(r.total_hits) <= SHARD_CFG.softTruncatedMaxHits,
+  );
   let roundOutcome = "partial_y_with_gaps";
   if (xDocsCount > 0) roundOutcome = "found_x";
   else if (yDocsCount > 0 && gaps.length === 0) roundOutcome = "complete_y_cover";
@@ -307,7 +332,26 @@ export function buildAdaptiveFeedback({
   const pivots = [];
   if (!stopDecision?.should_stop) {
     if (hasNarrowRoundCurrent) {
-      pivots.push(`Current round hit >= ${MAX_RETAINED_HITS}; narrow with a deeper subgroup (remove LOW), add the next residual feature, or tighten proximity (do NOT broaden or restate class meanings).`);
+      pivots.push(`Current round hit > ${SHARD_CFG.softTruncatedMaxHits}; narrow with a deeper subgroup (remove LOW), add the next residual feature, or tighten proximity (do NOT broaden or restate class meanings).`);
+    } else if (hasSoftTruncatedCurrent) {
+      pivots.push(`Current round fell in ${MAX_RETAINED_HITS}..${SHARD_CFG.softTruncatedMaxHits} hits and read the truncated top ${MAX_RETAINED_HITS} semantically ranked hits; consider narrowing slightly next round if precision feels diluted.`);
+    }
+    if (roundNovelty?.high_overlap_warning) {
+      pivots.push(`HIGH_OVERLAP_WITH_PRIOR_ROUNDS: novelty_ratio=${roundNovelty.novelty_ratio} (${roundNovelty.newly_triaged}/${roundNovelty.total_triaged} newly triaged). Change query angle, classifications, or unused elements instead of repeating overlapping terms.`);
+    }
+    if (knowledgeUtilization?.unused_elements?.length > 0) {
+      const sample = knowledgeUtilization.unused_elements
+        .slice(0, 6)
+        .map((el) => `E${el.element_no}(${el.name})`)
+        .join(", ");
+      pivots.push(`Incorporate unused search element(s): ${sample}.`);
+    }
+    if (knowledgeUtilization?.unused_search_patterns?.length > 0) {
+      const sample = knowledgeUtilization.unused_search_patterns
+        .slice(0, 4)
+        .map((p) => p.pattern)
+        .join(", ");
+      pivots.push(`${knowledgeUtilization.unused_search_patterns.length} unused search_pattern(s) remain (samples: ${sample}).`);
     }
     if (suggestedNewCodes.length > 0) {
       pivots.push(`Verify reader-suggested classification code(s) via classification_query and pass them in extra_verified_codes: ${suggestedNewCodes.slice(0, 12).join(", ")}.`);
@@ -357,5 +401,8 @@ export function buildAdaptiveFeedback({
     history_term_hints_zh: historyZh,
     history_term_hints_en: historyEn,
     recommended_next_pivots: pivots,
+    ...(roundNovelty !== null ? { round_novelty: roundNovelty } : {}),
+    ...(knowledgeUtilization !== null ? { knowledge_utilization: knowledgeUtilization } : {}),
+    ...(queryPrescriptions !== null ? { query_adjustment_prescriptions: queryPrescriptions } : {}),
   };
 }

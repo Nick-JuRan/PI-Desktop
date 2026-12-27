@@ -215,6 +215,7 @@ export async function executeFullText({
   fetchImpl,
   api,
   registry,
+  groundingCache,
   signal,
   maxChars = FUSION_FULL_TEXT_MAX_CHARS,
 } = {}) {
@@ -245,6 +246,11 @@ export async function executeFullText({
           endpoint: FUSION_FULL_TEXT_ENDPOINT,
         });
       }
+      groundingCache?.recordDocument({
+        pnId: requestPnId,
+        title: record?.title ?? "",
+        paragraphs: document.paragraphs,
+      });
       return renderFullText({
         pnId: requestPnId,
         title: record?.title ?? "",

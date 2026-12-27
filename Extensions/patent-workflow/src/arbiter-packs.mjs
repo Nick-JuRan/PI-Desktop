@@ -75,13 +75,114 @@ export function assignNeutralLabels(docKeys) {
   }));
 }
 
+function getFieldProximity(entry) {
+  return entry?.doc_profile?.field_proximity ?? entry?.field_proximity ?? "unknown";
+}
+
+function getD1Fitness(entry) {
+  return entry?.doc_profile?.d1_fitness ?? entry?.d1_fitness ?? "unknown";
+}
+
+function isSameOrAdjacentField(entry) {
+  const fp = getFieldProximity(entry);
+  return fp === "same" || fp === "adjacent";
+}
+
+function isEntryDisqualifiedAsD1(entry) {
+  return isDisqualifiedAsPrimaryD1({ field_proximity: getFieldProximity(entry), d1_fitness: getD1Fitness(entry) });
+}
+
+function buildDocEvidenceStats(xDocuments, d1Combinations) {
+  const stats = new Map();
+  const record = (entry) => {
+    if (!entry?.doc_key) return;
+    if (typeof entry.explicit_count !== "number" && typeof entry.substantive_count !== "number") return;
+    const key = String(entry.doc_key);
+    const exp = Number(entry.explicit_count ?? 0);
+    const sub = Number(entry.substantive_count ?? 0);
+    const prev = stats.get(key);
+    if (!prev || exp > prev.explicit_count || (exp === prev.explicit_count && sub < prev.substantive_count)) {
+      stats.set(key, { explicit_count: exp, substantive_count: sub });
+    }
+  };
+  for (const d of xDocuments ?? []) record(d);
+  for (const pkg of d1Combinations ?? []) {
+    record(pkg.d1);
+    for (const alt of pkg.d1?.same_coverage_alternative_details ?? []) record(alt);
+    for (const supp of pkg.supplemental_docs ?? []) {
+      record(supp);
+      for (const alt of supp.same_coverage_alternative_details ?? []) record(alt);
+    }
+  }
+  return stats;
+}
+
+function sumEvidenceCounts(keys, statsMap) {
+  let explicitSum = 0;
+  let substantiveSum = 0;
+  for (const k of keys ?? []) {
+    const s = statsMap.get(String(k));
+    if (!s) continue;
+    explicitSum += s.explicit_count;
+    substantiveSum += s.substantive_count;
+  }
+  return { explicitSum, substantiveSum };
+}
+
+function isSubstantiveHeavyKeys(keys, statsMap) {
+  const { explicitSum, substantiveSum } = sumEvidenceCounts(keys, statsMap);
+  return substantiveSum > explicitSum || explicitSum === 0;
+}
+
+function pickExplicitEvidenceCandidate({ d1Combinations, seenSignatures, xVerifyKeys, maxDocsPerPack, statsMap, maxExistingYExplicit }) {
+  const candidates = [];
+  const considered = new Set();
+  const consider = (keys, anchorEntry) => {
+    const unique = [...new Set((keys ?? []).map(String).filter(Boolean))];
+    if (unique.length < 2 || unique.length > maxDocsPerPack) return;
+    if (unique.some((k) => xVerifyKeys.has(k))) return;
+    if (isEntryDisqualifiedAsD1(anchorEntry) || !isSameOrAdjacentField(anchorEntry)) return;
+    const sig = [...unique].sort().join("|");
+    if (seenSignatures.has(sig) || considered.has(sig)) return;
+    considered.add(sig);
+    const { explicitSum, substantiveSum } = sumEvidenceCounts(unique, statsMap);
+    const heavy = substantiveSum > explicitSum || explicitSum === 0;
+    if (heavy && explicitSum <= maxExistingYExplicit) return;
+    candidates.push({ keys: unique, sig, explicitSum, substantiveSum, heavy });
+  };
+  for (const pkg of d1Combinations ?? []) {
+    const suppKeys = (pkg.supplemental_docs ?? []).map((s) => s.doc_key);
+    if (1 + suppKeys.length > maxDocsPerPack) continue;
+    consider([pkg.d1.doc_key, ...suppKeys], pkg.d1);
+    for (const alt of pkg.d1.same_coverage_alternative_details ?? []) {
+      consider([alt.doc_key, ...suppKeys], alt);
+    }
+    for (let i = 0; i < (pkg.supplemental_docs ?? []).length; i += 1) {
+      for (const alt of pkg.supplemental_docs[i].same_coverage_alternative_details ?? []) {
+        if (isEntryDisqualifiedAsD1(alt)) continue;
+        const swapped = [...suppKeys];
+        swapped[i] = alt.doc_key;
+        consider([pkg.d1.doc_key, ...swapped], pkg.d1);
+      }
+    }
+  }
+  candidates.sort((a, b) => {
+    if (b.explicitSum !== a.explicitSum) return b.explicitSum - a.explicitSum;
+    if (a.heavy !== b.heavy) return a.heavy ? 1 : -1;
+    if (a.substantiveSum !== b.substantiveSum) return a.substantiveSum - b.substantiveSum;
+    if (a.keys.length !== b.keys.length) return a.keys.length - b.keys.length;
+    return a.sig < b.sig ? -1 : a.sig > b.sig ? 1 : 0;
+  });
+  return candidates[0] ?? null;
+}
+
 /**
  * Deterministically select up to `maxPacks` distinct candidate packs (`1..3`
  * documents each) for independent blind full-text arbitration:
  * 1) Top `X` candidate (`x_verify`) when enabled (catches false substantive/CK X).
  * 2) Top cohesive `D1 + D2 (+ D3)` combinations (`y_combo`, `total_docs <= 3`).
- * 3) Optional alternative unpacking from `same_coverage_alternative_details` when
- *    a distinct non-disqualified same/adjacent-field patent shares the Rank-1 slot.
+ * 3) Evidence-hardness diversity slot when existing `y_combo` pack(s) are substantive-heavy.
+ * 4) Optional alternative unpacking from `same_coverage_alternative_details`.
  */
 export function selectArbitrationPacks({
   xDocuments = [],
@@ -130,8 +231,22 @@ export function selectArbitrationPacks({
   // 2. Cohesive Y combinations from D1-anchored cross-library pool (k <= 3).
   // Cap x_verify to 1 slot so multiple false X docs cannot starve y_combo, and
   // defer packages containing an already-queued x_verify doc.
+  const statsMap = buildDocEvidenceStats(xDocuments, d1Combinations);
+  const tryReserveExplicitSlot = () => {
+    if (!arbCfg.reserveExplicitEvidenceSlot || effectiveMaxPacks < 2) return;
+    if (packs.length !== effectiveMaxPacks - 1) return;
+    const existingY = packs.filter((p) => p.pack_type === "y_combo");
+    if (existingY.length === 0 || !existingY.every((p) => isSubstantiveHeavyKeys(p.candidate_doc_keys, statsMap))) return;
+    const maxExistingYExplicit = Math.max(...existingY.map((p) => sumEvidenceCounts(p.candidate_doc_keys, statsMap).explicitSum));
+    const pick = pickExplicitEvidenceCandidate({
+      d1Combinations, seenSignatures, xVerifyKeys, maxDocsPerPack, statsMap, maxExistingYExplicit,
+    });
+    if (pick) tryPush("y_combo", pick.keys);
+  };
   const deferredXDependent = [];
   for (const pkg of d1Combinations) {
+    if (packs.length >= effectiveMaxPacks) break;
+    tryReserveExplicitSlot();
     if (packs.length >= effectiveMaxPacks) break;
     if (pkg.total_docs > maxDocsPerPack) continue;
     const keys = [pkg.d1.doc_key, ...(pkg.supplemental_docs ?? []).map((s) => s.doc_key)];
@@ -147,6 +262,7 @@ export function selectArbitrationPacks({
     }
     tryPush("y_combo", keys);
   }
+  tryReserveExplicitSlot();
 
   // 3. Fallback to optimal Y combinations when D1 packages didn't fill slots.
   for (const combo of yCombinations) {
@@ -196,12 +312,14 @@ export function selectArbitrationPacks({
 
 /**
  * Zero-spoiler Phase-1 -> Phase-2 safety net for long patents:
- * Finds `[NNNN]` paragraph coordinates cited by earlier `patent-reader` rows
- * for `(doc_key, feature_id)` pairs that the blind arbiter marked `not_disclosed`
- * without already checking/rejecting those paragraph numbers.
+ * Finds `[NNNN]` paragraph coordinates cited by earlier `patent-reader` rows when:
+ * 1) The blind arbiter marked `(doc_key, feature_id)` as `not_disclosed` without
+ *    already checking/rejecting reader-cited paragraphs; OR
+ * 2) Multiple reader databases disagreed in `status` or cited paragraph sets for
+ *    an active `(doc_key, feature_id)` and those paragraphs were not yet checked.
  *
  * STRICT INVARIANT: returns paragraph coordinates ONLY — never leaks earlier
- * reader status, summary, equivalence_note, or verdict!
+ * reader status, database, summary, equivalence_note, or verdict!
  */
 export function computeBlindRecheckPrompts({
   db,
@@ -212,46 +330,87 @@ export function computeBlindRecheckPrompts({
   activeFeatureIdSet,
   docDisplayPnMap,
 }) {
-  const canonicalKeys = [...new Set(candidateDocKeys.map((dk) => resolveDocKey(db, caseId, claimNo, String(dk))))];
+  const canonicalKeys = [...new Set(candidateDocKeys.map((dk) => resolveDocKey(db, caseId, claimNo, String(dk))))].filter(Boolean);
+  if (canonicalKeys.length === 0) return [];
   const keySet = new Set(canonicalKeys);
-  const notDisclosedPairs = [];
+  const placeholders = canonicalKeys.map(() => "?").join(", ");
+  const allReaderRows = plainRows(db.prepare(`
+    SELECT doc_key, database, feature_id, status, paragraphs_json
+    FROM feature_evaluations
+    WHERE case_id = ? AND claim_no = ? AND doc_key IN (${placeholders})
+  `).all(caseId, claimNo, ...canonicalKeys));
+  if (allReaderRows.length === 0) return [];
+
+  const isParaChecked = (noteText, p) => {
+    const bare = p.replace(/[\[\]]/g, "");
+    if (noteText.includes(p)) return true;
+    if (!bare) return false;
+    return new RegExp(`(?<!\\d)${escapeRegExp(bare)}(?!\\d)`).test(noteText);
+  };
+
+  const verifiedByPair = new Map();
   for (const row of verifiedFeatures ?? []) {
     const resolved = resolveDocKey(db, caseId, claimNo, String(row.doc_key));
-    if (!keySet.has(resolved)) continue;
-    if (!activeFeatureIdSet.has(row.feature_id)) continue;
-    if (row.status !== "not_disclosed") continue;
-    notDisclosedPairs.push({ ...row, doc_key: resolved });
+    if (!keySet.has(resolved) || !activeFeatureIdSet.has(row.feature_id)) continue;
+    verifiedByPair.set(`${resolved}|${row.feature_id}`, { ...row, doc_key: resolved });
   }
-  if (notDisclosedPairs.length === 0) return [];
 
-  const selectReaderParas = db.prepare(`
-    SELECT paragraphs_json FROM feature_evaluations
-    WHERE case_id = ? AND claim_no = ? AND doc_key = ? AND feature_id = ?
-      AND status IN ('disclosed', 'disclosed_ck')
-  `);
+  const readerByPair = new Map();
+  for (const row of allReaderRows) {
+    if (!activeFeatureIdSet.has(row.feature_id)) continue;
+    const pairKey = `${row.doc_key}|${row.feature_id}`;
+    if (!readerByPair.has(pairKey)) readerByPair.set(pairKey, []);
+    readerByPair.get(pairKey).push(row);
+  }
 
-  const prompts = [];
-  for (const item of notDisclosedPairs) {
-    const readerRows = plainRows(selectReaderParas.all(caseId, claimNo, item.doc_key, item.feature_id));
-    if (readerRows.length === 0) continue;
-    const candidateParas = [...new Set(readerRows.flatMap((r) => parseJsonArray(r.paragraphs_json)).map(String).filter(Boolean))];
-    if (candidateParas.length === 0) continue;
-    const noteText = `${item.rejection_note || ""} ${item.evidence_quote_summary || ""}`;
-    const unchecked = candidateParas.filter((p) => {
-      const bare = p.replace(/[\[\]]/g, "");
-      if (noteText.includes(p)) return false;
-      if (!bare) return true;
-      const bareRe = new RegExp(`(?<!\\d)${escapeRegExp(bare)}(?!\\d)`);
-      return !bareRe.test(noteText);
-    });
-    if (unchecked.length > 0) {
-      prompts.push({
-        doc_key: item.doc_key,
-        display_pn: docDisplayPnMap.get(item.doc_key) ?? item.doc_key,
-        feature_id: item.feature_id,
-        check_paragraphs: unchecked,
+  const promptMap = new Map();
+  const addPromptParas = (docKey, featureId, paras) => {
+    if (paras.length === 0) return;
+    const pairKey = `${docKey}|${featureId}`;
+    if (!promptMap.has(pairKey)) {
+      promptMap.set(pairKey, {
+        doc_key: docKey,
+        display_pn: docDisplayPnMap.get(docKey) ?? docKey,
+        feature_id: featureId,
+        paras: new Set(),
       });
     }
+    const target = promptMap.get(pairKey).paras;
+    for (const p of paras) target.add(p);
+  };
+
+  // Pass 1: arbiter `not_disclosed` vs any reader `disclosed`/`disclosed_ck`.
+  for (const [pairKey, item] of verifiedByPair.entries()) {
+    if (item.status !== "not_disclosed") continue;
+    const rows = (readerByPair.get(pairKey) ?? []).filter((r) => r.status === "disclosed" || r.status === "disclosed_ck");
+    if (rows.length === 0) continue;
+    const candidateParas = [...new Set(rows.flatMap((r) => parseJsonArray(r.paragraphs_json)).map(String).filter(Boolean))];
+    const noteText = `${item.rejection_note || ""} ${item.evidence_quote_summary || ""}`;
+    addPromptParas(item.doc_key, item.feature_id, candidateParas.filter((p) => !isParaChecked(noteText, p)));
   }
-  return prompts;
+
+  // Pass 2: cross-DB disagreement in status or cited paragraph signatures.
+  for (const [pairKey, rows] of readerByPair.entries()) {
+    const distinctDbs = new Set(rows.map((r) => String(r.database ?? "")));
+    if (distinctDbs.size < 2) continue;
+    const statusSet = new Set(rows.map((r) => String(r.status ?? "")));
+    const paraSigSet = new Set(
+      rows.map((r) => [...new Set(parseJsonArray(r.paragraphs_json).map(String).filter(Boolean))].sort().join(",")),
+    );
+    if (statusSet.size <= 1 && paraSigSet.size <= 1) continue;
+    const candidateParas = [...new Set(rows.flatMap((r) => parseJsonArray(r.paragraphs_json)).map(String).filter(Boolean))];
+    if (candidateParas.length === 0) continue;
+    const arbRow = verifiedByPair.get(pairKey);
+    const checkedText = arbRow
+      ? [...(arbRow.paragraphs ?? []), arbRow.rejection_note || "", arbRow.evidence_quote_summary || ""].join(" ")
+      : "";
+    addPromptParas(rows[0].doc_key, rows[0].feature_id, candidateParas.filter((p) => !isParaChecked(checkedText, p)));
+  }
+
+  return [...promptMap.values()].map(({ doc_key, display_pn, feature_id, paras }) => ({
+    doc_key,
+    display_pn,
+    feature_id,
+    check_paragraphs: [...paras],
+  }));
 }

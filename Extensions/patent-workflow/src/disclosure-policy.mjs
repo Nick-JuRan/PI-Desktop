@@ -3,6 +3,7 @@
  * disclosure-mode taxonomy, citation hygiene, and deterministic X/Y/A
  * evaluation validation.
  */
+import { resolveRequiredCoverFeatures } from "./claim-graph.mjs";
 import { WORKFLOW_CONFIG } from "./config.mjs";
 import { fail } from "./errors.mjs";
 
@@ -17,11 +18,13 @@ const PROBLEM_ALIGNMENT_SET = new Set(PROBLEM_ALIGNMENTS);
 const D1_FITNESS_SET = new Set(D1_FITNESS_LEVELS);
 const CONTROL_CHAR_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F]/g;
 
+const MAX_QUOTE_LENGTH = 400;
+
 /**
  * Validate optional examiner document-level suitability profile (`doc_profile`).
- * Omitted/null profiles degrade to `"unknown"` defaults for backward compatibility.
+ * Omitted/null profiles degrade to `"unknown"` defaults unless `requireExplicit` is true.
  */
-export function validateDocProfile(rawProfile) {
+export function validateDocProfile(rawProfile, { requireExplicit = false } = {}) {
   const defaults = {
     field_proximity: "unknown",
     problem_alignment: "unknown",
@@ -29,6 +32,15 @@ export function validateDocProfile(rawProfile) {
     combination_barriers: "",
   };
   if (rawProfile === undefined || rawProfile === null) {
+    if (requireExplicit) {
+      return {
+        value: defaults,
+        violations: [{
+          rule: "MISSING_DOC_PROFILE",
+          detail: "doc_profile is required for valuable evaluations with explicit field_proximity, problem_alignment, and d1_fitness (cannot be omitted or 'unknown').",
+        }],
+      };
+    }
     return { value: defaults, violations: [] };
   }
   if (!isPlainObject(rawProfile)) {
@@ -51,7 +63,15 @@ export function validateDocProfile(rawProfile) {
     }
   }
   const readEnum = (field, allowedSet) => {
-    if (rawProfile[field] === undefined || rawProfile[field] === null || rawProfile[field] === "") return "unknown";
+    if (rawProfile[field] === undefined || rawProfile[field] === null || rawProfile[field] === "") {
+      if (requireExplicit) {
+        violations.push({
+          rule: "INCOMPLETE_DOC_PROFILE",
+          detail: `doc_profile.${field} must be explicitly set (not 'unknown') for valuable evaluations.`,
+        });
+      }
+      return "unknown";
+    }
     const val = typeof rawProfile[field] === "string" ? rawProfile[field].trim().toLowerCase() : "";
     if (!allowedSet.has(val)) {
       violations.push({
@@ -59,6 +79,12 @@ export function validateDocProfile(rawProfile) {
         detail: `doc_profile.${field} must be one of [${[...allowedSet].join(", ")}]; got '${String(rawProfile[field])}'.`,
       });
       return "unknown";
+    }
+    if (requireExplicit && val === "unknown") {
+      violations.push({
+        rule: "INCOMPLETE_DOC_PROFILE",
+        detail: `doc_profile.${field} must be explicitly set (not 'unknown') for valuable evaluations.`,
+      });
     }
     return val;
   };
@@ -385,11 +411,11 @@ export function validateAndComputeEvaluation({ targetFeatures, allFeatureIds, ev
   const targetIds = targetFeatures.map((f) => String(f.feature_id));
   const ckSet = preSearchCkIds instanceof Set ? preSearchCkIds : new Set(preSearchCkIds ?? []);
   const activeTargetIds = targetIds.filter((id) => !ckSet.has(id));
-  const rawInventive = targetFeatures
-    .filter((f) => Number(f.is_inventive_point) === 1 && !ckSet.has(String(f.feature_id)))
-    .map((f) => String(f.feature_id));
-  // Match set-cover.mjs: if no active inventive points are marked, treat all active target features as inventive.
-  const inventiveSet = new Set(rawInventive.length > 0 ? rawInventive : activeTargetIds);
+  const activeTargetFeatures = targetFeatures.filter((f) => !ckSet.has(String(f.feature_id)));
+  // Any active non-`.0`, non-`certain_ck` feature classifies as Y; disclosing only `.0` preamble stays A.
+  const inventiveSet = new Set(
+    resolveRequiredCoverFeatures(activeTargetFeatures).map((f) => String(f.feature_id)),
+  );
   const seen = new Set();
   const violations = [];
   const normalized = [];
@@ -419,6 +445,14 @@ export function validateAndComputeEvaluation({ targetFeatures, allFeatureIds, ev
     }
 
     const summary = readOptionalStringField(entry, "summary", fid, violations);
+    const quote = readOptionalStringField(entry, "quote", fid, violations).replace(CONTROL_CHAR_RE, "").trim();
+    if (quote.length > MAX_QUOTE_LENGTH) {
+      violations.push({
+        feature_id: fid,
+        rule: "INVALID_QUOTE",
+        detail: `quote on feature '${fid}' exceeds ${MAX_QUOTE_LENGTH} characters.`,
+      });
+    }
     const commonKnowledge = readOptionalStringField(entry, "common_knowledge", fid, violations);
     const rawMode = readOptionalStringField(entry, "disclosure_mode", fid, violations);
     const equivalenceNote = readOptionalStringField(entry, "equivalence_note", fid, violations);
@@ -435,11 +469,11 @@ export function validateAndComputeEvaluation({ targetFeatures, allFeatureIds, ev
 
     if (status === "not_disclosed") {
       const hasNonEmptyParagraphs = paragraphsProvided && (paragraphsIsArray ? rawParagraphs.length > 0 : Boolean(String(rawParagraphs).trim()));
-      if (hasNonEmptyParagraphs || summary || commonKnowledge) {
+      if (hasNonEmptyParagraphs || summary || commonKnowledge || quote) {
         violations.push({
           feature_id: fid,
           rule: "NOT_DISCLOSED_MUST_BE_EMPTY",
-          detail: `not_disclosed feature '${fid}' must have empty paragraphs, summary, and common_knowledge.`,
+          detail: `not_disclosed feature '${fid}' must have empty paragraphs, quote, summary, and common_knowledge.`,
         });
       }
       if (equivalenceNote) {
@@ -461,6 +495,7 @@ export function validateAndComputeEvaluation({ targetFeatures, allFeatureIds, ev
         status,
         disclosure_mode: "",
         paragraphs: [],
+        quote: "",
         summary: "",
         equivalence_note: "",
         common_knowledge: "",
@@ -569,6 +604,7 @@ export function validateAndComputeEvaluation({ targetFeatures, allFeatureIds, ev
       status,
       disclosure_mode: disclosureMode,
       paragraphs,
+      quote,
       summary,
       equivalence_note: equivalenceNote,
       common_knowledge: commonKnowledge,

@@ -1,10 +1,11 @@
 import { loadArbiterReboundSignals } from "./arbiter-handlers.mjs";
 import { computeEffectiveCover, formatScopeFeature, loadClaimScope, splitGapsByClaimScope } from "./claim-scope.mjs";
-import { isDisqualifiedAsPrimaryD1, WORKFLOW_CONFIG } from "./config.mjs";
+import { getDatabasePolicy, isDisqualifiedAsPrimaryD1, WORKFLOW_CONFIG } from "./config.mjs";
 import { plainRow, plainRows, withImmediateTransaction } from "./db.mjs";
 import { fail } from "./errors.mjs";
 import { normalizeDatabase } from "./normalize.mjs";
 import { compileSearchQuery } from "./query-compiler.mjs";
+import { computeKnowledgeUtilization, computeRoundNovelty, diagnoseQueryAdjustment } from "./search-telemetry.mjs";
 import {
   ADAPTIVE_EXTENSION_ROUNDS,
   buildAdaptiveFeedback,
@@ -25,9 +26,24 @@ function parseJsonArray(text) {
   }
 }
 
+function loadSearchElements(db, caseId, claimNo) {
+  return plainRows(db.prepare("SELECT * FROM search_elements WHERE case_id = ? AND claim_no = ? ORDER BY element_no ASC").all(caseId, claimNo)).map((e) => ({
+    element_no: e.element_no, name: e.name, source_claims: parseJsonArray(e.source_claims_json), priority: e.priority || "core",
+    ipc: parseJsonArray(e.ipc_json), cpc: parseJsonArray(e.cpc_json), keywords_zh: parseJsonArray(e.keywords_zh_json),
+    keywords_en: parseJsonArray(e.keywords_en_json), keyword_units: parseJsonArray(e.keyword_units_json), search_patterns: parseJsonArray(e.search_patterns_json),
+  }));
+}
+
+function maybeDiagnoseQuery(database, query, totalHits) {
+  return (totalHits === 0 || totalHits >= WORKFLOW_CONFIG.shardingAndStop.maxRetainedHits)
+    ? diagnoseQueryAdjustment({ query, totalHits, isChineseDb: getDatabasePolicy(database)?.language !== "en" })
+    : null;
+}
+
 function assertCaseExists(db, caseId) {
-  const row = plainRow(db.prepare("SELECT case_id FROM cases WHERE case_id = ?").get(caseId));
-  if (!row) fail("CASE_NOT_FOUND", `Case '${caseId}' does not exist. Run patent-splitter first.`);
+  if (!plainRow(db.prepare("SELECT case_id FROM cases WHERE case_id = ?").get(caseId))) {
+    fail("CASE_NOT_FOUND", `Case '${caseId}' does not exist. Run patent-splitter first.`);
+  }
 }
 
 function loadExistingClassCodes(db, caseId, claimNo) {
@@ -125,10 +141,7 @@ function loadBatchFeedbackRows(db, caseId, claimNo, database, round = null, { in
       `).all(caseId, claimNo, database),
     );
   return rows.map((b) => ({
-    round: b.round,
-    shard_index: b.shard_index,
-    batch_id: b.batch_id,
-    status: b.status,
+    round: b.round, shard_index: b.shard_index, batch_id: b.batch_id, status: b.status,
     doc_count: parseJsonArray(b.docs_json).length,
     search_direction: String(b.search_direction || "").trim(),
     term_hints_zh: parseJsonArray(b.term_hints_zh_json).map((v) => String(v ?? "").trim()).filter(Boolean),
@@ -255,26 +268,9 @@ export function handleSearchCoord(db, args) {
     const database = args.database ? normalizeDatabase(args.database) : null;
     const caseRow = plainRow(db.prepare("SELECT * FROM cases WHERE case_id = ?").get(caseId));
     if (!caseRow) fail("CASE_NOT_FOUND", `Case '${caseId}' not found.`);
-    const baseline = plainRow(
-      db.prepare("SELECT element_id, reference_kind FROM semantic_baselines WHERE case_id = ? AND claim_no = ?").get(caseId, claimNo),
-    );
-    const analysisRow = plainRow(
-      db.prepare("SELECT algorithm_flow, pre_search_ck_json FROM claim_analyses WHERE case_id = ? AND claim_no = ?").get(caseId, claimNo),
-    );
-    const elements = plainRows(
-      db.prepare("SELECT * FROM search_elements WHERE case_id = ? AND claim_no = ? ORDER BY element_no ASC").all(caseId, claimNo),
-    ).map((e) => ({
-      element_no: e.element_no,
-      name: e.name,
-      source_claims: parseJsonArray(e.source_claims_json),
-      priority: e.priority || "core",
-      ipc: parseJsonArray(e.ipc_json),
-      cpc: parseJsonArray(e.cpc_json),
-      keywords_zh: parseJsonArray(e.keywords_zh_json),
-      keywords_en: parseJsonArray(e.keywords_en_json),
-      keyword_units: parseJsonArray(e.keyword_units_json),
-      search_patterns: parseJsonArray(e.search_patterns_json),
-    }));
+    const baseline = plainRow(db.prepare("SELECT element_id, reference_kind FROM semantic_baselines WHERE case_id = ? AND claim_no = ?").get(caseId, claimNo));
+    const analysisRow = plainRow(db.prepare("SELECT algorithm_flow, pre_search_ck_json FROM claim_analyses WHERE case_id = ? AND claim_no = ?").get(caseId, claimNo));
+    const elements = loadSearchElements(db, caseId, claimNo);
     const scope = loadClaimScope(db, caseId, claimNo);
     const docs = loadEvaluatedDocs(db, caseId, claimNo);
     const arbiterSignals = loadArbiterReboundSignals(db, caseId, claimNo, database);
@@ -331,32 +327,23 @@ export function handleSearchCoord(db, args) {
       })()
       : null;
 
+    const knowledgeUtilization = database
+      ? computeKnowledgeUtilization({ elements, rounds: previousRounds, isChineseDb: getDatabasePolicy(database)?.language !== "en" })
+      : null;
+
     return {
-      ok: true,
-      case_id: caseId,
-      claim_no: claimNo,
-      target_claims: scope.target_claims,
-      algorithm_flow: analysisRow?.algorithm_flow || "",
-      pre_search_ck: parseJsonArray(analysisRow?.pre_search_ck_json),
-      database,
-      title: caseRow.title,
-      application_number: caseRow.application_number,
-      applicant: caseRow.applicant || "",
-      inventor: caseRow.inventor || "",
-      applicant_tokens: splitPartyTokens(caseRow.applicant),
-      inventor_tokens: splitPartyTokens(caseRow.inventor),
+      ok: true, case_id: caseId, claim_no: claimNo, target_claims: scope.target_claims,
+      algorithm_flow: analysisRow?.algorithm_flow || "", pre_search_ck: parseJsonArray(analysisRow?.pre_search_ck_json),
+      database, title: caseRow.title, application_number: caseRow.application_number,
+      applicant: caseRow.applicant || "", inventor: caseRow.inventor || "",
+      applicant_tokens: splitPartyTokens(caseRow.applicant), inventor_tokens: splitPartyTokens(caseRow.inventor),
       cutoff_date: caseRow.cutoff_date,
       baseline: baseline ? { element_id: baseline.element_id, reference_kind: baseline.reference_kind } : null,
-      elements,
-      target_features: scope.evaluation_features.map(formatScopeFeature),
-      current_x_docs: xDocs,
-      current_y_docs: yDocs,
-      optimal_y_combinations: cover.best_combinations,
-      gaps: combinedGaps,
-      independent_gaps: split.independent_gaps,
-      dependent_gaps: split.dependent_gaps,
-      arbiter_rebound: arbiterSignals,
-      previous_rounds: previousRounds,
+      elements, target_features: scope.evaluation_features.map(formatScopeFeature),
+      current_x_docs: xDocs, current_y_docs: yDocs, optimal_y_combinations: cover.best_combinations,
+      gaps: combinedGaps, independent_gaps: split.independent_gaps, dependent_gaps: split.dependent_gaps,
+      arbiter_rebound: arbiterSignals, previous_rounds: previousRounds,
+      ...(knowledgeUtilization ? { knowledge_utilization: knowledgeUtilization } : {}),
       ...(previousReaderFeedback ? { previous_reader_feedback: previousReaderFeedback } : {}),
     };
   }
@@ -522,6 +509,7 @@ export function handleSearchCoord(db, args) {
       return false;
     });
 
+    const queryPrescriptions = maybeDiagnoseQuery(database, query, totalHits);
     return {
       ok: true,
       case_id: caseId,
@@ -530,6 +518,7 @@ export function handleSearchCoord(db, args) {
       round,
       session_id: sessionId,
       shard_plan: plan,
+      ...(queryPrescriptions ? { query_adjustment_prescriptions: queryPrescriptions } : {}),
       ...(idempotentReturn ? { idempotent: true } : {}),
       warnings,
     };
@@ -546,7 +535,7 @@ export function handleSearchCoord(db, args) {
 
     const roundRow = plainRow(
       db.prepare(`
-        SELECT shard_count, total_hits, recommended_action FROM search_rounds
+        SELECT shard_count, total_hits, query, recommended_action FROM search_rounds
         WHERE case_id = ? AND claim_no = ? AND database = ? AND round = ?
       `).get(caseId, claimNo, database, round),
     );
@@ -637,6 +626,10 @@ export function handleSearchCoord(db, args) {
       term_hints_zh: parseJsonArray(s.term_hints_zh_json),
       term_hints_en: parseJsonArray(s.term_hints_en_json),
     }));
+    const elements = loadSearchElements(db, caseId, claimNo);
+    const roundNovelty = computeRoundNovelty(db, { caseId, claimNo, database, round });
+    const knowledgeUtilization = computeKnowledgeUtilization({ elements, rounds: allRounds, isChineseDb: getDatabasePolicy(database)?.language !== "en" });
+    const queryPrescriptions = maybeDiagnoseQuery(database, roundRow.query, Number(roundRow.total_hits));
     const adaptiveFeedback = buildAdaptiveFeedback({
       currentRound: round,
       maxRounds,
@@ -655,6 +648,9 @@ export function handleSearchCoord(db, args) {
       existingClassCodes: loadExistingClassCodes(db, caseId, claimNo),
       hasApplicantOrInventor,
       usedExtraFilterPaIn,
+      roundNovelty,
+      knowledgeUtilization,
+      queryPrescriptions,
     });
 
     return {
@@ -696,6 +692,9 @@ export function handleSearchCoord(db, args) {
       search_directions: searchDirections,
       stop_decision: stopDecision,
       adaptive_feedback: adaptiveFeedback,
+      round_novelty: roundNovelty,
+      knowledge_utilization: knowledgeUtilization,
+      ...(queryPrescriptions ? { query_adjustment_prescriptions: queryPrescriptions } : {}),
     };
   }
 

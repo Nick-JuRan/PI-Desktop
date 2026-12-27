@@ -1,3 +1,4 @@
+import { checkClaimFeatureCoverage, parseParentClaimRefs } from "./claim-graph.mjs";
 import {
   GIST_LEAK_RE,
   validateAndComputeEvaluation,
@@ -351,6 +352,8 @@ export function validateFeatureCharter({ claims, submittedClaims }) {
     }
     submittedNos.add(claimNo);
 
+    const claimText = claimMap.get(claimNo).claim_text;
+    const parsedParents = parseParentClaimRefs(claimText, claimNo);
     const parentClaimNo = sc.parent_claim_no === undefined || sc.parent_claim_no === null
       ? null
       : Number(sc.parent_claim_no);
@@ -361,26 +364,100 @@ export function validateFeatureCharter({ claims, submittedClaims }) {
       });
     }
 
+    const hasExplicitParentNos = sc.parent_claim_nos !== undefined && sc.parent_claim_nos !== null;
+    const submittedParentNos = [];
+    if (hasExplicitParentNos) {
+      if (!Array.isArray(sc.parent_claim_nos)) {
+        violations.push({
+          rule: "INVALID_PARENT_CLAIM",
+          detail: `claim ${claimNo} parent_claim_nos must be an array of integers.`,
+        });
+      } else {
+        const seenParents = new Set();
+        for (const rawP of sc.parent_claim_nos) {
+          const p = Number(rawP);
+          if (!Number.isSafeInteger(p) || !claimMap.has(p) || p >= claimNo) {
+            violations.push({
+              rule: "INVALID_PARENT_CLAIM",
+              detail: `claim ${claimNo} has invalid parent_claim_nos entry=${rawP}.`,
+            });
+          } else if (!seenParents.has(p)) {
+            seenParents.add(p);
+            submittedParentNos.push(p);
+          }
+        }
+        submittedParentNos.sort((a, b) => a - b);
+      }
+    }
+
+    let resolvedParentClaimNos = hasExplicitParentNos
+      ? [...submittedParentNos]
+      : (parentClaimNo !== null && claimMap.has(parentClaimNo) && parentClaimNo < claimNo ? [parentClaimNo] : []);
+
+    if (parsedParents.length > 0) {
+      if (parentClaimNo === null && !hasExplicitParentNos) {
+        violations.push({
+          rule: "PARENT_CLAIM_MISMATCH",
+          detail: `claim ${claimNo} text references parent claim(s) [${parsedParents.join(", ")}] but neither parent_claim_no nor parent_claim_nos was provided.`,
+        });
+      } else if (parentClaimNo !== null && !hasExplicitParentNos) {
+        if (!parsedParents.includes(parentClaimNo)) {
+          violations.push({
+            rule: "PARENT_CLAIM_MISMATCH",
+            detail: `claim ${claimNo} parent_claim_no=${parentClaimNo} does not match parent claim(s) [${parsedParents.join(", ")}] referenced in claim text.`,
+          });
+        } else {
+          resolvedParentClaimNos = [...parsedParents];
+        }
+      } else if (hasExplicitParentNos) {
+        const submittedSet = new Set(submittedParentNos);
+        const omitted = parsedParents.filter((p) => !submittedSet.has(p));
+        if (omitted.length > 0) {
+          violations.push({
+            rule: "PARENT_CLAIM_MISMATCH",
+            detail: `claim ${claimNo} parent_claim_nos omits referenced parent claim(s) [${omitted.join(", ")}] from claim text.`,
+          });
+        } else if (parentClaimNo !== null && !submittedSet.has(parentClaimNo)) {
+          violations.push({
+            rule: "PARENT_CLAIM_MISMATCH",
+            detail: `claim ${claimNo} parent_claim_no=${parentClaimNo} is not included in parent_claim_nos [${submittedParentNos.join(", ")}].`,
+          });
+        }
+      }
+    } else if (
+      hasExplicitParentNos
+      && parentClaimNo !== null
+      && claimMap.has(parentClaimNo)
+      && parentClaimNo < claimNo
+      && !resolvedParentClaimNos.includes(parentClaimNo)
+    ) {
+      resolvedParentClaimNos = [...new Set([parentClaimNo, ...resolvedParentClaimNos])].sort((a, b) => a - b);
+    }
+
+    const effectiveParentClaimNo = resolvedParentClaimNos.length > 0
+      ? (parentClaimNo !== null && resolvedParentClaimNos.includes(parentClaimNo) ? parentClaimNo : resolvedParentClaimNos[0])
+      : parentClaimNo;
+
     const features = sc.features;
     if (!Array.isArray(features) || features.length === 0) {
       violations.push({ rule: "EMPTY_FEATURES", detail: `claim ${claimNo} must have at least one feature.` });
       continue;
     }
-    if (parentClaimNo !== null && features.length < 2) {
+    if (effectiveParentClaimNo !== null && features.length < 2) {
       violations.push({
         rule: "EMPTY_DEPENDENT_FEATURES",
         detail: `Dependent claim ${claimNo} must include at least its reference preamble (${claimNo}.0) and one additional limitation (${claimNo}.1).`,
       });
     }
-    if (parentClaimNo !== null && features[0]?.is_inventive_point === true) {
+    if (effectiveParentClaimNo !== null && features[0]?.is_inventive_point === true) {
       violations.push({
         rule: "INVALID_DEPENDENT_PREAMBLE",
         detail: `Dependent claim ${claimNo} reference preamble (${claimNo}.0) must have is_inventive_point=false.`,
       });
     }
 
-    const normalizedClaimText = collapseWhitespace(claimMap.get(claimNo).claim_text);
-    const strippedClaimText = stripWhitespace(claimMap.get(claimNo).claim_text);
+    const normalizedClaimText = collapseWhitespace(claimText);
+    const strippedClaimText = stripWhitespace(claimText);
     for (let i = 0; i < features.length; i += 1) {
       const f = features[i];
       const expectedId = `${claimNo}.${i}`;
@@ -419,12 +496,23 @@ export function validateFeatureCharter({ claims, submittedClaims }) {
       rows.push({
         feature_id: featureId || expectedId,
         claim_no: claimNo,
-        parent_claim_no: parentClaimNo,
+        parent_claim_no: effectiveParentClaimNo,
+        parent_claim_nos: resolvedParentClaimNos,
         feature_order: i,
         is_inventive_point: f?.is_inventive_point === true ? 1 : 0,
         verbatim_text: verbatim,
         gist,
         semantic_spec: specCheck.value,
+      });
+    }
+
+    const cov = checkClaimFeatureCoverage(claimText, features);
+    if (!cov.ok) {
+      violations.push({
+        rule: "INCOMPLETE_CLAIM_COVERAGE",
+        detail: `claim ${claimNo} features cover only ${(cov.coverage_ratio * 100).toFixed(1)}% of claim text or omit substantive limitation(s).`,
+        coverage_ratio: cov.coverage_ratio,
+        missing_snippets: cov.missing_snippets,
       });
     }
   }

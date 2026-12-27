@@ -22,25 +22,47 @@ transactions and deterministic validation/reduction logic.
 - **Architecture boundary**: This plugin-private workflow SQLite database is
   completely isolated from Rust `host-core`'s PI-Desktop application SQLite
   database (`pi.sqlite`).
-- **Schema v6 (`v0.5.0`)**: Extends Schema v5 (`search_elements.{keyword_units_json,
-  source_claims_json, priority}`, `claim_analyses.{target_claims_json,
-  algorithm_flow, pre_search_ck_json}`, `verified_class_codes`,
-  `claim_features.semantic_spec_json`, `patent_documents.owner_batch`,
-  `reader_batches`, `feature_ck_assessments`, and
-  `feature_evaluations.{disclosure_mode, equivalence_note, gap_note}`) with
-  `search_elements.search_patterns_json`,
-  `patent_documents.{unavailable_databases_json, field_proximity,
-  problem_alignment, d1_fitness, combination_barriers}`, and tables
+- **Schema v7 (`v0.6.0`)**: Extends Schema v6 with `cases.{filing_date,
+  priority_dates_json, publication_date}`,
+  `claim_features.parent_claim_nos_json`,
+  `patent_documents.irrelevant_databases_json`, and
+  `feature_evaluations.quote`, alongside `search_elements.{keyword_units_json,
+  search_patterns_json, source_claims_json, priority}`,
+  `claim_analyses.{target_claims_json, algorithm_flow, pre_search_ck_json}`,
+  `verified_class_codes`, `claim_features.semantic_spec_json`,
+  `patent_documents.{owner_batch, unavailable_databases_json,
+  field_proximity, problem_alignment, d1_fitness, combination_barriers}`,
+  `reader_batches`, `feature_ck_assessments`,
+  `feature_evaluations.{disclosure_mode, equivalence_note, gap_note}`, and
   `arbitration_packs` / `arbitration_verdicts` (with indexes
   `idx_arb_packs_case` and `idx_arb_verdicts_case`), with idempotent
-  `v1/v2/v3/v4/v5 -> v6` migrations and legacy `unavailable_databases_json`
-  backfill executed inside `BEGIN IMMEDIATE` on open.
+  `v1/v2/v3/v4/v5/v6 -> v7` migrations and legacy `unavailable_databases_json` /
+  `irrelevant_databases_json` / `parent_claim_nos_json` backfill executed
+  inside `BEGIN IMMEDIATE` on open.
+- **New v0.6.0 modules**:
+  - `src/citation-grounding.mjs` — read-only verifier against the shared
+    `fusion-search` `grounding.sqlite` (`fulltext_grounding`) cache.
+  - `src/application-parser.mjs` — zero-dependency `.txt`/`.md`/`.xml`/`.html`/`.htm`/`.docx`
+    parser (with PKZIP zip-bomb guards), structured date calculation,
+    claim-numbering continuity, and anti-truncation guards.
+  - `src/claim-graph.mjs` — multi-dependent claim reference parser
+    (`parent_claim_nos[]`), verbatim feature coverage gate, branch expansion,
+    and active non-`.0` Set-Cover target resolver.
+  - `src/search-telemetry.mjs` — `computeKnowledgeUtilization`,
+    `computeRoundNovelty`, and AST `diagnoseQueryAdjustment` prescriptions.
 - **Declarative JSON configuration (`config/`)**: Centralizes database
-  capabilities & aliases, sharding/stop thresholds, reader lease TTLs,
-  query-compiler caps, Set-Cover/D1-profile scoring weights, arbitration
-  parameters, summary truncation budgets (`config/workflow-policy.json`), and
-  linguistic/technical-hyphen lexicons (`config/term-lexicon.json`) loaded via
-  deeply frozen accessors in `src/config.mjs`.
+  capabilities & aliases (incl. `fullTextPriority`), sharding/stop thresholds
+  (incl. `softTruncatedMaxHits`, `truncatedReadMaxPages`,
+  `lowNoveltyThreshold`, `minSampleForOverlapWarning`,
+  `minExhaustedPageCoverageRatio`), reader lease TTLs (incl.
+  `requireExplicitDocProfile`, `highSimValIrrelevantThreshold`,
+  `minHighSimIrrelevantReasonLength`), `applicationIngestion`, `claimCharter`,
+  `citationGrounding`, query-compiler caps, Set-Cover/D1-profile scoring
+  weights (`unknown = 0`), arbitration parameters (incl.
+  `reserveExplicitEvidenceSlot`), summary truncation budgets
+  (`config/workflow-policy.json`), and linguistic/technical-hyphen lexicons
+  (`config/term-lexicon.json`) loaded via deeply frozen accessors in
+  `src/config.mjs`.
 - PRAGMAs: `journal_mode = WAL`, `synchronous = NORMAL`,
   `busy_timeout = 10000`, `foreign_keys = ON`, `temp_store = MEMORY`.
 - All writes run inside `BEGIN IMMEDIATE` transactions with bounded busy
@@ -54,7 +76,7 @@ transactions and deterministic validation/reduction logic.
 
 | Tool | Actions | Role |
 | --- | --- | --- |
-| `pw_application` | `save_application`, `get_application`, `list_cases` | `patent-splitter` and readers of claim/spec slices |
+| `pw_application` | `save_application`, `import_application_file`, `get_application`, `list_cases` | `patent-splitter` and readers of claim/spec slices |
 | `pw_analysis` | `save_analysis`, `get_analysis`, `save_classifications`, `save_keywords`, `save_feature_ck_assessments` | `patent-analyst` (pre-search + Stage-2 CK reassessment), `patent-classifier`, `patent-keyworder`, `patent-claim-charter` (Stage-1 CK binding) |
 | `pw_charter` | `save_feature_charter`, `get_feature_charter` | `patent-claim-charter` (Step 3 only; 4c merge retired) |
 | `pw_search_coord` | `save_baseline`, `get_baseline`, `get_search_context`, `compile_query`, `record_search_round`, `get_round_summary`, `finish_library` | `patent-searcher` |
@@ -133,18 +155,75 @@ transactions and deterministic validation/reduction logic.
   sibling leases, and `finish_reader_batch` hands off cross-batch merged reading
   docs to open siblings (preventing deadlocks) or releases only that batch's
   orphan leases without disturbing sibling batches.
-- **Tiered cross-library `unavailable` rescue & applicant/inventor tracking**:
+- **Deterministic application ingestion & date/anti-truncation guards (`src/application-parser.mjs`)**:
+  `pw_application(import_application_file)` deterministically parses local
+  `.txt`/`.md`/`.xml`/`.html`/`.htm`/`.docx` files (pure Node `zlib` PKZIP
+  extraction with zip-bomb cap) to avoid long-spec output truncation.
+  Structured `filing_date`, `priority_dates[]`, and `publication_date` compute
+  `cutoff_date = min(priority_dates, filing_date)` and reject mismatches
+  (`CUTOFF_DATE_MISMATCH`), publication-date leakage
+  (`CUTOFF_DATE_IS_PUBLICATION_DATE`), future dates (`FUTURE_CUTOFF_DATE`), and
+  unextracted earlier priority dates (`UNEXTRACTED_EARLIER_PRIORITY_DATE`).
+  Claim continuity enforces `1..maxNo` unless listed in `cancelled_claims`
+  (`NON_CONTIGUOUS_CLAIMS`), and prose truncation markers (`……`, `...`,
+  `（略）`) are rejected (`TRUNCATED_APPLICATION_TEXT`) while math sequences
+  (`1, 2, ..., n`) stay allowed.
+- **Claim coverage gate & multi-dependent claim graph (`src/claim-graph.mjs`)**:
+  `save_feature_charter` enforces verbatim full-claim coverage
+  (`INCOMPLETE_CLAIM_COVERAGE`, default `>= 90%`, no uncovered run `>= 12` Han
+  or `>= 24` Latin chars) and validates `parent_claim_nos[]` against parsed
+  claim references (`PARENT_CLAIM_MISMATCH`), auto-upgrading compatible scalar
+  `parent_claim_no`. Dependent claims with multiple parents expand every
+  dependency branch (`partially_refuted` when only a subset of branches closes,
+  never falsely setting `all_target_claims_refuted` /
+  `all_target_claims_closed`). `resolveRequiredCoverFeatures` keeps every
+  active non-`.0`, non-`certain_ck` feature in Set-Cover regardless of
+  `is_inventive_point` (which now acts as a ranking tie-breaker).
+- **Cross-plugin citation grounding (`src/citation-grounding.mjs`)**: Both
+  `pw_reader_coord(record_evaluation)` and `pw_arbiter(submit_arbitration)`
+  accept optional `quote` (<=400 chars) and lazily open `grounding.sqlite`
+  (`{ readOnly: true }`) populated by `local.fusion-search >= 0.7.4` to reject
+  `FULL_TEXT_NOT_FETCHED` (when sibling docs are cached),
+  `PARAGRAPH_NOT_FOUND_IN_DOC`, `CITATION_POINTS_TO_HEADING`,
+  `CROSS_DOC_CITATION_MISMATCH` (paragraph, `quote`, or zero-overlap summary
+  matching a sibling doc), and `QUOTE_NOT_FOUND_IN_PARAGRAPH`. Gracefully skips
+  (`checked: false`) when neither target nor sibling is cached.
+- **Tiered cross-library `unavailable` & `irrelevant` rescue + applicant/inventor tracking**:
   Failed full-text attempts are tracked per database in
-  `unavailable_databases_json` (`full_text`: `CNTXT`/`ENTXT`/`ENTXTC` vs
-  `abstract_only`: `DWPI`/`VEN`), so `DWPI`/`VEN` `FULL_TEXT_UNAVAILABLE`
+  `unavailable_databases_json` and irrelevant verdicts in
+  `irrelevant_databases_json` (`full_text`: `CNTXT`/`ENTXTC`/`ENTXT` vs
+  `abstract_only`: `DWPI`/`VEN`). `DWPI`/`VEN` `unavailable` or `irrelevant`
   never blocks full-text databases from rescuing the document
-  (`rescued_from_unavailable: true` and `mergeDocClusters` preserving a live
-  full-text `reading` lease over an `abstract_only` `unavailable` row), while
-  shared `irrelevant` verdicts still skip across all five databases.
-  `get_search_context` exposes `applicant`, `inventor`, `applicant_tokens`,
-  and `inventor_tokens` alongside `search_patterns` and `arbiter_rebound`, and
-  `buildAdaptiveFeedback` recommends `/PA`/`/IN` self-collision tracking when
-  `xDocsCount === 0`.
+  (`rescued_from_unavailable: true`, `rescued_from_irrelevant: true` with
+  `rescue_reason: "abstract_only_tier"`), while Arbiter Rebound also reopens
+  eligible pre-cutoff `irrelevant` docs (`rescue_reason: "arbiter_rebound"`).
+  High-`sim_val` (`>= 0.75` normalized from `0..1` or `0..100`) `irrelevant`
+  verdicts require a concrete `>= 12`-char non-placeholder reason
+  (`INSUFFICIENT_IRRELEVANT_REASON`). `mergeDocClusters` preserves live
+  full-text `reading` leases over `abstract_only` `unavailable`/`irrelevant`
+  rows and copies `quote` during merges.
+- **Database precedence, mandatory explicit `doc_profile`, soft truncation & search telemetry (`v0.6.0`)**:
+  `record_evaluation(outcome: "valuable")` requires explicit non-`"unknown"`
+  `doc_profile` (`MISSING_DOC_PROFILE` / `INCOMPLETE_DOC_PROFILE`); legacy
+  migrated `"unknown"` profiles score `0`. `compareDatabasePrecedence` promotes
+  `evaluated_database` and `doc_profile` from `abstract_only` to `full_text`
+  and prefers native full-text DBs (`CNTXT` on `CN`, `ENTXT` on non-`CN`
+  following `fullTextPriority`). `computeShardPlan` soft-truncates `400..800`
+  hits as `dispatch_readers_truncated` (`truncated_top_400: true`, 1 shard
+  reading pages `1..10`) and reserves `narrow_query` for `> 800` hits;
+  `finish_shard` guards low-coverage `exhausted` scans with `0` reads and empty
+  `reason` (`INCOMPLETE_SHARD_SCAN`, emitting `scan_warnings` otherwise).
+  `buildAdaptiveFeedback` reports `round_novelty` (`novelty_ratio`,
+  `HIGH_OVERLAP_WITH_PRIOR_ROUNDS`), `knowledge_utilization`
+  (`unused_elements`, `unused_search_patterns`, `element_coverage_ratio`), and
+  AST `query_adjustment_prescriptions` for `0`-hit and `>= 400`-hit rounds.
+  In arbitration, cross-DB status/paragraph conflicts feed zero-spoiler Phase-2
+  `recheck_prompts`, `reserveExplicitEvidenceSlot` reserves a slot for an
+  explicit-rich non-disqualified `same`/`adjacent`-field package when existing
+  Y packs are substantive-heavy, and `get_workflow_status` clears
+  `stages.ck_reassessment.needed` to `false` once
+  `arbitration.status === "qualified"` and
+  `winning_verdict.all_target_claims_refuted === true`.
 - **Examiner `doc_profile`, exact Set-Cover & anti-mosaic D1 global synthesis (`v0.5.0`)**:
   `patent-reader` records optional `doc_profile` (`field_proximity`,
   `problem_alignment`, `d1_fitness`, `combination_barriers`) driving D1 pool
