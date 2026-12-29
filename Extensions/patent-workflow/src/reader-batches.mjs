@@ -1,5 +1,6 @@
+import { loadActiveReboundContext, loadArbiterReboundSignals } from "./arbiter-state.mjs";
 import { computeEffectiveCover, formatClaimFeature, formatScopeFeature, loadApplicationContext, loadClaimScope, splitGapsByClaimScope } from "./claim-scope.mjs";
-import { canRescueUnavailableDoc, WORKFLOW_CONFIG } from "./config.mjs";
+import { canRescueIrrelevantDoc, canRescueUnavailableDoc, WORKFLOW_CONFIG } from "./config.mjs";
 import { plainRow, plainRows, withImmediateTransaction } from "./db.mjs";
 import { resolveDocKey, upsertHit } from "./doc-clusters.mjs";
 import { fail } from "./errors.mjs";
@@ -7,6 +8,36 @@ import { loadEvaluatedDocs } from "./search-handlers.mjs";
 
 export const MAX_DOCS_PER_READER = WORKFLOW_CONFIG.readerAndLeases.maxDocsPerReader;
 const OPEN_BATCH_STATUSES = new Set(["pending", "running"]);
+
+/**
+ * Compute authoritative active search gaps for screener/reader briefs and
+ * receipts, demoting disqualified X docs to Y and merging post-search
+ * `requires_search` CK gaps plus arbiter-exposed rebound gaps.
+ */
+export function computeEffectiveReaderGaps(db, caseId, claimNo, scope) {
+  const docs = loadEvaluatedDocs(db, caseId, claimNo);
+  const arbiterSignals = loadArbiterReboundSignals(db, caseId, claimNo);
+  const disqXSet = new Set((arbiterSignals.disqualified_x_doc_keys ?? []).map(String));
+  const xDocs = docs.filter((d) => d.verdict_type === "X" && !disqXSet.has(d.doc_key));
+  const yDocs = docs.filter((d) => d.verdict_type === "Y" || (d.verdict_type === "X" && disqXSet.has(d.doc_key)));
+  const cover = computeEffectiveCover(scope.active_target_features, xDocs, yDocs);
+  const activeTargetIdSet = new Set(scope.active_target_features.map((f) => String(f.feature_id)));
+  const disclosedAnySet = new Set([...xDocs, ...yDocs].flatMap((d) => d.disclosed_feature_ids.map(String)));
+  const requiresSearchGaps = scope.post_search_ck_list
+    .filter((item) => item.verdict === "requires_search" && activeTargetIdSet.has(item.feature_id) && !disclosedAnySet.has(item.feature_id))
+    .map((item) => item.feature_id);
+  const combinedGaps = [...new Set([
+    ...cover.uncovered_inventive_points,
+    ...requiresSearchGaps,
+    ...arbiterSignals.arbiter_exposed_gaps,
+  ])];
+  const split = splitGapsByClaimScope(combinedGaps, scope.primary_feature_ids);
+  return {
+    current_gaps: combinedGaps,
+    independent_gaps: split.independent_gaps,
+    dependent_gaps: split.dependent_gaps,
+  };
+}
 
 /** Resolve `(round, shardIndex)` from explicit args or uniquely via `batch_id`. */
 export function resolveBatchCoordinates(db, { caseId, claimNo, database, batchId, round, shardIndex }) {
@@ -293,8 +324,9 @@ export function loadShardBatchesSummary(db, caseId, claimNo, database, round, sh
       ORDER BY batch_index ASC
     `).all(caseId, claimNo, database, round, shardIndex),
   );
+  const reboundCtx = loadActiveReboundContext(db, caseId, claimNo);
   const selectDoc = db.prepare(
-    "SELECT status, primary_pn, owner_database, owner_round, owner_shard, owner_batch, unavailable_databases_json FROM patent_documents WHERE case_id = ? AND claim_no = ? AND doc_key = ?",
+    "SELECT status, primary_pn, owner_database, owner_round, owner_shard, owner_batch, unavailable_databases_json, irrelevant_databases_json, sim_val, updated_at FROM patent_documents WHERE case_id = ? AND claim_no = ? AND doc_key = ?",
   );
   return rows.map((row) => {
     const entries = parseJsonArray(row.docs_json);
@@ -314,7 +346,15 @@ export function loadShardBatchesSummary(db, caseId, claimNo, database, round, sh
         && (doc.owner_batch === "" || doc.owner_batch === row.batch_id);
       const isRescuableUnavailable = doc.status === "unavailable"
         && canRescueUnavailableDoc({ doc, incomingDatabase: database, unavailableDbs: parseJsonArray(doc.unavailable_databases_json) });
-      if (isReadingOwned || isRescuableUnavailable) {
+      const isRescuableIrrelevant = doc.status === "irrelevant"
+        && canRescueIrrelevantDoc({
+          doc,
+          incomingDatabase: database,
+          irrelevantDbs: parseJsonArray(doc.irrelevant_databases_json),
+          reboundActive: reboundCtx.active,
+          reboundCutoffTs: reboundCtx.cutoffTs,
+        });
+      if (isReadingOwned || isRescuableUnavailable || isRescuableIrrelevant) {
         pendingCount += 1;
       }
     }
@@ -347,6 +387,7 @@ export function handleGetReaderBatch(db, {
       fail("BATCH_CAPACITY_EXCEEDED", `Batch '${batchId}' exceeds MAX_DOCS_PER_READER (${MAX_DOCS_PER_READER}).`);
     }
 
+    const reboundCtx = loadActiveReboundContext(db, caseId, claimNo);
     const pendingDocs = [];
     const skippedDocs = [];
     const seen = new Set();
@@ -379,13 +420,49 @@ export function handleGetReaderBatch(db, {
           evaluated_database: doc.evaluated_database,
         });
       } else if (doc.status === "irrelevant") {
-        skippedDocs.push({
-          doc_key: canonical,
-          pn_id: String(entry?.pn_id || doc.raw_pn_id || doc.primary_pn),
-          primary_pn: doc.primary_pn,
-          skip_reason: "SKIP_IRRELEVANT",
-          reason: doc.irrelevant_reason,
+        const irrelevantDbs = parseJsonArray(doc.irrelevant_databases_json);
+        const abstractOnlyRescue = canRescueIrrelevantDoc({ doc, incomingDatabase: database, irrelevantDbs, reboundActive: false });
+        const rescued = abstractOnlyRescue || canRescueIrrelevantDoc({
+          doc, incomingDatabase: database, irrelevantDbs, reboundActive: reboundCtx.active, reboundCutoffTs: reboundCtx.cutoffTs,
         });
+        if (rescued) {
+          db.prepare(`
+            UPDATE patent_documents
+            SET status = 'reading',
+                owner_database = ?, owner_round = ?, owner_shard = ?, owner_batch = ?,
+                lease_expires_at = ?, updated_at = ?
+            WHERE case_id = ? AND claim_no = ? AND doc_key = ?
+          `).run(database, round, shardIndex, batchId, now + leaseTtlMs, now, caseId, claimNo, canonical);
+          upsertHit(db, {
+            caseId,
+            claimNo,
+            docKey: canonical,
+            database,
+            round,
+            shardIndex,
+            rawPnId: String(entry?.pn_id || doc.raw_pn_id || doc.primary_pn),
+            simVal: doc.sim_val,
+            action: "claimed",
+            now,
+          });
+          pendingDocs.push({
+            doc_key: canonical,
+            pn_id: String(entry?.pn_id || doc.raw_pn_id || doc.primary_pn),
+            primary_pn: doc.primary_pn,
+            title: doc.title,
+            sim_val: doc.sim_val,
+            rescued_from_irrelevant: true,
+            rescue_reason: abstractOnlyRescue ? "abstract_only_tier" : "arbiter_rebound",
+          });
+        } else {
+          skippedDocs.push({
+            doc_key: canonical,
+            pn_id: String(entry?.pn_id || doc.raw_pn_id || doc.primary_pn),
+            primary_pn: doc.primary_pn,
+            skip_reason: "SKIP_IRRELEVANT",
+            reason: doc.irrelevant_reason,
+          });
+        }
       } else if (doc.status === "unavailable") {
         const unavailableDbs = parseJsonArray(doc.unavailable_databases_json);
         if (canRescueUnavailableDoc({ doc, incomingDatabase: database, unavailableDbs })) {
@@ -430,9 +507,12 @@ export function handleGetReaderBatch(db, {
         const unavailableDbs = parseJsonArray(doc.unavailable_databases_json);
         const blockedByPriorUnavailable = !sameShardOwner && unavailableDbs.length > 0
           && !canRescueUnavailableDoc({ doc, incomingDatabase: database, unavailableDbs });
+        const irrelevantDbs = parseJsonArray(doc.irrelevant_databases_json);
+        const blockedByPriorIrrelevant = !sameShardOwner && irrelevantDbs.length > 0
+          && !canRescueIrrelevantDoc({ doc, incomingDatabase: database, irrelevantDbs, reboundActive: reboundCtx.active, reboundCutoffTs: reboundCtx.cutoffTs });
         const unownedOrExpired = !doc.owner_database || Number(doc.lease_expires_at) <= now;
         const canClaim = ((sameShardOwner && (doc.owner_batch === "" || doc.owner_batch === batchId)) || unownedOrExpired)
-          && !blockedByPriorUnavailable;
+          && !blockedByPriorUnavailable && !blockedByPriorIrrelevant;
         if (canClaim) {
           refreshLease.run(database, round, shardIndex, batchId, now + leaseTtlMs, now, caseId, claimNo, canonical);
           pendingDocs.push({
@@ -449,6 +529,14 @@ export function handleGetReaderBatch(db, {
             primary_pn: doc.primary_pn,
             skip_reason: "SKIP_UNAVAILABLE",
             reason: doc.unavailable_reason || "FULL_TEXT_UNAVAILABLE",
+          });
+        } else if (blockedByPriorIrrelevant && unownedOrExpired) {
+          skippedDocs.push({
+            doc_key: canonical,
+            pn_id: String(entry?.pn_id || doc.raw_pn_id || doc.primary_pn),
+            primary_pn: doc.primary_pn,
+            skip_reason: "SKIP_IRRELEVANT",
+            reason: doc.irrelevant_reason,
           });
         } else {
           skippedDocs.push({
@@ -477,13 +565,7 @@ export function handleGetReaderBatch(db, {
 
   const scope = loadClaimScope(db, caseId, claimNo);
   const applicationContext = loadApplicationContext(db, caseId, claimNo);
-  const docs = loadEvaluatedDocs(db, caseId, claimNo);
-  const cover = computeEffectiveCover(
-    scope.active_target_features,
-    docs.filter((d) => d.verdict_type === "X"),
-    docs.filter((d) => d.verdict_type === "Y"),
-  );
-  const split = splitGapsByClaimScope(cover.uncovered_inventive_points, scope.primary_feature_ids);
+  const gaps = computeEffectiveReaderGaps(db, caseId, claimNo, scope);
 
   return {
     ok: true,
@@ -501,9 +583,9 @@ export function handleGetReaderBatch(db, {
     application_context: applicationContext,
     target_features: scope.evaluation_features.map(formatScopeFeature),
     claim_features: scope.all_features.map((f) => formatClaimFeature(f)),
-    current_gaps: cover.uncovered_inventive_points,
-    independent_gaps: split.independent_gaps,
-    dependent_gaps: split.dependent_gaps,
+    current_gaps: gaps.current_gaps,
+    independent_gaps: gaps.independent_gaps,
+    dependent_gaps: gaps.dependent_gaps,
   };
 }
 
@@ -692,13 +774,7 @@ export function handleFinishReaderBatch(db, {
   );
   const shardStats = computeShardStats(db, caseId, claimNo, database, round, shardIndex);
   const scope = loadClaimScope(db, caseId, claimNo);
-  const docs = loadEvaluatedDocs(db, caseId, claimNo);
-  const cover = computeEffectiveCover(
-    scope.active_target_features,
-    docs.filter((d) => d.verdict_type === "X"),
-    docs.filter((d) => d.verdict_type === "Y"),
-  );
-  const split = splitGapsByClaimScope(cover.uncovered_inventive_points, scope.primary_feature_ids);
+  const gaps = computeEffectiveReaderGaps(db, caseId, claimNo, scope);
 
   return {
     ok: true,
@@ -719,9 +795,9 @@ export function handleFinishReaderBatch(db, {
     y_docs_found: tx.yDocsFound,
     shard_stats: shardStats,
     min_reads_remaining: Math.max(0, Number(roundRow?.min_reads_per_shard ?? 0) - shardStats.full_text_read),
-    current_gaps: cover.uncovered_inventive_points,
-    independent_gaps: split.independent_gaps,
-    dependent_gaps: split.dependent_gaps,
+    current_gaps: gaps.current_gaps,
+    independent_gaps: gaps.independent_gaps,
+    dependent_gaps: gaps.dependent_gaps,
     released_leases: tx.releasedLeases,
     handed_off: tx.handedOff,
   };

@@ -1,5 +1,5 @@
-import { loadArbitrationStateForSummary } from "./arbiter-handlers.mjs";
-import { applyArbitrationToVerdicts, computeClaimGroupVerdicts, computeEffectiveCover, loadClaimScope } from "./claim-scope.mjs";
+import { loadArbiterReboundSignals, loadArbitrationStateForSummary } from "./arbiter-handlers.mjs";
+import { applyArbitrationToVerdicts, computeClaimGroupVerdicts, computeEffectiveCover, loadClaimScope, splitGapsByClaimScope } from "./claim-scope.mjs";
 import { WORKFLOW_CONFIG } from "./config.mjs";
 import { plainRow, plainRows } from "./db.mjs";
 import { STATUS_POLICY } from "./disclosure-policy.mjs";
@@ -203,6 +203,7 @@ function selectDocuments({ mergedMatrix, xDocuments, independentXDocKeys, cover,
       display_pn: row.display_pn,
       title: maxTextLen > 0 ? truncateText(row.title, maxTextLen) : row.title,
       verdict_type: row.verdict_type,
+      ...(row.disqualified_x ? { disqualified_x: true } : {}),
       primary_database: row.primary_database,
       libraries_hit: row.libraries_hit,
       ...(Object.keys(profile).length > 0 ? { doc_profile: profile } : {}),
@@ -317,10 +318,12 @@ export function handleSummary(db, args) {
 
   if (action === "get_workflow_status") {
     const claimCount = plainRow(db.prepare("SELECT COUNT(*) AS cnt FROM case_claims WHERE case_id = ?").get(caseId)).cnt;
-    const analysis = plainRow(db.prepare("SELECT status, technical_field FROM claim_analyses WHERE case_id = ? AND claim_no = ?").get(caseId, claimNo));
+    const analysis = plainRow(db.prepare("SELECT status, technical_field, pre_search_ck_json FROM claim_analyses WHERE case_id = ? AND claim_no = ?").get(caseId, claimNo));
     const elements = plainRows(db.prepare("SELECT classified_at, keywords_at FROM search_elements WHERE case_id = ? AND claim_no = ?").all(caseId, claimNo));
     const scope = loadClaimScope(db, caseId, claimNo);
     const baseline = plainRow(db.prepare("SELECT element_id FROM semantic_baselines WHERE case_id = ? AND claim_no = ?").get(caseId, claimNo));
+    const evalIdSet = new Set(scope.evaluation_features.map((f) => String(f.feature_id)));
+    const boundPreSearchCkCount = scope.pre_search_ck_list.filter((item) => evalIdSet.has(String(item.feature_id))).length;
     const libs = plainRows(db.prepare("SELECT database, library_status, stop_reason, preliminary FROM library_runs WHERE case_id = ? AND claim_no = ? ORDER BY database ASC").all(caseId, claimNo));
     const docsForStatus = plainRows(db.prepare("SELECT doc_key, primary_pn, status, verdict_type, evaluated_database, disclosed_features_json FROM patent_documents WHERE case_id = ? AND claim_no = ? AND status = 'evaluated'").all(caseId, claimNo));
     const evalsByDocForStatus = groupByDocKey(plainRows(db.prepare("SELECT doc_key, database, feature_id, status FROM feature_evaluations WHERE case_id = ? AND claim_no = ?").all(caseId, claimNo)));
@@ -349,6 +352,7 @@ export function handleSummary(db, args) {
         charter: {
           done: scope.all_features.some((f) => Number(f.claim_no) === claimNo),
           features_total: scope.evaluation_features.length,
+          pre_search_ck_pending: !baseline && parseJsonArray(analysis?.pre_search_ck_json).length > 0 && boundPreSearchCkCount === 0,
         },
         baseline: { done: Boolean(baseline), element_id: baseline?.element_id ?? null },
         libraries: libs.map((l) => ({
@@ -402,6 +406,11 @@ export function handleSummary(db, args) {
 
     const hitsByDoc = groupByDocKey(hits);
     const evalsByDoc = groupByDocKey(evals);
+    const arbitration = loadArbitrationStateForSummary(db, caseId, claimNo);
+    const disqXSet = new Set((arbitration.disqualified_x_doc_keys ?? []).map(String));
+    const arbiterExposedGaps = arbitration.all_disqualified
+      ? loadArbiterReboundSignals(db, caseId, claimNo).arbiter_exposed_gaps
+      : [];
     const mergedMatrix = [];
     const conflicts = [];
     const xDocuments = [];
@@ -420,14 +429,19 @@ export function handleSummary(db, args) {
 
       const { featureCells, docConflicts } = buildFeatureCells(doc, evalsByDoc.get(doc.doc_key) ?? []);
       if (docConflicts.length > 0) conflicts.push({ doc_key: doc.doc_key, display_pn: doc.primary_pn, features: docConflicts });
-      if (doc.verdict_type === "X" || doc.verdict_type === "Y" || doc.verdict_type === "A") verdictCounts[doc.verdict_type] += 1;
+      const effectiveVerdictType = doc.verdict_type === "X" && disqXSet.has(String(doc.doc_key)) ? "Y" : doc.verdict_type;
+      const disqualifiedX = effectiveVerdictType !== doc.verdict_type;
+      if (effectiveVerdictType === "X" || effectiveVerdictType === "Y" || effectiveVerdictType === "A") {
+        verdictCounts[effectiveVerdictType] += 1;
+      }
 
       const row = {
         doc_key: doc.doc_key,
         display_pn: doc.primary_pn,
         raw_pn_id: doc.raw_pn_id,
         title: doc.title,
-        verdict_type: doc.verdict_type,
+        verdict_type: effectiveVerdictType,
+        ...(disqualifiedX ? { disqualified_x: true } : {}),
         primary_database: doc.evaluated_database,
         libraries_hit: libLabels,
         field_proximity: doc.field_proximity || "unknown",
@@ -441,7 +455,7 @@ export function handleSummary(db, args) {
       };
       mergedMatrix.push(row);
 
-      if (doc.verdict_type === "X" || doc.verdict_type === "Y") {
+      if (effectiveVerdictType === "X" || effectiveVerdictType === "Y") {
         let explicitCount = 0;
         let substantiveCount = 0;
         const disclosedFromCells = [];
@@ -460,7 +474,7 @@ export function handleSummary(db, args) {
           doc_key: doc.doc_key,
           display_pn: doc.primary_pn,
           title: doc.title,
-          verdict_type: doc.verdict_type,
+          verdict_type: effectiveVerdictType,
           primary_database: doc.evaluated_database,
           libraries_hit: libLabels,
           field_proximity: doc.field_proximity || "unknown",
@@ -474,7 +488,7 @@ export function handleSummary(db, args) {
         });
       }
 
-      if (doc.verdict_type === "X") {
+      if (effectiveVerdictType === "X") {
         xDocuments.push({
           doc_key: doc.doc_key,
           display_pn: doc.primary_pn,
@@ -483,7 +497,7 @@ export function handleSummary(db, args) {
           disclosed_features: row.disclosed_features,
           citations: Object.fromEntries(row.disclosed_features.map((fid) => [fid, featureCells[fid]?.paragraphs ?? []])),
         });
-      } else if (doc.verdict_type === "Y") {
+      } else if (effectiveVerdictType === "Y") {
         yDocuments.push({
           doc_key: doc.doc_key,
           display_pn: doc.primary_pn,
@@ -503,9 +517,24 @@ export function handleSummary(db, args) {
     const isCompact = detail === "compact";
     const compactTextCap = isCompact ? SUMMARY_CFG.compactTextCap : 0;
     const cover = computeEffectiveCover(targetFeatures, xDocuments, yDocuments, { maxTextLen: compactTextCap });
-    const groupVerdicts = computeClaimGroupVerdicts({ scope, docs, evalsByDoc });
-    const arbitration = loadArbitrationStateForSummary(db, caseId, claimNo);
+    const effectiveDocsForVerdicts = docs.map((d) => (
+      d.verdict_type === "X" && disqXSet.has(String(d.doc_key))
+        ? { ...d, verdict_type: "Y" }
+        : d
+    ));
+    const groupVerdicts = computeClaimGroupVerdicts({
+      scope,
+      docs: effectiveDocsForVerdicts,
+      evalsByDoc,
+      disqualifiedXDocKeys: disqXSet,
+    });
     const reconciledEffective = applyArbitrationToVerdicts({ baseGroupVerdicts: groupVerdicts, arbitrationSummary: arbitration });
+    const uncoveredInventivePoints = [...new Set([...cover.uncovered_inventive_points, ...arbiterExposedGaps])];
+    const completeInventiveCover = cover.complete_inventive_cover
+      && !reconciledEffective.disqualified_by_arbiter
+      && uncoveredInventivePoints.length === 0;
+    const mergedGapTargets = [...new Set([...groupVerdicts.effective_uncovered_search_targets, ...arbiterExposedGaps])];
+    const summaryGapSplit = splitGapsByClaimScope(mergedGapTargets, scope.primary_feature_ids);
     const d1Combinations = solveD1AnchoredCombinations({
       targetFeatures,
       evaluationFeatures: scope.evaluation_features,
@@ -613,10 +642,10 @@ export function handleSummary(db, args) {
       independent_x_documents: groupVerdicts.independent_x_documents,
       y_combinations: cover.best_combinations,
       d1_combinations: d1Combinations,
-      complete_inventive_cover: cover.complete_inventive_cover,
-      uncovered_inventive_points: cover.uncovered_inventive_points,
-      independent_gaps: groupVerdicts.independent_gaps,
-      dependent_gaps: groupVerdicts.dependent_gaps,
+      complete_inventive_cover: completeInventiveCover,
+      uncovered_inventive_points: uncoveredInventivePoints,
+      independent_gaps: summaryGapSplit.independent_gaps,
+      dependent_gaps: summaryGapSplit.dependent_gaps,
       unclosed_non_inventive_features: groupVerdicts.unclosed_non_inventive_features,
       uncovered_all_features: cover.uncovered_all_features,
       common_knowledge: {

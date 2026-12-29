@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import {
   FUSION_FULL_TEXT_ENDPOINT,
+  FUSION_FULL_TEXT_MAX_CHARS,
   FUSION_FULL_TEXT_REFERER,
   FUSION_FULL_TEXT_TIMEOUT_MS,
   createFusionFullTextApi,
@@ -10,6 +15,7 @@ import {
   fullTextPayload,
   validateFullTextInput,
 } from "../src/full-text.mjs";
+import { createGroundingCache } from "../src/grounding-cache.mjs";
 import { createRecordRegistry } from "../src/record-registry.mjs";
 
 const FULL_TEXT_HTML = `
@@ -193,7 +199,13 @@ test("a listed record without an application number is read by its first publica
 });
 
 test("a record the store has not indexed is reported with the provider's reason, not as bad input", async () => {
-  const { calls, fetchImpl } = recordingFetch([envelope(null, "该文献未收录于快速全文库"), envelope(null, "该文献未收录于快速全文库")]);
+  const { calls, fetchImpl } = recordingFetch([
+    envelope(null, "该文献未收录于快速全文库"),
+    envelope(null, "该文献未收录于快速全文库"),
+    envelope(null, "该文献未收录于快速全文库"),
+    envelope(null, "该文献未收录于快速全文库"),
+    envelope(null, "该文献未收录于快速全文库"),
+  ]);
   const result = await executeFullText({
     args: { pnId: "CN1A" },
     authorization: "Bearer t",
@@ -204,7 +216,15 @@ test("a record the store has not indexed is reported with the provider's reason,
     ok: false,
     error: { code: "FULL_TEXT_UNAVAILABLE", message: "该文献未收录于快速全文库", endpoint: FUSION_FULL_TEXT_ENDPOINT },
   });
-  assert.equal(calls.length, 2);
+  // Tries anId+merged pnId, member 1 (CN1A), member 2 (CN1B), then bare fallback across all ordered members.
+  assert.equal(calls.length, 5);
+  assert.deepEqual(calls.map((c) => ({ ...JSON.parse(c.body), ssid: c.headers.ssid })), [
+    { anid: "CN2022001.1", pnid: "CN1A;CN1B", source: "GENERAL", patType: "PATENT", viewDb: "CNTXT", ssid: "SESSION-1" },
+    { anid: "", pnid: "CN1A", source: "GENERAL", patType: "PATENT", viewDb: "CNTXT", ssid: "SESSION-1" },
+    { anid: "", pnid: "CN1B", source: "GENERAL", patType: "PATENT", viewDb: "CNTXT", ssid: "SESSION-1" },
+    { anid: "", pnid: "CN1A", source: "GENERAL", patType: "PATENT", viewDb: "", ssid: undefined },
+    { anid: "", pnid: "CN1B", source: "GENERAL", patType: "PATENT", viewDb: "", ssid: undefined },
+  ]);
 });
 
 test("a data object without fullTextHtml is also unavailable, with a default message", async () => {
@@ -269,4 +289,268 @@ test("full-text uses a 45s timeout and retries once on transient timeout", async
   const text = await executeFullText({ args: { pnId: "CN1A" }, authorization: "Bearer t", fetchImpl });
   assert.equal(typeof text, "string");
   assert.equal(calls.length, 2);
+});
+
+test("default full-text limit is Infinity (>300k chars is not truncated unless explicit maxChars is passed)", async () => {
+  assert.equal(FUSION_FULL_TEXT_MAX_CHARS, Infinity);
+  const chunk = "专利实施例详述内容".repeat(200); // 1,800 chars per paragraph
+  const cells = Array.from({ length: 180 }, (_, index) => `<td id="description_${index + 1}">${chunk}</td>`).join("");
+  const html = `<td id="claim_1">1.一种长文本装置。</td>${cells}`;
+
+  const { fetchImpl } = recordingFetch([envelope({ fullTextHtml: html })]);
+  const full = await executeFullText({ args: { pnId: "CN_LONG_1A" }, authorization: "Bearer t", fetchImpl });
+  assert.equal(typeof full, "string");
+  assert.ok(full.length > 300_000, `expected >300k chars, got ${full.length}`);
+  assert.doesNotMatch(full, /\[全文超长，已截断于第 \d+ 段\]/u);
+  assert.ok(full.includes("[0180] "));
+
+  const { fetchImpl: cappedFetch } = recordingFetch([envelope({ fullTextHtml: html })]);
+  const capped = await executeFullText({ args: { pnId: "CN_LONG_1A" }, authorization: "Bearer t", fetchImpl: cappedFetch, maxChars: 800 });
+  assert.match(capped, /\[全文超长，已截断于第 \d+ 段\]$/u);
+});
+
+test("multi-member fallback prioritizes CN* members and rescues when member 1 is unavailable", async () => {
+  const registry = createRecordRegistry();
+  registry.rememberSession("S-EN", "ENTXT");
+  registry.rememberRecords("S-EN", [
+    { ssId: "S-EN", pnId: "US1A;EP2A;CN3A;JP4A;KR5A", anId: "", dbName: "ENTXT", ti: "Family patent" },
+  ]);
+  const { calls, fetchImpl } = recordingFetch([
+    envelope(null, "未收录 US1A"),
+    envelope({ fullTextHtml: FULL_TEXT_HTML }),
+  ]);
+  const text = await executeFullText({
+    args: { pnId: "US1A" },
+    authorization: "Bearer t",
+    fetchImpl,
+    registry,
+  });
+  assert.equal(text, `US1A;EP2A;CN3A;JP4A;KR5A  Family patent\n\n${RENDERED_BODY}`);
+  // Member 1 (US1A) is tried first, then CN3A is prioritized ahead of EP2A/JP4A/KR5A.
+  assert.deepEqual(calls.map((c) => JSON.parse(c.body).pnid), ["US1A", "CN3A"]);
+});
+
+test("multi-member fallback caps distinct member probes at 4 across registered and bare passes", async () => {
+  const registry = createRecordRegistry();
+  registry.rememberSession("S-EN", "ENTXT");
+  registry.rememberRecords("S-EN", [
+    { ssId: "S-EN", pnId: "US1A;EP2A;CN3A;JP4A;KR5A", anId: "", dbName: "ENTXT", ti: "Five-member family" },
+  ]);
+  const { calls, fetchImpl } = recordingFetch(Array.from({ length: 10 }, () => envelope(null, "未收录")));
+  const result = await executeFullText({
+    args: { pnId: "US1A" },
+    authorization: "Bearer t",
+    fetchImpl,
+    registry,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, "FULL_TEXT_UNAVAILABLE");
+  assert.deepEqual(calls.map((c) => ({ pnid: JSON.parse(c.body).pnid, viewDb: JSON.parse(c.body).viewDb, ssid: c.headers.ssid })), [
+    { pnid: "US1A", viewDb: "ENTXT", ssid: "S-EN" },
+    { pnid: "CN3A", viewDb: "ENTXT", ssid: "S-EN" },
+    { pnid: "EP2A", viewDb: "ENTXT", ssid: "S-EN" },
+    { pnid: "JP4A", viewDb: "ENTXT", ssid: "S-EN" },
+    { pnid: "US1A", viewDb: "", ssid: undefined },
+    { pnid: "CN3A", viewDb: "", ssid: undefined },
+    { pnid: "EP2A", viewDb: "", ssid: undefined },
+    { pnid: "JP4A", viewDb: "", ssid: undefined },
+  ]);
+});
+
+test("bare fallback (empty viewDb and no ssid) rescues when an abstract-only viewDb rejects the request", async () => {
+  const registry = createRecordRegistry();
+  registry.rememberSession("S-DWPI", "DWPI");
+  registry.rememberRecords("S-DWPI", [
+    { ssId: "S-DWPI", pnId: "US999A", anId: "US17999", dbName: "DWPI", ti: "DWPI record" },
+  ]);
+  const { calls, fetchImpl } = recordingFetch([
+    envelope(null, "DWPI无全文"),
+    envelope(null, "DWPI无全文"),
+    envelope({ fullTextHtml: FULL_TEXT_HTML }),
+  ]);
+  const text = await executeFullText({
+    args: { pnId: "US999A" },
+    authorization: "Bearer t",
+    fetchImpl,
+    registry,
+  });
+  assert.equal(text, `US999A  DWPI record\n\n${RENDERED_BODY}`);
+  assert.deepEqual(calls.map((c) => ({ ...JSON.parse(c.body), ssid: c.headers.ssid })), [
+    { anid: "US17999", pnid: "US999A", source: "GENERAL", patType: "PATENT", viewDb: "DWPI", ssid: "S-DWPI" },
+    { anid: "", pnid: "US999A", source: "GENERAL", patType: "PATENT", viewDb: "DWPI", ssid: "S-DWPI" },
+    { anid: "", pnid: "US999A", source: "GENERAL", patType: "PATENT", viewDb: "", ssid: undefined },
+  ]);
+});
+
+test("bare fallback tries all ordered members so DWPI multi-member US2020111A1;CN111222A rescues via bare CN111222A", async () => {
+  const registry = createRecordRegistry();
+  registry.rememberSession("S-DWPI", "DWPI");
+  registry.rememberRecords("S-DWPI", [
+    { ssId: "S-DWPI", pnId: "US2020111A1;CN111222A", anId: "US16111", dbName: "DWPI", ti: "DWPI multi-member" },
+  ]);
+  const { calls, fetchImpl } = recordingFetch([
+    envelope(null, "DWPI无全文"),
+    envelope(null, "DWPI无全文"),
+    envelope(null, "DWPI无全文"),
+    envelope(null, "US成员无快速全文"),
+    envelope({ fullTextHtml: FULL_TEXT_HTML }),
+  ]);
+  const text = await executeFullText({
+    args: { pnId: "US2020111A1" },
+    authorization: "Bearer t",
+    fetchImpl,
+    registry,
+  });
+  assert.equal(text, `US2020111A1;CN111222A  DWPI multi-member\n\n${RENDERED_BODY}`);
+  assert.deepEqual(calls.map((c) => ({ ...JSON.parse(c.body), ssid: c.headers.ssid })), [
+    { anid: "US16111", pnid: "US2020111A1;CN111222A", source: "GENERAL", patType: "PATENT", viewDb: "DWPI", ssid: "S-DWPI" },
+    { anid: "", pnid: "US2020111A1", source: "GENERAL", patType: "PATENT", viewDb: "DWPI", ssid: "S-DWPI" },
+    { anid: "", pnid: "CN111222A", source: "GENERAL", patType: "PATENT", viewDb: "DWPI", ssid: "S-DWPI" },
+    { anid: "", pnid: "US2020111A1", source: "GENERAL", patType: "PATENT", viewDb: "", ssid: undefined },
+    { anid: "", pnid: "CN111222A", source: "GENERAL", patType: "PATENT", viewDb: "", ssid: undefined },
+  ]);
+});
+
+test("full-text cache read-through skips HTTP completely and renders identical claims, headings, and paragraphs", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "fusion-ft-cache-test-"));
+  const cache = createGroundingCache({ dbPath: join(dir, "grounding.sqlite"), nowMs: () => 50_000 });
+  try {
+    const registry = registryWithRecord();
+    const { calls, fetchImpl } = recordingFetch([envelope({ fullTextHtml: FULL_TEXT_HTML })]);
+
+    const first = await executeFullText({
+      args: { pnId: "CN1A" },
+      authorization: "Bearer t",
+      fetchImpl,
+      registry,
+      groundingCache: cache,
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(first, `CN1A;CN1B  可调鞋跟\n\n${RENDERED_BODY}`);
+
+    // Second read via another family member (and even without registry) hits cache with 0 HTTP calls.
+    const second = await executeFullText({
+      args: { pnId: "cn-1b" },
+      authorization: "Bearer t",
+      fetchImpl: async () => {
+        throw new Error("HTTP must not be called on cache hit");
+      },
+      groundingCache: cache,
+    });
+    assert.equal(second, first);
+  } finally {
+    cache.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("single-member fallback grounds all members but scopes full-document cache to the fetched member", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "fusion-ft-scoped-fallback-test-"));
+  const dbPath = join(dir, "grounding.sqlite");
+  const cache = createGroundingCache({ dbPath, nowMs: () => 60_000 });
+  const US_FULL_TEXT_HTML = `
+<table>
+  <tr><td id="claim_title">Claims</td></tr>
+  <tr><td id="claim_1">1. An adjustable US shoe heel.</td></tr>
+  <tr><td id="description_title">Description</td></tr>
+  <tr><td id="description_1">Technical Field</td></tr>
+  <tr><td id="description_2">The present US disclosure relates to a heel.</td></tr>
+</table>`;
+  try {
+    const registry = createRecordRegistry();
+    registry.rememberSession("S-DWPI", "DWPI");
+    registry.rememberRecords("S-DWPI", [
+      { ssId: "S-DWPI", pnId: "US2020111A1;CN111222A", anId: "US16111", dbName: "DWPI", ti: "DWPI multi-member" },
+    ]);
+
+    const { calls: initialCalls, fetchImpl: initialFetch } = recordingFetch([
+      envelope(null, "DWPI无全文"),
+      envelope(null, "DWPI无全文"),
+      envelope(null, "DWPI无全文"),
+      envelope(null, "US成员无快速全文"),
+      envelope({ fullTextHtml: FULL_TEXT_HTML }),
+    ]);
+
+    const first = await executeFullText({
+      args: { pnId: "US2020111A1;CN111222A" },
+      authorization: "Bearer t",
+      fetchImpl: initialFetch,
+      registry,
+      groundingCache: cache,
+    });
+    assert.equal(initialCalls.length, 5);
+    assert.equal(first, `US2020111A1;CN111222A  DWPI multi-member\n\n${RENDERED_BODY}`);
+
+    // Inspect grounding.sqlite: both members have paragraphs_json, only CN111222A has has_full_document = 1.
+    const readerDb = new DatabaseSync(dbPath, { readOnly: true });
+    let rows;
+    try {
+      rows = readerDb.prepare("SELECT * FROM fulltext_grounding ORDER BY member ASC").all().map((row) => ({ ...row }));
+    } finally {
+      readerDb.close();
+    }
+    assert.deepEqual(rows.map((row) => row.member), ["CN111222A", "US2020111A1"]);
+    const cnRow = rows.find((row) => row.member === "CN111222A");
+    const usRow = rows.find((row) => row.member === "US2020111A1");
+    assert.deepEqual(JSON.parse(cnRow.paragraphs_json), { "0002": "本发明涉及鞋跟。" });
+    assert.deepEqual(JSON.parse(usRow.paragraphs_json), { "0002": "本发明涉及鞋跟。" });
+    assert.equal(cnRow.has_full_document, 1);
+    assert.notEqual(cnRow.document_json, "");
+    assert.equal(usRow.has_full_document, 0);
+    assert.equal(usRow.document_json, "");
+
+    const failOnHttp = async () => {
+      throw new Error("HTTP must not be called on cache hit");
+    };
+
+    // Subsequent merged pnId call hits cache with 0 HTTP calls.
+    const mergedHit = await executeFullText({
+      args: { pnId: "US2020111A1;CN111222A" },
+      authorization: "Bearer t",
+      fetchImpl: failOnHttp,
+      groundingCache: cache,
+    });
+    assert.equal(mergedHit, first);
+
+    // Subsequent fetched-member CN111222A call hits cache with 0 HTTP calls.
+    const cnHit = await executeFullText({
+      args: { pnId: "CN111222A" },
+      authorization: "Bearer t",
+      fetchImpl: failOnHttp,
+      groundingCache: cache,
+    });
+    assert.equal(cnHit, first);
+
+    // Subsequent standalone US2020111A1 call does NOT receive CN111222A's cached doc; it fetches fresh.
+    const { calls: usCalls, fetchImpl: usFetch } = recordingFetch([
+      envelope({ fullTextHtml: US_FULL_TEXT_HTML }),
+    ]);
+    const usFresh = await executeFullText({
+      args: { pnId: "US2020111A1" },
+      authorization: "Bearer t",
+      fetchImpl: usFetch,
+      groundingCache: cache,
+    });
+    assert.equal(usCalls.length, 1);
+    assert.deepEqual(JSON.parse(usCalls[0].body), {
+      anid: "",
+      pnid: "US2020111A1",
+      source: "GENERAL",
+      patType: "PATENT",
+      viewDb: "",
+    });
+    assert.equal(usFresh, [
+      "US2020111A1",
+      "",
+      "权利要求",
+      "1. An adjustable US shoe heel.",
+      "",
+      "说明书",
+      "Technical Field",
+      "[0002] The present US disclosure relates to a heel.",
+    ].join("\n"));
+  } finally {
+    cache.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

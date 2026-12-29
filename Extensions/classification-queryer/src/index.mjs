@@ -13,6 +13,7 @@ import {
 
 export const DEFAULT_CLASSIFIER_ROOT = "D:\\专利局\\逆向目录\\外网-IPC分类检索\\官方IPCCPC";
 export const DEFAULT_PYTHON_COMMAND = process.platform === "win32" ? "python" : "python3";
+export const DEFAULT_CLASSIFIER_CONCURRENCY = 6;
 export const CLASSIFIER_TIMEOUT_MS = 45_000;
 export const CLASSIFIER_MAX_BUFFER = 16 * 1024 * 1024;
 
@@ -57,14 +58,26 @@ function environmentValue(name, fallback) {
   return value || fallback;
 }
 
+function parsePositiveInt(value, fallback) {
+  if (typeof value === "number") {
+    return Number.isInteger(value) && value > 0 ? value : fallback;
+  }
+  const text = typeof value === "string" ? value.trim() : "";
+  if (!/^\d+$/u.test(text)) return fallback;
+  const parsed = Number.parseInt(text, 10);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
 export function createClassificationQueryTool({
   exec,
   classifierRoot = environmentValue("PATENT_IPCCPC_ROOT", DEFAULT_CLASSIFIER_ROOT),
   pythonCommand = environmentValue("PATENT_PYTHON", DEFAULT_PYTHON_COMMAND),
+  concurrency = parsePositiveInt(environmentValue("PATENT_CLASSIFIER_CONCURRENCY", ""), DEFAULT_CLASSIFIER_CONCURRENCY),
   timeoutMs = CLASSIFIER_TIMEOUT_MS,
   maxBuffer = CLASSIFIER_MAX_BUFFER,
 } = {}) {
   if (typeof exec !== "function") throw new TypeError("exec is required");
+  const effectiveConcurrency = parsePositiveInt(concurrency, DEFAULT_CLASSIFIER_CONCURRENCY);
 
   return {
     name: "classification_query",
@@ -82,34 +95,51 @@ export function createClassificationQueryTool({
     parameters: CLASSIFICATION_QUERY_SCHEMA,
     async execute(_toolCallId, params, signal) {
       const requests = normalizeQueryInput(params);
-      const trees = new Map();
+      if (signal?.aborted) throw new Error("classification query cancelled");
 
-      for (const request of requests) {
-        if (signal?.aborted) throw new Error("classification query cancelled");
+      const outcomes = new Array(requests.length);
+      const workerCount = Math.min(effectiveConcurrency, requests.length);
+      let nextIndex = 0;
 
-        let response;
-        try {
-          const processResult = await exec(
-            pythonCommand,
-            buildClassifierArgs(request),
-            {
-              cwd: classifierRoot,
-              signal,
-              timeout: timeoutMs,
-              maxBuffer,
-            },
-          );
-          response = parseClassifierOutput(processResult);
-        } catch (error) {
-          response = {
-            ok: false,
-            error: {
-              type: "process_error",
-              message: error instanceof Error ? error.message : String(error),
-            },
-          };
+      async function runWorker() {
+        while (true) {
+          if (signal?.aborted) return;
+          const index = nextIndex;
+          if (index >= requests.length) return;
+          nextIndex += 1;
+
+          const request = requests[index];
+          let response;
+          try {
+            const processResult = await exec(
+              pythonCommand,
+              buildClassifierArgs(request),
+              {
+                cwd: classifierRoot,
+                signal,
+                timeout: timeoutMs,
+                maxBuffer,
+              },
+            );
+            response = parseClassifierOutput(processResult);
+          } catch (error) {
+            response = {
+              ok: false,
+              error: {
+                type: "process_error",
+                message: error instanceof Error ? error.message : String(error),
+              },
+            };
+          }
+          outcomes[index] = { request, response };
         }
+      }
 
+      await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+      if (signal?.aborted) throw new Error("classification query cancelled");
+
+      const trees = new Map();
+      for (const { request, response } of outcomes) {
         const tree = trees.get(request.system) ?? createClassificationTree(request.system);
         trees.set(request.system, tree);
         if (response.ok === true) {

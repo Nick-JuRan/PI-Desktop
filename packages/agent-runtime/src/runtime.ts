@@ -30,6 +30,7 @@ import {
   withBatchDeliveryParam,
   type SubagentDeliveryMode,
 } from "./fork/subagent-batch-barrier.js";
+import { forkPluginToolExecutionMode } from "./fork/plugin-parallel-policy.js";
 import { SUBAGENT_WAIT_TOOL_NAME } from "./subagent.js";
 import { acceptsCodemodePreference, appendLocalFileReferenceContext } from "@pi-desktop/shared";
 import { checkModelRequestBudget, LocalContextLimitError, prepareModelRequestContext, validateModelRequestContext, withModelToolDeclarations } from "./model-request-context.js";
@@ -4500,7 +4501,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
       return {
         name: def.name, label: def.name, description,
         parameters: (def.parameters ?? Type.Object({})) as AgentTool["parameters"],
-        executionMode: "sequential" as const,
+        executionMode: forkPluginToolExecutionMode(def.name),
         execute: exec(def).execute,
       };
     };
@@ -4625,7 +4626,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
       const guarded = withModeExecutionGuard(
         withExplicitRequired({
           ...tool,
-          executionMode: builtin ? toolExecutionMode(tool.name, this.batchPlanner.supported) : "sequential",
+          executionMode: builtin ? toolExecutionMode(tool.name, this.batchPlanner.supported) : forkPluginToolExecutionMode(tool.name),
         }),
         () => ptc === (this.isEffectiveAgentLevel() && this.modeState.usesPtc()) && this.isToolAllowedInMode(tool.name) ? undefined : modeToolDenial(tool.name, this.effectiveToolMode()),
       );

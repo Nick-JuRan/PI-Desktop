@@ -2,6 +2,7 @@ import { loadArbiterReboundSignals } from "./arbiter-handlers.mjs";
 import { computeEffectiveCover, formatScopeFeature, loadClaimScope, splitGapsByClaimScope } from "./claim-scope.mjs";
 import { getDatabasePolicy, isDisqualifiedAsPrimaryD1, WORKFLOW_CONFIG } from "./config.mjs";
 import { plainRow, plainRows, withImmediateTransaction } from "./db.mjs";
+import { stripParagraphRefs } from "./disclosure-policy.mjs";
 import { fail } from "./errors.mjs";
 import { normalizeDatabase } from "./normalize.mjs";
 import { compileSearchQuery } from "./query-compiler.mjs";
@@ -269,7 +270,14 @@ export function handleSearchCoord(db, args) {
     const caseRow = plainRow(db.prepare("SELECT * FROM cases WHERE case_id = ?").get(caseId));
     if (!caseRow) fail("CASE_NOT_FOUND", `Case '${caseId}' not found.`);
     const baseline = plainRow(db.prepare("SELECT element_id, reference_kind FROM semantic_baselines WHERE case_id = ? AND claim_no = ?").get(caseId, claimNo));
-    const analysisRow = plainRow(db.prepare("SELECT algorithm_flow, pre_search_ck_json FROM claim_analyses WHERE case_id = ? AND claim_no = ?").get(caseId, claimNo));
+    const analysisRow = plainRow(
+      db.prepare(`
+        SELECT technical_problem, inventive_concept, key_means, technical_effect,
+               effect_improvements_json, algorithm_flow, pre_search_ck_json
+        FROM claim_analyses
+        WHERE case_id = ? AND claim_no = ?
+      `).get(caseId, claimNo),
+    );
     const elements = loadSearchElements(db, caseId, claimNo);
     const scope = loadClaimScope(db, caseId, claimNo);
     const docs = loadEvaluatedDocs(db, caseId, claimNo);
@@ -333,7 +341,16 @@ export function handleSearchCoord(db, args) {
 
     return {
       ok: true, case_id: caseId, claim_no: claimNo, target_claims: scope.target_claims,
-      algorithm_flow: analysisRow?.algorithm_flow || "", pre_search_ck: parseJsonArray(analysisRow?.pre_search_ck_json),
+      algorithm_flow: stripParagraphRefs(analysisRow?.algorithm_flow || ""),
+      technical_problem: stripParagraphRefs(analysisRow?.technical_problem || ""),
+      inventive_concept: stripParagraphRefs(analysisRow?.inventive_concept || ""),
+      key_means: stripParagraphRefs(analysisRow?.key_means || ""),
+      technical_effect: stripParagraphRefs(analysisRow?.technical_effect || ""),
+      effect_improvements: parseJsonArray(analysisRow?.effect_improvements_json)
+        .map((s) => stripParagraphRefs(String(s ?? "")))
+        .filter(Boolean),
+      abstract: stripParagraphRefs(caseRow.abstract || ""),
+      pre_search_ck: parseJsonArray(analysisRow?.pre_search_ck_json),
       database, title: caseRow.title, application_number: caseRow.application_number,
       applicant: caseRow.applicant || "", inventor: caseRow.inventor || "",
       applicant_tokens: splitPartyTokens(caseRow.applicant), inventor_tokens: splitPartyTokens(caseRow.inventor),
@@ -600,6 +617,9 @@ export function handleSearchCoord(db, args) {
       bestYComboCardinality: stopMetrics.bestYComboCardinality,
       hasQualifiedD1: stopMetrics.hasQualifiedD1,
       reboundTargetRound: arbiterSignals.rebound_target_round,
+      reboundActive: arbiterSignals.rebound_active,
+      postReboundNewXCount: arbiterSignals.post_rebound_new_x_count,
+      postReboundNewValuableCount: arbiterSignals.post_rebound_new_valuable_count,
       allShardsExhausted,
       shardsComplete,
       currentRound: round,
@@ -787,6 +807,9 @@ export function handleSearchCoord(db, args) {
           bestYComboCardinality: stopMetrics.bestYComboCardinality,
           hasQualifiedD1: stopMetrics.hasQualifiedD1,
           reboundTargetRound: arbiterSignals.rebound_target_round,
+          reboundActive: arbiterSignals.rebound_active,
+          postReboundNewXCount: arbiterSignals.post_rebound_new_x_count,
+          postReboundNewValuableCount: arbiterSignals.post_rebound_new_valuable_count,
           allShardsExhausted: false,
           shardsComplete: true,
           currentRound: roundsCompleted,

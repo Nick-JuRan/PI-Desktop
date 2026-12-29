@@ -202,12 +202,13 @@ export function handleArbiter(db, args, { groundingStore } = {}) {
     )];
     const labeled = assignNeutralLabels(resolvedKeys);
     const docStmt = db.prepare(
-      "SELECT doc_key, primary_pn, raw_pn_id FROM patent_documents WHERE case_id = ? AND claim_no = ? AND doc_key = ?",
+      "SELECT doc_key, primary_pn, raw_pn_id, evaluated_database, unavailable_databases_json FROM patent_documents WHERE case_id = ? AND claim_no = ? AND doc_key = ?",
     );
     // STRICT BLINDNESS: never return reader verdicts, summaries, equivalence_notes,
     // gap_notes, doc_profile, titles, or D1/D2 ordering hints!
     const candidateDocuments = labeled.map(({ label, doc_key }) => {
-      const doc = plainRow(docStmt.get(caseId, claimNo, doc_key)) ?? { doc_key, primary_pn: doc_key, raw_pn_id: doc_key };
+      const doc = plainRow(docStmt.get(caseId, claimNo, doc_key))
+        ?? { doc_key, primary_pn: doc_key, raw_pn_id: doc_key, evaluated_database: "", unavailable_databases_json: "[]" };
       return {
         label,
         doc_key,
@@ -227,7 +228,11 @@ export function handleArbiter(db, args, { groundingStore } = {}) {
       technical_field: stripParagraphRefs(analysisRow?.technical_field || ""),
       algorithm_flow: stripParagraphRefs(analysisRow?.algorithm_flow || ""),
       pre_search_certain_ck_ids: [...scope.pre_search_ck_ids].sort(),
-      target_features: scope.evaluation_features.map(formatScopeFeature),
+      pre_search_certain_ck: scope.pre_search_ck_list.map(({ feature_id, rationale }) => ({
+        feature_id,
+        rationale: stripParagraphRefs(rationale || ""),
+      })),
+      target_features: scope.evaluation_features.map((f) => formatScopeFeature(f, { includeParentClaim: true })),
       candidate_documents: candidateDocuments,
       recheck_prompts: parseJsonArray(pack.recheck_prompts_json),
     };

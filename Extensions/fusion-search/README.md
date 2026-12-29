@@ -174,8 +174,9 @@ provider's `description_N` number as `[000N]`, so a second call for the same
 pnId returns the same numbers and the agent can cite `[0017]`; heading rows
 ("技术领域", "背景技术", …) occupy a number in the source but are printed
 without one. `<img>` becomes `〔图〕` or `〔图：alt〕`. Nothing is paginated,
-summarized or cut: a 300,000-character safety valve ends a pathological
-response with `[全文超长，已截断于第 N 段]`, which ordinary patents never reach.
+summarized or truncated by default (`FUSION_FULL_TEXT_MAX_CHARS = Infinity`;
+callers may still pass an explicit finite `maxChars` option, which ends with
+`[全文超长，已截断于第 N 段]` if reached).
 
 Failures keep the plugin's uniform error object. A record the quick-view store
 has not indexed (HTTP 200, `t: null`) is `FULL_TEXT_UNAVAILABLE` with the
@@ -191,6 +192,14 @@ grounding index (`grounding.sqlite` under `PI_PATENT_GROUNDING_DIR` or
 tokens, keeps up to 300 recently fetched unique `pn_id` documents with a 24-hour
 TTL, leaves the plain-text tool output unchanged, and fails open so cache errors
 never break full-text reads.
+
+In v0.7.5, the record registry normalizes dashed/slashed publication numbers and
+protects all full-text database sessions (`CNTXT`, `ENTXT`, `ENTXTC`) from being
+overwritten by abstract-only (`DWPI`, `VEN`) or empty database entries; `fusion_full_text`
+lifts the default 300k character cap, adds multi-member (prioritizing `CN*`) and
+bare `viewDb` fallbacks, persists full parsed `{ claims, paragraphs }` in
+`grounding.sqlite` with bounded `SQLITE_BUSY` retries for concurrent writes, and
+serves non-expired cache hits locally without redundant network fetches.
 
 ### `fusion_semantic_baseline`
 

@@ -18,9 +18,15 @@ const DATE_TOKEN_RE = /(?<!\d)(?:\d{4}[.\-/]\d{1,2}[.\-/]\d{1,2}|\d{4}年\d{1,2}
 const PRIORITY_DECL_RE = /(?:优先权(?:日|要求)?|Priority\s*(?:Dates?|Claims?))\s*(?:[：:\s]|为|是)\s*([^\n\r。；;]+)/giu;
 
 const EXPLICIT_TRUNCATION_RE = /……|…{2,}|[（(\[]\s*(?:略|省略)\s*[）)\]]|其余实施例略|其余内容略|以下略|此处省略|omitted for brevity|rest omitted/iu;
+const CJK_SEQ_ENUM_ELLIPSIS_RE = /([\p{Script=Han}A-Za-z0-9_%]{1,16}[、，,][ \t]*[\p{Script=Han}A-Za-z0-9_%]{1,16}[、，,]?[ \t]*)(?:…{2,})(?=[、，,]?[ \t]*等(?:[\p{Script=Han}A-Za-z0-9_]|[，。；、）)]|$))/gu;
+const CJK_SEQ_PAIR_ELLIPSIS_RE = /((?:第[ \t]*(?:\d+|[一二三四五六七八九十百千]+|[A-Za-z]\d*)[\p{Script=Han}]{0,6}|步骤[ \t]*[A-Za-z]?\d+|(?<![A-Za-z0-9_])[A-Za-z]{1,4}_?\d+|\d+(?:\.\d+)?%?)[、，,]?[ \t]*)(?:…{2,})(?=[、，,]?[ \t]*(?:第[ \t]*(?:[A-Za-z0-9_]+|[一二三四五六七八九十百千]+)|步骤[ \t]*[A-Za-z0-9_]+|[\p{Script=Han}]{1,6}[ \t]*[A-Za-z]{0,4}(?:\d+|[nNmMiIjJkK])(?![A-Za-z0-9_])|[A-Za-z]{1,4}_?(?:\d+|[nNmMiIjJkK])(?![A-Za-z0-9_])|\d+(?:\.\d+)?%?|[nNmMiIjJkK](?![A-Za-z0-9_])))/gu;
 const COMMA_INDEX_ELLIPSIS_RE = /(?:[A-Za-z0-9_]+\s*,\s*){1,}\.{3,}\s*,\s*[A-Za-z0-9_]+/gu;
 const PAIR_INDEX_ELLIPSIS_RE = /(?<![A-Za-z0-9_])(?:[A-Za-z]_?(?:\d+|[ijklnm])|[A-Za-z]|\d+)\s*\.{3,}\s*(?:[A-Za-z]_?(?:\d+|[ijklnm])|[A-Za-z]|\d+)(?![A-Za-z0-9_])/gu;
 const PRIORITY_STOP_RE = /(?:申请日|公开日|公布日|公告日|Filing\s*Date|Publication\s*Date)/iu;
+const SECTION_NUM_PREFIX_RE = /^(?:[（(]\s*(?:[一二三四五六七八九十]+|\d{1,2})\s*[）)]|(?:[一二三四五六七八九十]+|\d{1,2})\s*[、.．)）])\s*/u;
+const EXPLICIT_CLAIM_HEADER_RE = /^(?:【\s*权利要求\s*(\d{1,3})\s*】\s*[:：.．、]?\s*(.*)|权利要求\s*(\d{1,3})\s*(?:[:：.．、)）](?!\d)\s*(.*)|\s+(?!(?:所述|中|的|至|或|和|及|任一))(.*)|\s*$)|Claims?\s+(\d{1,3})\s*(?:[:：.．)）](?!\d)\s*(.*)|\s*$))$/iu;
+const BARE_NUMBERED_LINE_RE = /^(\d{1,3})\s*([.．、)）])(?!\d)\s*(.*)$/;
+const CLAIM_OPENING_RE = /^(?:(?:根据|如|按|依照|依据|上述)[^。\n]{0,20}(?:权利要求|权\s*\d+)|(?:一种|一项)|(?:A|An|The)\s+[^\n]{0,100}\b(?:claim|comprising|consisting|wherein|having|including|configured|adapted)\b|(?:Method|System|Apparatus|Device|Composition|Medium|Product)\s+(?:according\s+to|of|as\s+(?:claimed|recited|defined)\s+in)\s+claims?\s+\d+)/iu;
 
 const XML_ENTITY_MAP = {
   amp: "&",
@@ -255,7 +261,19 @@ function matchMetadataLine(line) {
 }
 
 function matchSectionHeader(line) {
-  const cleaned = line.replace(/^[#*\s]+/, "").replace(/[*:\s：]+$/g, "").trim();
+  const raw = String(line ?? "").trim();
+  if (!raw || raw.length > 64) return null;
+  let cleaned = raw
+    .replace(/^[#*\s]+/, "")
+    .replace(/[*:\s：]+$/g, "")
+    .replace(/^\[\d{4,5}\]\s*/, "")
+    .replace(/^[#*\s]+/, "")
+    .replace(/[*:\s：]+$/g, "")
+    .trim();
+  cleaned = cleaned.replace(SECTION_NUM_PREFIX_RE, "").trim();
+  const bracketed = /^【([^【】]+)】$|^\[([^\[\]]+)\]$/.exec(cleaned);
+  if (bracketed) cleaned = (bracketed[1] ?? bracketed[2] ?? "").trim();
+  cleaned = cleaned.replace(SECTION_NUM_PREFIX_RE, "").replace(/[*:\s：]+$/g, "").trim();
   if (!cleaned || cleaned.length > 48) return null;
   if (/^(?:摘要|说明书摘要|Abstract)$/i.test(cleaned)) return "abstract";
   if (/^(?:权利要求书|权利要求|Claims)$/i.test(cleaned)) return "claims";
@@ -268,18 +286,86 @@ function matchSectionHeader(line) {
   return null;
 }
 
+function normalizeClaimDelim(delim) {
+  if (delim === "．" || delim === ".") return ".";
+  if (delim === "）" || delim === ")") return ")";
+  return delim;
+}
+
 function parseNumberedClaims(lines) {
   const claims = [];
   let current = null;
-  const startRe = /^\s*(\d{1,3})\s*(?:[.．、)）](?!\d))\s*(.*)$/;
+  let claimDelimStyle = "";
+  let currentHasSubList = false;
+  let lastSubListNo = 0;
+  let subListDelimStyle = "";
+
+  const startNewClaim = (claimNo, body, delimStyle = "") => {
+    if (current) claims.push(current);
+    current = { claim_no: claimNo, claim_text: body.trim() };
+    if (delimStyle && !claimDelimStyle) claimDelimStyle = delimStyle;
+    currentHasSubList = false;
+    lastSubListNo = 0;
+    subListDelimStyle = "";
+  };
+
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line) continue;
-    const match = startRe.exec(line);
-    if (match) {
-      if (current) claims.push(current);
-      current = { claim_no: Number(match[1]), claim_text: match[2].trim() };
-    } else if (current) {
+
+    const explicitMatch = EXPLICIT_CLAIM_HEADER_RE.exec(line);
+    if (explicitMatch) {
+      const claimNo = Number(explicitMatch[1] ?? explicitMatch[3] ?? explicitMatch[6]);
+      const body = String(explicitMatch[2] ?? explicitMatch[4] ?? explicitMatch[5] ?? explicitMatch[7] ?? "");
+      if (Number.isSafeInteger(claimNo) && claimNo >= 1) {
+        startNewClaim(claimNo, body);
+        continue;
+      }
+    }
+
+    const bareMatch = BARE_NUMBERED_LINE_RE.exec(line);
+    if (bareMatch) {
+      const num = Number(bareMatch[1]);
+      const delimStyle = normalizeClaimDelim(bareMatch[2]);
+      const body = bareMatch[3].trim();
+      if (Number.isSafeInteger(num) && num >= 1) {
+        if (!current) {
+          startNewClaim(num, body, delimStyle);
+          continue;
+        }
+        if (num <= current.claim_no) {
+          current.claim_text = `${current.claim_text}\n${line}`.trim();
+          if (num === 1) {
+            currentHasSubList = true;
+            lastSubListNo = 1;
+            subListDelimStyle = delimStyle;
+          } else if (currentHasSubList && num === lastSubListNo + 1) {
+            lastSubListNo = num;
+          }
+          continue;
+        }
+        const looksLikeClaim = CLAIM_OPENING_RE.test(body);
+        const continuesSubList = currentHasSubList
+          && num === lastSubListNo + 1
+          && !looksLikeClaim
+          && (!subListDelimStyle || delimStyle === subListDelimStyle);
+        const subListParenStyle = !looksLikeClaim
+          && claimDelimStyle !== ""
+          && delimStyle === ")"
+          && claimDelimStyle !== ")";
+        if (continuesSubList || subListParenStyle) {
+          current.claim_text = `${current.claim_text}\n${line}`.trim();
+          currentHasSubList = true;
+          lastSubListNo = num;
+          if (!subListDelimStyle) subListDelimStyle = delimStyle;
+          continue;
+        }
+        startNewClaim(num, body, delimStyle);
+        continue;
+      }
+    }
+
+    if (current) {
       current.claim_text = `${current.claim_text}\n${line}`.trim();
     }
   }
@@ -655,11 +741,13 @@ export function validateAndComputeApplicationDates({
 export function findTruncationMarker(text) {
   const input = String(text ?? "");
   if (!input) return null;
-  const explicit = EXPLICIT_TRUNCATION_RE.exec(input);
-  if (explicit) return explicit[0];
   const masked = input
+    .replace(CJK_SEQ_ENUM_ELLIPSIS_RE, "$1 ")
+    .replace(CJK_SEQ_PAIR_ELLIPSIS_RE, "$1 ")
     .replace(COMMA_INDEX_ELLIPSIS_RE, " ")
     .replace(PAIR_INDEX_ELLIPSIS_RE, " ");
+  const explicit = EXPLICIT_TRUNCATION_RE.exec(masked);
+  if (explicit) return explicit[0];
   const dots = /\.{3,}/.exec(masked);
   return dots ? dots[0] : null;
 }

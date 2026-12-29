@@ -18,14 +18,14 @@ thinkingLevel: high
 
 ## 粗读筛选（高召回自主推断，严禁百分比阈值）
 
-1. 按 `assigned_pages` 顺序**先扫完全部应读页面**（若本分片是因上一轮并发上限延期 `slice_status: "more"` 而重派且存在 `abandoned` 批次，**必须重新扫读 `assigned_pages`，不要跳过 `pages_read` 中已记录的页**，冻结快照为本地零开销；仅在连续两页均明显没有任何可能包含关键信息的文献时才可提前停翻）。每页调用 `fusion_semantic_result_page({ session_id, page, include_anid: true })`。
+1. 按 `assigned_pages` 顺序扫读应读页面（`assigned_pages.length <= 5` 时先扫完全部页面；`assigned_pages.length >= 6` 时按第 3 步每 4–5 页分段持久化；若本分片是因上一轮并发上限延期 `slice_status: "more"` 而重派且存在 `abandoned` 批次，**必须重新扫读 `assigned_pages`，不要跳过 `pages_read` 中已记录的页**，冻结快照为本地零开销；仅在连续两页均明显没有任何可能包含关键信息的文献时才可提前停翻）。每页调用 `fusion_semantic_result_page({ session_id, page, include_anid: true })`。
 2. 逐条对照 `application_context`、`target_features`（含 `semantic_spec` 中的含义作用与核心构成点）与 `independent_gaps` / `dependent_gaps`（含独权核心与实质从权特征），综合标题（`ti`）、摘要（`abview`）和主权利要求（`clms`）做**自主推断**（关注实质相同的技术方案，勿因术语、参数命名或公式写法不同漏筛）：
    - **严禁**设定 60%/70% 之类相似度分数线、比例门槛或 `simVal` 截断。
    - **核心原则（宁多勿漏）**：摘要和主权常常省略说明书里的具体手段、参数或变形实施例。**只要根据粗读信息推断该文献全文有可能包含目标权项的任何关键信息、发明点、缺口特征或组合教导，就直接纳入候选派发给 `patent-reader` 读全文。**
    - 仅跳过能够明确判断属于完全无关技术领域、完全不同机理或不可能涉及目标特征的文献。
-3. **扫完页面后一次性批量**调用（勿每翻一页就派批，否则会导致串行和 `[1,1,1]` 碎片化）：
-   `pw_reader_coord({ action: "claim_documents", case_id, claim_no, database, round, shard_index, candidates: [{ pn_id: pnId, an_id: anId, title: ti, sim_val: simVal }] })`
-   （注意字段映射：结果页返回驼峰键 `pnId/anId/ti/simVal`，写入时用蛇形键 `pn_id/an_id/title/sim_val`。）
+3. 批量调用 `pw_reader_coord({ action: "claim_documents", case_id, claim_no, database, round, shard_index, candidates: [{ pn_id: pnId, an_id: anId, title: ti, sim_val: simVal }] })`（勿每翻一页就派批，否则会导致串行和 `[1,1,1]` 碎片化；注意字段映射：结果页返回驼峰键 `pnId/anId/ti/simVal`，写入时用蛇形键 `pn_id/an_id/title/sim_val`）：
+   - **当 `assigned_pages.length <= 5`**：保持**扫完页面后一次性批量**调用 `claim_documents`，避免单页 `[1,1,1]` 碎片化。
+   - **当 `assigned_pages.length >= 6`（如 6–10 页）**：每扫完 **4–5 页**执行一次 `claim_documents` 检查点，将前面已筛出的 `pnId`/`anId` 候选及时持久化至 SQLite，防止上下文压缩丢弃早先页面的候选；汇总返回的 `reader_batches`（或在各检查点直接并发派发该检查点新批次并同步记入 `dispatched_batch_ids`），扫完最后一页后将剩余候选一次性 `claim_documents` 落库并并发派发全部尚未在 `dispatched_batch_ids` 中的批次，随后循环 `TaskWait` 直至**全部**已派发 `patent-reader` 完成后再调用 `finish_shard`。
    - `SKIP_EVALUATED` / `SKIP_IRRELEVANT` / `SKIP_UNAVAILABLE` / `SKIP_LOCKED` 已被工具自动过滤跳过，不要再为它们派发阅读者。
    - **分层 `irrelevant` 救援**：若此前仅在摘要库（`DWPI`/`VEN`）标为 `irrelevant`，全文库（`CNTXT`/`ENTXTC`/`ENTXT`）会自动重新认领并返回 `rescued_from_irrelevant: true`、`rescue_reason: "abstract_only_tier"`；若拍板全部否决进入回炉周期，符合条件的高相似度旧 `irrelevant` 也会返回 `rescue_reason: "arbiter_rebound"`，均须正常派发全文精读。
    - 读回 `reader_batches`：工具已把所有 `CLAIMED` 文献按 **每批最多 3 篇（`MAX_DOCS_PER_READER = 3`）** 均匀拆分为独立批次 `R<round>-S<shard>-B<n>`（如 `R1-S1-B1`、`R1-S1-B2`，直接原样透传 `reader_batches[].batch_id`）。

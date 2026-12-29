@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "local.patent-workflow",
   "name": "专利检索工作流引擎",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "SQLite WAL state engine (Schema v7) for multi-agent patent search workflows: deterministic application import and date/truncation guards, claim coverage and multi-dependent graph, citation grounding against fusion-search full-text cache, dual-track keyword patterns, high-craft Boolean query compiler, tiered irrelevant/unavailable rescue, soft-truncated sharding with novelty/knowledge telemetry, mandatory explicit doc_profile profiling, same-coverage-aware Set-Cover Y/D1 synthesis, and two-phase blind full-text arbitration.",
   "main": "main.cjs",
   "contributes": {

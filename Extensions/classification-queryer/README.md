@@ -65,9 +65,13 @@ Defaults are suitable for the current Windows workstation:
 ```text
 PATENT_IPCCPC_ROOT=D:\专利局\逆向目录\外网-IPC分类检索\官方IPCCPC
 PATENT_PYTHON=python
+PATENT_CLASSIFIER_CONCURRENCY=6
 ```
 
 Set `PATENT_IPCCPC_ROOT` when the official classifier is installed elsewhere.
+Set `PATENT_CLASSIFIER_CONCURRENCY` (positive integer, default `6`) to tune
+bounded parallel query execution; tree merging always runs in deterministic
+request order.
 The classifier itself fixes the query year to 2026 and the language to Chinese,
 matching the second-stage workflow.
 

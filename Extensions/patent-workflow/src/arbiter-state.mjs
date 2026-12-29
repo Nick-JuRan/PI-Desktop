@@ -304,13 +304,48 @@ export function loadArbitrationStateForSummary(db, caseId, claimNo) {
   );
 }
 
-/** Expose arbiter rebound signals (exposed gaps, minimum post-disqualification round, and disqualified X docs) to `search-handlers.mjs`. */
+/**
+ * Check whether the latest arbitration generation ended with every pack
+ * disqualified and return the disqualification cutoff timestamp used to reopen
+ * pre-rebound `irrelevant` candidates.
+ */
+export function loadActiveReboundContext(db, caseId, claimNo) {
+  const gen = Number(
+    plainRow(
+      db.prepare("SELECT MAX(generation) AS gen FROM arbitration_packs WHERE case_id = ? AND claim_no = ?")
+        .get(caseId, claimNo),
+    )?.gen ?? 0,
+  );
+  if (gen <= 0 || gen > WORKFLOW_CONFIG.arbitration.maxReboundCycles) return { active: false, cutoffTs: 0 };
+  const packs = plainRows(
+    db.prepare(`
+      SELECT pack_id, status, created_at, updated_at FROM arbitration_packs
+      WHERE case_id = ? AND claim_no = ? AND generation = ?
+    `).all(caseId, claimNo, gen),
+  );
+  if (packs.length === 0 || !packs.every((p) => p.status === "completed")) return { active: false, cutoffTs: 0 };
+  const verdicts = plainRows(
+    db.prepare(`
+      SELECT pack_id, final_verdict FROM arbitration_verdicts
+      WHERE case_id = ? AND claim_no = ? AND generation = ?
+    `).all(caseId, claimNo, gen),
+  );
+  if (verdicts.length < packs.length) return { active: false, cutoffTs: 0 };
+  const verdictByPack = new Map(verdicts.map((v) => [v.pack_id, v.final_verdict]));
+  if (!packs.every((p) => verdictByPack.get(p.pack_id) === "disqualified")) return { active: false, cutoffTs: 0 };
+  return { active: true, cutoffTs: Math.max(...packs.map((p) => Number(p.updated_at ?? p.created_at ?? 0))) };
+}
+
+/** Expose arbiter rebound signals (exposed gaps, minimum post-disqualification round, post-rebound new X/Y counts, and disqualified X docs) to `search-handlers.mjs` and reader briefs. */
 export function loadArbiterReboundSignals(db, caseId, claimNo, database = null) {
   const state = loadArbitrationStateForSummary(db, caseId, claimNo);
   let exposedGaps = state.all_disqualified
     ? [...(state.rebound_recommendation?.arbiter_exposed_gaps ?? [])]
     : [];
   let reboundTargetRound = 0;
+  let disqAt = 0;
+  let postReboundNewXCount = 0;
+  let postReboundNewValuableCount = 0;
 
   if (state.all_disqualified && state.generation > 0) {
     const disqRow = plainRow(
@@ -319,17 +354,43 @@ export function loadArbiterReboundSignals(db, caseId, claimNo, database = null) 
         WHERE case_id = ? AND claim_no = ? AND generation = ?
       `).get(caseId, claimNo, state.generation),
     );
-    const disqAt = Number(disqRow?.max_ts ?? 0);
+    disqAt = Number(disqRow?.max_ts ?? 0);
+    const disqXSet = new Set((state.disqualified_x_doc_keys ?? []).map(String));
     if (disqAt > 0 && exposedGaps.length > 0) {
-      const postDisqDocs = plainRows(
+      const closedAfterDisq = new Set();
+      const postDisqEvals = plainRows(
         db.prepare(`
-          SELECT disclosed_features_json FROM patent_documents
-          WHERE case_id = ? AND claim_no = ? AND status = 'evaluated'
-            AND verdict_type IN ('X', 'Y') AND updated_at > ?
+          SELECT DISTINCT fe.doc_key, fe.feature_id
+          FROM feature_evaluations fe
+          JOIN patent_documents d
+            ON d.case_id = fe.case_id AND d.claim_no = fe.claim_no AND d.doc_key = fe.doc_key
+          WHERE fe.case_id = ? AND fe.claim_no = ?
+            AND fe.database = d.evaluated_database
+            AND fe.updated_at > ?
+            AND fe.status IN ('disclosed', 'disclosed_ck')
+            AND d.status = 'evaluated'
+            AND d.verdict_type IN ('X', 'Y')
         `).all(caseId, claimNo, disqAt),
       );
-      const closedAfterDisq = new Set();
-      for (const d of postDisqDocs) {
+      for (const row of postDisqEvals) {
+        if (disqXSet.has(String(row.doc_key))) continue;
+        closedAfterDisq.add(String(row.feature_id));
+      }
+      const syntheticPostDisqDocs = plainRows(
+        db.prepare(`
+          SELECT d.doc_key, d.disclosed_features_json
+          FROM patent_documents d
+          WHERE d.case_id = ? AND d.claim_no = ? AND d.status = 'evaluated'
+            AND d.verdict_type IN ('X', 'Y')
+            AND NOT EXISTS (
+              SELECT 1 FROM feature_evaluations fe0
+              WHERE fe0.case_id = d.case_id AND fe0.claim_no = d.claim_no AND fe0.doc_key = d.doc_key
+            )
+            AND d.updated_at > ?
+        `).all(caseId, claimNo, disqAt),
+      );
+      for (const d of syntheticPostDisqDocs) {
+        if (disqXSet.has(String(d.doc_key))) continue;
         for (const fid of parseJsonArray(d.disclosed_features_json)) {
           closedAfterDisq.add(String(fid));
         }
@@ -338,25 +399,90 @@ export function loadArbiterReboundSignals(db, caseId, claimNo, database = null) 
         exposedGaps = exposedGaps.filter((fid) => !closedAfterDisq.has(String(fid)));
       }
     }
-    if (state.rebound_recommendation?.should_rebound && database && disqAt > 0) {
-      const preRow = plainRow(
-        db.prepare(`
-          SELECT COUNT(*) AS cnt FROM search_rounds
-          WHERE case_id = ? AND claim_no = ? AND database = ? AND created_at <= ?
-        `).get(caseId, claimNo, database, disqAt),
-      );
-      const preReboundRounds = Number(preRow?.cnt ?? 0);
-      // Require at least 1 real post-disqualification round so stale pre-rebound
-      // docs cannot re-stop immediately, while letting a successful rebound
-      // round stop early once exposed gaps are closed cleanly.
-      reboundTargetRound = preReboundRounds + 1;
+    if (state.rebound_recommendation?.should_rebound && disqAt > 0) {
+      const postRows = database
+        ? plainRows(
+          db.prepare(`
+            SELECT d.doc_key, d.verdict_type
+            FROM patent_documents d
+            WHERE d.case_id = ? AND d.claim_no = ? AND d.status = 'evaluated'
+              AND d.verdict_type IN ('X', 'Y')
+              AND d.evaluated_database = ?
+              AND (
+                EXISTS (
+                  SELECT 1 FROM feature_evaluations fe
+                  WHERE fe.case_id = d.case_id AND fe.claim_no = d.claim_no AND fe.doc_key = d.doc_key
+                    AND fe.database = d.evaluated_database
+                    AND fe.status IN ('disclosed', 'disclosed_ck')
+                    AND fe.updated_at > ?
+                )
+                OR (
+                  NOT EXISTS (
+                    SELECT 1 FROM feature_evaluations fe0
+                    WHERE fe0.case_id = d.case_id AND fe0.claim_no = d.claim_no AND fe0.doc_key = d.doc_key
+                  )
+                  AND d.updated_at > ?
+                )
+              )
+          `).all(caseId, claimNo, database, disqAt, disqAt),
+        )
+        : plainRows(
+          db.prepare(`
+            SELECT d.doc_key, d.verdict_type
+            FROM patent_documents d
+            WHERE d.case_id = ? AND d.claim_no = ? AND d.status = 'evaluated'
+              AND d.verdict_type IN ('X', 'Y')
+              AND (
+                EXISTS (
+                  SELECT 1 FROM feature_evaluations fe
+                  WHERE fe.case_id = d.case_id AND fe.claim_no = d.claim_no AND fe.doc_key = d.doc_key
+                    AND fe.database = d.evaluated_database
+                    AND fe.status IN ('disclosed', 'disclosed_ck')
+                    AND fe.updated_at > ?
+                )
+                OR (
+                  NOT EXISTS (
+                    SELECT 1 FROM feature_evaluations fe0
+                    WHERE fe0.case_id = d.case_id AND fe0.claim_no = d.claim_no AND fe0.doc_key = d.doc_key
+                  )
+                  AND d.updated_at > ?
+                )
+              )
+          `).all(caseId, claimNo, disqAt, disqAt),
+        );
+      for (const row of postRows) {
+        if (disqXSet.has(String(row.doc_key))) continue;
+        postReboundNewValuableCount += 1;
+        if (row.verdict_type === "X") postReboundNewXCount += 1;
+      }
+      if (database) {
+        const preRow = plainRow(
+          db.prepare(`
+            SELECT COUNT(*) AS cnt FROM search_rounds
+            WHERE case_id = ? AND claim_no = ? AND database = ? AND created_at <= ?
+          `).get(caseId, claimNo, database, disqAt),
+        );
+        const preReboundRounds = Number(preRow?.cnt ?? 0);
+        // Require at least 1 real post-disqualification round so stale pre-rebound
+        // docs cannot re-stop immediately, while letting a successful rebound
+        // round stop early once new post-disqualification X/Y prior art closes gaps.
+        reboundTargetRound = preReboundRounds + 1;
+      }
     }
   }
+
+  const reboundActive = Boolean(
+    state.all_disqualified && state.rebound_recommendation?.should_rebound && reboundTargetRound > 0,
+  );
 
   return {
     generation: state.generation,
     all_disqualified: state.all_disqualified,
     should_rebound: Boolean(state.rebound_recommendation?.should_rebound),
+    rebound_active: reboundActive,
+    rebound_disq_ts: disqAt,
+    post_rebound_new_x_count: postReboundNewXCount,
+    post_rebound_new_valuable_count: postReboundNewValuableCount,
     arbiter_exposed_gaps: exposedGaps,
     disqualified_x_doc_keys: state.disqualified_x_doc_keys,
     rebound_target_round: reboundTargetRound,

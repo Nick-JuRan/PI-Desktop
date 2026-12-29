@@ -3,11 +3,13 @@
  * full-text pnId resolution, and zero-spoiler `[NNNN]` paragraph recheck diffing.
  */
 import { createHash } from "node:crypto";
-import { getDatabasePolicy, isDisqualifiedAsPrimaryD1, isFullTextDatabase, WORKFLOW_CONFIG } from "./config.mjs";
+import { expandParagraphRange } from "./citation-grounding.mjs";
+import { canonicalizeDatabaseCode, getDatabasePolicy, isDisqualifiedAsPrimaryD1, isFullTextDatabase, WORKFLOW_CONFIG } from "./config.mjs";
 import { plainRows } from "./db.mjs";
 import { resolveDocKey } from "./doc-clusters.mjs";
 
 const NEUTRAL_LABELS = Object.freeze(["DocA", "DocB", "DocC", "DocD"]);
+const CHECKED_PARA_REF_RE = /\[(\d{4,5})\](?:\s*[-–~]\s*\[(\d{4,5})\])?|\[(\d{4,5})\s*[-–~]\s*(\d{4,5})\]|(?<!\d)(0\d{3,4})\s*[-–~]\s*(0\d{3,4})(?!\d)/g;
 
 function escapeRegExp(text) {
   return String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -40,24 +42,46 @@ export function computeCandidatePoolDigest(xyDocs, preSearchCkIds) {
 }
 
 /**
- * Pick the richest `raw_pn_id` for `fusion_full_text({ pnId })` by preferring
- * hits from `full_text` tier databases (`CNTXT` > `ENTXTC` > `ENTXT`).
+ * Pick the richest `raw_pn_id` for `fusion_full_text({ pnId })` by filtering
+ * out databases in `unavailable_databases_json` (unless every hit failed),
+ * prioritizing `doc.evaluated_database` when it is a full-text database, then
+ * falling back to `fullTextPriority` (`CNTXT` < `ENTXTC` < `ENTXT`).
  */
 export function resolveBestFullTextPnId(db, caseId, claimNo, doc) {
+  const unavailableSet = new Set(
+    (Array.isArray(doc?.unavailable_databases)
+      ? doc.unavailable_databases
+      : parseJsonArray(doc?.unavailable_databases_json))
+      .map((d) => canonicalizeDatabaseCode(d))
+      .filter(Boolean),
+  );
+  const evaluatedDb = canonicalizeDatabaseCode(doc?.evaluated_database);
+  const preferEvaluatedDb = Boolean(evaluatedDb && isFullTextDatabase(evaluatedDb));
+
   const hits = plainRows(
     db.prepare(`
       SELECT database, raw_pn_id FROM document_library_hits
       WHERE case_id = ? AND claim_no = ? AND doc_key = ? AND raw_pn_id != ''
     `).all(caseId, claimNo, doc.doc_key),
   );
-  const fullTextHits = hits
-    .filter((h) => isFullTextDatabase(h.database) && String(h.raw_pn_id ?? "").trim())
-    .sort((a, b) => {
-      const pa = getDatabasePolicy(a.database)?.fullTextPriority ?? 99;
-      const pb = getDatabasePolicy(b.database)?.fullTextPriority ?? 99;
-      if (pa !== pb) return pa - pb;
-      return String(a.raw_pn_id).localeCompare(String(b.raw_pn_id));
-    });
+  const allFullTextHits = hits.filter(
+    (h) => isFullTextDatabase(h.database) && String(h.raw_pn_id ?? "").trim(),
+  );
+  const availableFullTextHits = unavailableSet.size > 0
+    ? allFullTextHits.filter((h) => !unavailableSet.has(canonicalizeDatabaseCode(h.database)))
+    : allFullTextHits;
+  const candidateHits = availableFullTextHits.length > 0 ? availableFullTextHits : allFullTextHits;
+  const fullTextHits = [...candidateHits].sort((a, b) => {
+    if (preferEvaluatedDb) {
+      const aEval = canonicalizeDatabaseCode(a.database) === evaluatedDb ? 0 : 1;
+      const bEval = canonicalizeDatabaseCode(b.database) === evaluatedDb ? 0 : 1;
+      if (aEval !== bEval) return aEval - bEval;
+    }
+    const pa = getDatabasePolicy(a.database)?.fullTextPriority ?? 99;
+    const pb = getDatabasePolicy(b.database)?.fullTextPriority ?? 99;
+    if (pa !== pb) return pa - pb;
+    return String(a.raw_pn_id).localeCompare(String(b.raw_pn_id));
+  });
   if (fullTextHits.length > 0) return String(fullTextHits[0].raw_pn_id).trim();
   if (String(doc.raw_pn_id ?? "").trim()) return String(doc.raw_pn_id).trim();
   return String(doc.primary_pn ?? doc.doc_key).trim();
@@ -341,18 +365,41 @@ export function computeBlindRecheckPrompts({
   `).all(caseId, claimNo, ...canonicalKeys));
   if (allReaderRows.length === 0) return [];
 
-  const isParaChecked = (noteText, p) => {
-    const bare = p.replace(/[\[\]]/g, "");
-    if (noteText.includes(p)) return true;
-    if (!bare) return false;
-    return new RegExp(`(?<!\\d)${escapeRegExp(bare)}(?!\\d)`).test(noteText);
+  const buildCheckedMatcher = (checkedText) => {
+    const text = String(checkedText ?? "");
+    const checkedSet = new Set();
+    if (text) {
+      CHECKED_PARA_REF_RE.lastIndex = 0;
+      let match;
+      while ((match = CHECKED_PARA_REF_RE.exec(text)) !== null) {
+        const start = match[1] ?? match[3] ?? match[5];
+        const end = match[2] ?? match[4] ?? match[6];
+        const ref = end !== undefined ? `[${start}]-[${end}]` : `[${start}]`;
+        const { expanded } = expandParagraphRange(ref);
+        for (const k of expanded) checkedSet.add(k);
+      }
+    }
+    return (p) => {
+      const { expanded, overflow } = expandParagraphRange(p);
+      if (!overflow && expanded.length > 0 && expanded.every((k) => checkedSet.has(k))) {
+        return true;
+      }
+      if (text.includes(p)) return true;
+      const bare = String(p ?? "").replace(/[\[\]]/g, "");
+      if (!bare) return false;
+      return new RegExp(`(?<!\\d)${escapeRegExp(bare)}(?!\\d)`).test(text);
+    };
   };
 
   const verifiedByPair = new Map();
+  const disclosedFeatureIdsByArbiter = new Set();
   for (const row of verifiedFeatures ?? []) {
     const resolved = resolveDocKey(db, caseId, claimNo, String(row.doc_key));
     if (!keySet.has(resolved) || !activeFeatureIdSet.has(row.feature_id)) continue;
     verifiedByPair.set(`${resolved}|${row.feature_id}`, { ...row, doc_key: resolved });
+    if (row.status === "disclosed" || row.status === "disclosed_ck") {
+      disclosedFeatureIdsByArbiter.add(String(row.feature_id));
+    }
   }
 
   const readerByPair = new Map();
@@ -379,14 +426,23 @@ export function computeBlindRecheckPrompts({
     for (const p of paras) target.add(p);
   };
 
-  // Pass 1: arbiter `not_disclosed` vs any reader `disclosed`/`disclosed_ck`.
-  for (const [pairKey, item] of verifiedByPair.entries()) {
-    if (item.status !== "not_disclosed") continue;
-    const rows = (readerByPair.get(pairKey) ?? []).filter((r) => r.status === "disclosed" || r.status === "disclosed_ck");
+  // Pass 1: any reader `disclosed`/`disclosed_ck` vs omitted (unclosed feature) or arbiter `not_disclosed`.
+  for (const [pairKey, allRows] of readerByPair.entries()) {
+    const rows = allRows.filter((r) => r.status === "disclosed" || r.status === "disclosed_ck");
     if (rows.length === 0) continue;
+    const arbRow = verifiedByPair.get(pairKey);
+    if (arbRow) {
+      if (arbRow.status !== "not_disclosed") continue;
+    } else if (disclosedFeatureIdsByArbiter.has(String(rows[0].feature_id))) {
+      continue;
+    }
     const candidateParas = [...new Set(rows.flatMap((r) => parseJsonArray(r.paragraphs_json)).map(String).filter(Boolean))];
-    const noteText = `${item.rejection_note || ""} ${item.evidence_quote_summary || ""}`;
-    addPromptParas(item.doc_key, item.feature_id, candidateParas.filter((p) => !isParaChecked(noteText, p)));
+    if (candidateParas.length === 0) continue;
+    const checkedText = arbRow
+      ? [...(arbRow.paragraphs ?? []), arbRow.rejection_note || "", arbRow.evidence_quote_summary || ""].join(" ")
+      : "";
+    const isChecked = buildCheckedMatcher(checkedText);
+    addPromptParas(rows[0].doc_key, rows[0].feature_id, candidateParas.filter((p) => !isChecked(p)));
   }
 
   // Pass 2: cross-DB disagreement in status or cited paragraph signatures.
@@ -404,7 +460,8 @@ export function computeBlindRecheckPrompts({
     const checkedText = arbRow
       ? [...(arbRow.paragraphs ?? []), arbRow.rejection_note || "", arbRow.evidence_quote_summary || ""].join(" ")
       : "";
-    addPromptParas(rows[0].doc_key, rows[0].feature_id, candidateParas.filter((p) => !isParaChecked(checkedText, p)));
+    const isChecked = buildCheckedMatcher(checkedText);
+    addPromptParas(rows[0].doc_key, rows[0].feature_id, candidateParas.filter((p) => !isChecked(p)));
   }
 
   return [...promptMap.values()].map(({ doc_key, display_pn, feature_id, paras }) => ({

@@ -16,6 +16,10 @@ upstream file. Its authoring documentation is
   response-envelope fields appear in the result.
 - Because it is a trusted extension, its tool reaches subagents through the
   selection mechanism in `02-subagent-tool-selection.md`.
+- Starting in v0.1.1, batched IPC/CPC lookups run through a bounded concurrent
+  worker pool configured by `PATENT_CLASSIFIER_CONCURRENCY` (positive integer,
+  default `6`), preserving deterministic request-order tree merging and
+  honoring `AbortSignal` cancellation across queued and in-flight workers.
 
 ## 2. E2E scenarios
 

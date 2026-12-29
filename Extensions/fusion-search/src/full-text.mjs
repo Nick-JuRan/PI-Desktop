@@ -1,6 +1,7 @@
 import { isTimeoutError } from "./boolean-search.mjs";
 import { fail, toErrorResult } from "./errors.mjs";
 import { parseFullTextHtml, renderFullText } from "./full-text-html.mjs";
+import { publicationMembers } from "./record-registry.mjs";
 
 export const FUSION_FULL_TEXT_BASE_URL = "http://10.160.28.16/api";
 /** The quick-view page the deployment expects as the referrer of this call. */
@@ -16,11 +17,10 @@ export const FUSION_FULL_TEXT_DEADLINE_MS = 100_000;
  */
 export const FUSION_FULL_TEXT_MAX_PNID_LENGTH = 1000;
 /**
- * Safety valve, not a reading window. Chinese patents run 5k–60k characters;
- * only a pathological response reaches this, and then the text ends with a
- * note instead of the provider request failing on context size.
+ * Default rendered full-text character limit (`Infinity` = untruncated).
+ * Callers and tests may still pass an explicit finite `maxChars` option.
  */
-export const FUSION_FULL_TEXT_MAX_CHARS = 300_000;
+export const FUSION_FULL_TEXT_MAX_CHARS = Infinity;
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -179,6 +179,27 @@ function firstMember(value) {
   return String(value ?? "").split(";")[0].trim();
 }
 
+const MAX_MEMBER_CANDIDATES = 4;
+
+/** Unique `;`-separated members of `pnId`, first member first, then prioritizing `CN*` members (up to 4). */
+function orderedMemberCandidates(pnId) {
+  const seen = new Set();
+  const members = [];
+  for (const part of String(pnId ?? "").split(";")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const norm = trimmed.replace(/[\s,\-/]+/gu, "").toUpperCase();
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    members.push({ raw: trimmed, norm });
+  }
+  if (members.length <= 1) return members.map((item) => item.raw);
+  const [first, ...rest] = members;
+  const cnRest = rest.filter((item) => item.norm.startsWith("CN"));
+  const otherRest = rest.filter((item) => !item.norm.startsWith("CN"));
+  return [first, ...cnRest, ...otherRest].slice(0, MAX_MEMBER_CANDIDATES).map((item) => item.raw);
+}
+
 /**
  * Identities to try, in order, in the shapes the quick-view endpoint accepts.
  *
@@ -189,19 +210,48 @@ function firstMember(value) {
  * "未检索到收录的文献！" even when the record has full text — verified live
  * against the deployment. The web QuickView page sends the same first shape.
  *
- * The web app derives the application number by taking the first `;` member of
- * the listed value, so the first candidate mirrors that. The second candidate
- * falls back to the first publication member alone, which the endpoint also
- * accepts; it also covers records whose stored application number is wrong or
- * empty.
+ * Candidates are deduplicated by `(pnId, anId, database, sessionId)`:
+ * 1. First application member + merged `pnId` with registered `database`/`sessionId`.
+ * 2. Up to 4 unique `;`-separated `pnId` members (first member first, then `CN*`
+ *    members prioritized) with empty `anId` and registered `database`/`sessionId`.
+ * 3. Bare fallback (`database: ""`, `sessionId: ""`) across all ordered members
+ *    (up to 4, first member first, then `CN*` prioritized) when a database or
+ *    session was supplied, rescuing abstract-only `viewDb` (`DWPI`/`VEN`) or
+ *    stale session rejections even when member 1 lacks quick-view full text.
  */
 function identityCandidates(pnId, record) {
   const candidates = [];
+  const seen = new Set();
+  const add = (candidate) => {
+    const key = `${candidate.pnId}\0${candidate.anId}\0${candidate.database}\0${candidate.sessionId}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push(candidate);
+  };
+
   const anId = firstMember(record?.anId);
   const database = record?.database ?? "";
   const sessionId = record?.sessionId ?? "";
-  if (anId) candidates.push({ pnId, anId, database, sessionId });
-  candidates.push({ pnId: firstMember(pnId), anId: "", database, sessionId });
+  if (anId) add({ pnId, anId, database, sessionId });
+
+  const members = orderedMemberCandidates(pnId);
+  if (members.length > 0) {
+    for (const member of members) {
+      add({ pnId: member, anId: "", database, sessionId });
+    }
+  } else {
+    add({ pnId: firstMember(pnId) || pnId, anId: "", database, sessionId });
+  }
+
+  if (database || sessionId) {
+    if (members.length > 0) {
+      for (const member of members) {
+        add({ pnId: member, anId: "", database: "", sessionId: "" });
+      }
+    } else {
+      add({ pnId: firstMember(pnId) || pnId, anId: "", database: "", sessionId: "" });
+    }
+  }
   return candidates;
 }
 
@@ -221,11 +271,39 @@ export async function executeFullText({
 } = {}) {
   try {
     const { pnId } = normalizeInput(args);
-    const client = api ?? createFusionFullTextApi({ fetchImpl, authorization, signal });
+    if (signal?.aborted) fail("CANCELLED", "The full-text request was cancelled");
     const record = registry?.resolve(pnId) ?? null;
     // The provider's own value (`CN1A;CN1B`) is what the original SDK sent; an
     // agent that typed one member still gets the record it saw listed.
     const requestPnId = record?.pnId || pnId;
+    const requestMembers = publicationMembers(requestPnId);
+
+    if (typeof groundingCache?.getDocumentByMembers === "function") {
+      if (requestMembers.length > 0) {
+        let cached = null;
+        try {
+          cached = groundingCache.getDocumentByMembers(requestMembers);
+        } catch {
+          cached = null;
+        }
+        if (
+          cached &&
+          Array.isArray(cached.claims) &&
+          Array.isArray(cached.paragraphs) &&
+          (cached.claims.length > 0 || cached.paragraphs.length > 0)
+        ) {
+          return renderFullText({
+            pnId: record?.pnId || cached.pnId || pnId,
+            title: record?.title || cached.title || "",
+            claims: cached.claims,
+            paragraphs: cached.paragraphs,
+            maxChars,
+          });
+        }
+      }
+    }
+
+    const client = api ?? createFusionFullTextApi({ fetchImpl, authorization, signal });
     let unavailableReason = null;
     const deadlineMs = Date.now() + FUSION_FULL_TEXT_DEADLINE_MS;
     for (const candidate of identityCandidates(requestPnId, record)) {
@@ -246,10 +324,16 @@ export async function executeFullText({
           endpoint: FUSION_FULL_TEXT_ENDPOINT,
         });
       }
+      const candidateMembers = publicationMembers(candidate.pnId);
+      const isSingleMemberFallback = !candidate.anId &&
+        candidateMembers.length > 0 &&
+        candidateMembers.length < requestMembers.length;
       groundingCache?.recordDocument({
         pnId: requestPnId,
         title: record?.title ?? "",
+        claims: document.claims,
         paragraphs: document.paragraphs,
+        ...(isSingleMemberFallback ? { fullDocumentPnId: candidate.pnId } : {}),
       });
       return renderFullText({
         pnId: requestPnId,

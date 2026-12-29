@@ -5,9 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { Worker } from "node:worker_threads";
 
 import { executeFullText } from "../src/full-text.mjs";
-import { createGroundingCache, resolveGroundingCachePath } from "../src/grounding-cache.mjs";
+import {
+  DEFAULT_BUSY_TIMEOUT_MS,
+  DEFAULT_MAX_BUSY_RETRIES,
+  createGroundingCache,
+  resolveGroundingCachePath,
+} from "../src/grounding-cache.mjs";
 import { createRecordRegistry } from "../src/record-registry.mjs";
 import { executeFusionFullTextTool } from "../src/tool-executor.mjs";
 
@@ -318,4 +324,271 @@ test("recordDocument normalizes spaces, commas, hyphens, and slashes in publicat
     const rows = readAllRows(dbPath);
     assert.deepEqual(rows.map((row) => row.member), ["EP1234567A1", "WO2023123456A1"]);
   });
+});
+
+test("recordDocument persists document_json when claims are provided and getDocumentByMembers respects TTL and laziness", async () => {
+  await withTempDir((dir) => {
+    const dbPath = join(dir, "lazy", "grounding.sqlite");
+    let now = 10_000;
+    const cache = createGroundingCache({ dbPath, ttlMs: 5_000, nowMs: () => now });
+    try {
+      // Cold miss does not create the database file.
+      assert.equal(cache.getDocumentByMembers(["CN1A"]), null);
+      assert.equal(existsSync(dbPath), false);
+
+      const claims = [
+        { n: 1, text: "1.一种散热结构。" },
+        { n: 2, text: "2.根据权利要求1所述的散热结构。" },
+      ];
+      const paragraphs = [
+        { n: 1, text: "技术领域", heading: true },
+        { n: 2, text: "本发明涉及散热领域。", heading: false },
+      ];
+      assert.equal(
+        cache.recordDocument({ pnId: "CN1A;CN1B", title: "散热结构", claims, paragraphs }),
+        true,
+      );
+
+      // Lookup by alternate member or dashed spelling hits before TTL expiry.
+      const hit = cache.getDocumentByMembers(["cn-1b"]);
+      assert.deepEqual(hit, {
+        pnId: "CN1A;CN1B",
+        title: "散热结构",
+        claims,
+        paragraphs,
+      });
+
+      // Exact boundary (now - ttlMs === fetched_at) is still valid.
+      now = 15_000;
+      assert.ok(cache.getDocumentByMembers(["CN1A"]));
+
+      // Past TTL expiry returns null.
+      now = 15_001;
+      assert.equal(cache.getDocumentByMembers(["CN1A"]), null);
+    } finally {
+      cache.close();
+    }
+  });
+});
+
+test("ON CONFLICT preserves full document on identical paragraph-only refresh and clears stale document on new paragraphs", async () => {
+  await withTempDir((dir) => {
+    const dbPath = join(dir, "grounding.sqlite");
+    const cache = createGroundingCache({ dbPath, nowMs: () => 20_000 });
+    try {
+      const claims = [{ n: 1, text: "1.一种装置。" }];
+      const paragraphs = [{ n: 1, text: "原始段落。", heading: false }];
+      assert.equal(cache.recordDocument({ pnId: "CN50A", title: "装置", claims, paragraphs }), true);
+      assert.ok(cache.getDocumentByMembers(["CN50A"]));
+
+      // Non-full write with identical paragraphs keeps existing full document.
+      assert.equal(cache.recordDocument({ pnId: "CN50A", title: "装置", paragraphs }), true);
+      const preserved = cache.getDocumentByMembers(["CN50A"]);
+      assert.deepEqual(preserved.claims, claims);
+
+      // Non-full write with different paragraphs clears stale document_json/has_full_document.
+      assert.equal(
+        cache.recordDocument({
+          pnId: "CN50A",
+          title: "装置",
+          paragraphs: [{ n: 1, text: "更新后的段落。", heading: false }],
+        }),
+        true,
+      );
+      assert.equal(cache.getDocumentByMembers(["CN50A"]), null);
+      const rows = readAllRows(dbPath);
+      assert.equal(rows[0].has_full_document, 0);
+      assert.equal(rows[0].document_json, "");
+      assert.deepEqual(JSON.parse(rows[0].paragraphs_json), { "0001": "更新后的段落。" });
+    } finally {
+      cache.close();
+    }
+  });
+});
+
+test("migrates v1 fulltext_grounding table without document_json/has_full_document cleanly", async () => {
+  await withTempDir((dir) => {
+    const dbPath = join(dir, "legacy-v1.sqlite");
+    const legacy = new DatabaseSync(dbPath);
+    try {
+      legacy.exec(`
+        CREATE TABLE fulltext_grounding (
+          member TEXT PRIMARY KEY,
+          pn_id TEXT NOT NULL,
+          title TEXT NOT NULL DEFAULT '',
+          max_paragraph INTEGER NOT NULL DEFAULT 0,
+          heading_paragraphs_json TEXT NOT NULL DEFAULT '[]',
+          paragraphs_json TEXT NOT NULL DEFAULT '{}',
+          fetched_at INTEGER NOT NULL
+        );
+        INSERT INTO fulltext_grounding (member, pn_id, title, max_paragraph, heading_paragraphs_json, paragraphs_json, fetched_at)
+        VALUES ('CNOLD1A', 'CNOLD1A', 'Legacy doc', 2, '["0001"]', '{"0002":"legacy text"}', 10000);
+      `);
+    } finally {
+      legacy.close();
+    }
+
+    const cache = createGroundingCache({ dbPath, ttlMs: 100_000, nowMs: () => 20_000 });
+    try {
+      // Legacy row has no full document, so getDocumentByMembers cleanly misses after migration.
+      assert.equal(cache.getDocumentByMembers(["CNOLD1A"]), null);
+
+      // Recording a new full document succeeds on the migrated table.
+      assert.equal(
+        cache.recordDocument({
+          pnId: "CNNEW1A",
+          title: "New doc",
+          claims: [{ n: 1, text: "1.Claim one." }],
+          paragraphs: [{ n: 1, text: "Paragraph one.", heading: false }],
+        }),
+        true,
+      );
+      const hit = cache.getDocumentByMembers(["CNNEW1A"]);
+      assert.equal(hit.title, "New doc");
+      assert.deepEqual(hit.claims, [{ n: 1, text: "1.Claim one." }]);
+    } finally {
+      cache.close();
+    }
+
+    const rows = readAllRows(dbPath);
+    assert.deepEqual(rows.map((r) => r.member), ["CNNEW1A", "CNOLD1A"]);
+    const legacyRow = rows.find((r) => r.member === "CNOLD1A");
+    assert.equal(legacyRow.has_full_document, 0);
+    assert.equal(legacyRow.document_json, "");
+    assert.deepEqual(JSON.parse(legacyRow.paragraphs_json), { "0002": "legacy text" });
+  });
+});
+
+test("recordDocument retries past transient SQLITE_BUSY write locks instead of dropping grounding writes", async () => {
+  await withTempDir(async (dir) => {
+    const dbPath = join(dir, "busy.sqlite");
+    // Initialize schema first so the worker can take an immediate write lock.
+    const bootstrap = createGroundingCache({ dbPath, nowMs: () => 1_000 });
+    assert.equal(bootstrap.recordDocument({ pnId: "CN_INIT", paragraphs: [{ n: 1, text: "init", heading: false }] }), true);
+    bootstrap.close();
+
+    const signal = new Int32Array(new SharedArrayBuffer(4));
+    const workerCode = `
+      const { workerData } = require("node:worker_threads");
+      const { DatabaseSync } = require("node:sqlite");
+      const signal = new Int32Array(workerData.sab);
+      const db = new DatabaseSync(workerData.dbPath);
+      db.exec("PRAGMA busy_timeout = 5000;");
+      db.exec("BEGIN IMMEDIATE");
+      Atomics.store(signal, 0, 1);
+      Atomics.notify(signal, 0, 1);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 65);
+      db.exec("COMMIT");
+      db.close();
+    `;
+    const worker = new Worker(workerCode, {
+      eval: true,
+      workerData: { dbPath, sab: signal.buffer },
+    });
+    const workerDone = new Promise((resolve, reject) => {
+      worker.once("exit", (code) => (code === 0 ? resolve() : reject(new Error(`worker exit ${code}`))));
+      worker.once("error", reject);
+    });
+
+    // Wait until the worker holds the exclusive BEGIN IMMEDIATE write lock.
+    Atomics.wait(signal, 0, 0, 5000);
+    assert.equal(Atomics.load(signal, 0), 1);
+
+    // Use a short SQLite busy_timeout (5ms) so SQLITE_BUSY fires and exercises our JS retry loop.
+    const cache = createGroundingCache({ dbPath, busyTimeoutMs: 5, maxBusyRetries: 6, nowMs: () => 2_000 });
+    try {
+      const ok = cache.recordDocument({
+        pnId: "CN_RETRY_1A",
+        title: "Retried doc",
+        claims: [{ n: 1, text: "1.重试权利要求。" }],
+        paragraphs: [{ n: 1, text: "重试成功段落。", heading: false }],
+      });
+      assert.equal(ok, true);
+      const hit = cache.getDocumentByMembers(["CN_RETRY_1A"]);
+      assert.equal(hit.title, "Retried doc");
+    } finally {
+      cache.close();
+      await workerDone;
+    }
+  });
+});
+
+test("recordDocument scopes has_full_document and document_json to fullDocumentPnId while grounding all members", async () => {
+  await withTempDir((dir) => {
+    const dbPath = join(dir, "scoped.sqlite");
+    const cache = createGroundingCache({ dbPath, nowMs: () => 30_000 });
+    const claims = [{ n: 1, text: "1.一种散热结构。" }];
+    const paragraphs = [
+      { n: 1, text: "技术领域", heading: true },
+      { n: 2, text: "本发明涉及散热领域。", heading: false },
+    ];
+    try {
+      assert.equal(
+        cache.recordDocument({
+          pnId: "US2020111A1;CN111222A",
+          title: "Scoped family doc",
+          claims,
+          paragraphs,
+          fullDocumentPnId: "cn-111222a",
+        }),
+        true,
+      );
+
+      // Merged lookup and fetched-member lookup hit the cached full document.
+      assert.deepEqual(cache.getDocumentByMembers(["US2020111A1", "CN111222A"]), {
+        pnId: "US2020111A1;CN111222A",
+        title: "Scoped family doc",
+        claims,
+        paragraphs,
+      });
+      assert.deepEqual(cache.getDocumentByMembers(["CN111222A"]), {
+        pnId: "US2020111A1;CN111222A",
+        title: "Scoped family doc",
+        claims,
+        paragraphs,
+      });
+      // Unfetched sibling lookup misses the full-document cache.
+      assert.equal(cache.getDocumentByMembers(["US2020111A1"]), null);
+
+      // Blank fullDocumentPnId defaults to caching the full document under every member.
+      assert.equal(
+        cache.recordDocument({
+          pnId: "CN10A;CN10B",
+          title: "All-member doc",
+          claims,
+          paragraphs,
+          fullDocumentPnId: "   ",
+        }),
+        true,
+      );
+      assert.ok(cache.getDocumentByMembers(["CN10A"]));
+      assert.ok(cache.getDocumentByMembers(["CN10B"]));
+    } finally {
+      cache.close();
+    }
+
+    const rows = readAllRows(dbPath);
+    const byMember = new Map(rows.map((row) => [row.member, row]));
+    const usRow = byMember.get("US2020111A1");
+    const cnRow = byMember.get("CN111222A");
+    assert.ok(usRow);
+    assert.ok(cnRow);
+    assert.equal(usRow.pn_id, "US2020111A1;CN111222A");
+    assert.equal(cnRow.pn_id, "US2020111A1;CN111222A");
+    assert.deepEqual(JSON.parse(usRow.paragraphs_json), { "0002": "本发明涉及散热领域。" });
+    assert.deepEqual(JSON.parse(cnRow.paragraphs_json), { "0002": "本发明涉及散热领域。" });
+    assert.deepEqual(JSON.parse(usRow.heading_paragraphs_json), ["0001"]);
+    assert.equal(usRow.max_paragraph, 2);
+    assert.equal(usRow.has_full_document, 0);
+    assert.equal(usRow.document_json, "");
+    assert.equal(cnRow.has_full_document, 1);
+    assert.notEqual(cnRow.document_json, "");
+    assert.equal(byMember.get("CN10A").has_full_document, 1);
+    assert.equal(byMember.get("CN10B").has_full_document, 1);
+  });
+});
+
+test("default SQLite busy wait constants stay bounded for fail-open plugin responsiveness", () => {
+  assert.equal(DEFAULT_BUSY_TIMEOUT_MS, 2000);
+  assert.equal(DEFAULT_MAX_BUSY_RETRIES, 4);
 });

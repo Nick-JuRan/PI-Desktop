@@ -281,6 +281,14 @@ export function mergeDocClusters(db, caseId, claimNo, matchedKeys, now) {
       .run(caseId, claimNo, loser.doc_key);
   }
 
+  const sameStatusTimestamps = rows
+    .filter((r) => r.status === winner.status)
+    .map((r) => Number(r.updated_at))
+    .filter((ts) => Number.isFinite(ts) && ts > 0);
+  const mergedUpdatedAt = winner.status === "reading"
+    ? now
+    : (sameStatusTimestamps.length > 0 ? Math.max(...sameStatusTimestamps) : Number(winner.updated_at ?? now));
+
   db.prepare(`
     UPDATE patent_documents
     SET raw_pn_id = ?, raw_an_id = ?, title = ?, sim_val = ?,
@@ -295,7 +303,7 @@ export function mergeDocClusters(db, caseId, claimNo, matchedKeys, now) {
     JSON.stringify(unavailableDbs),
     JSON.stringify(irrelevantDbs),
     fieldProximity, problemAlignment, d1Fitness, combinationBarriers,
-    leaseExpiresAt, now, caseId, claimNo, winner.doc_key,
+    leaseExpiresAt, mergedUpdatedAt, caseId, claimNo, winner.doc_key,
   );
 
   return plainRow(
@@ -304,7 +312,7 @@ export function mergeDocClusters(db, caseId, claimNo, matchedKeys, now) {
 }
 
 /** Backfill missing metadata onto an already-matched single-cluster document row. */
-export function backfillDocMetadata(db, { caseId, claimNo, doc, rawPnId, rawAnId, title, simVal, now }) {
+export function backfillDocMetadata(db, { caseId, claimNo, doc, rawPnId, rawAnId, title, simVal }) {
   const nextRawPnId = mergeRawPnIds(doc.raw_pn_id, rawPnId);
   const nextRawAnId = doc.raw_an_id || rawAnId || "";
   const docBlankTitle = !doc.title || doc.title === "(untitled)";
@@ -323,8 +331,8 @@ export function backfillDocMetadata(db, { caseId, claimNo, doc, rawPnId, rawAnId
   }
   db.prepare(`
     UPDATE patent_documents
-    SET raw_pn_id = ?, raw_an_id = ?, title = ?, sim_val = ?, updated_at = ?
+    SET raw_pn_id = ?, raw_an_id = ?, title = ?, sim_val = ?
     WHERE case_id = ? AND claim_no = ? AND doc_key = ?
-  `).run(nextRawPnId, nextRawAnId, nextTitle, nextSimVal, now, caseId, claimNo, doc.doc_key);
+  `).run(nextRawPnId, nextRawAnId, nextTitle, nextSimVal, caseId, claimNo, doc.doc_key);
   return { ...doc, raw_pn_id: nextRawPnId, raw_an_id: nextRawAnId, title: nextTitle, sim_val: nextSimVal };
 }

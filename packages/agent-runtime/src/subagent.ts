@@ -21,6 +21,7 @@
 
 // Fork-only imports (separate statement so upstream import edits never conflict).
 import type { NestedChildConvergenceStep } from "./fork/nested-delegation-convergence.js";
+import { resolveDelegateToolExecutionMode } from "./fork/plugin-parallel-policy.js";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -358,10 +359,7 @@ export class SubagentRun {
           withDynamicTaskExecutionMode(
             {
               ...tool,
-              executionMode:
-                tool.executionMode === "parallel"
-                  ? toolExecutionMode(tool.name, true)
-                  : "sequential",
+              executionMode: resolveDelegateToolExecutionMode(tool.name, tool.executionMode, toolExecutionMode),
             },
             () => this.agent?.state.messages.at(-1),
           ),

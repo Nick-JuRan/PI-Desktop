@@ -65,6 +65,17 @@ specification-level contract and the E2E scenario.
   `<tmpdir>/pi-patent-fulltext-grounding-v1`), with zero credentials or tokens,
   a 300-document LRU cap, 24-hour TTL pruning, unchanged plain-text output, and
   strict fail-open behavior so cache errors never interrupt full-text reads.
+  In v0.7.5, the record registry enforces monotone DB-tier priority (protecting
+  all full-text databases `CNTXT`, `ENTXT`, and `ENTXTC` from being overwritten
+  by abstract-only `DWPI`/`VEN` or empty database entries, with `CTTXT`
+  canonicalized to `CNTXT`) and unifies dashed/slashed publication-number
+  stripping via `publicationMembers`; `grounding.sqlite` adds bounded
+  `SQLITE_BUSY` retries for concurrent writes and persists parsed full
+  documents in `document_json` as a local read-through cache so non-expired
+  hits skip redundant network fetches; `fusion_full_text` lifts the default
+  300k character cap (`FUSION_FULL_TEXT_MAX_CHARS = Infinity`, while keeping
+  explicit finite `maxChars` support) and adds multi-member (prioritizing
+  `CN*`) and bare (`viewDb = ""`) full-text fallbacks.
 - `fusion_full_text` reads one listed patent in full. Its only argument is the
   `pnId` shown in a result page; the plugin supplies the search session, view
   database and application number from what the Boolean search and result

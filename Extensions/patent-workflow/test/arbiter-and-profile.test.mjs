@@ -556,12 +556,20 @@ test("pw_arbiter blind lifecycle: zero-spoiler Phase-2 recheck, anti-circularity
       assert.equal(sumPartial.arbitration.status, "qualified_partial");
       assert.equal(sumPartial.effective_verdict.arbitration_partial, true);
       for (const rem of remainingPacks) {
+        const remVerified = rem.candidate_doc_keys.flatMap((dk) =>
+          allFids.map((fid) => ({
+            doc_key: dk,
+            feature_id: fid,
+            status: "not_disclosed",
+            rejection_note: "已核实[0015][0042][0318]该递延组合依赖已否决假X文献，不予采信",
+          })),
+        );
         handleArbiter(db, {
           action: "submit_arbitration", case_id: caseId, claim_no: 1, pack_id: rem.pack_id, phase: 1,
           final_verdict: "disqualified", confidence_score: 85,
           disqualification_code: "false_disclosure_in_reader",
           rebound_search_direction: "该递延组合依赖已否决的假X文献，不予采信。",
-          verified_features: [{ doc_key: rem.candidate_doc_keys[0], feature_id: "1.0", status: "not_disclosed", rejection_note: "[0015]依赖已否决假X文献，不予采信" }],
+          verified_features: remVerified,
         });
       }
     }
@@ -779,10 +787,14 @@ test("arbiter state guards, stale CK cleanup, y vs y_with_ck ranking, recheck bo
     const recheckMiss = computeBlindRecheckPrompts({
       db, caseId, claimNo: 1,
       candidateDocKeys: ["US_CUP"],
-      verifiedFeatures: [{
-        doc_key: "US_CUP", feature_id: "1.2", status: "not_disclosed",
-        rejection_note: "公开号20200015及段[00150]均未涉及PID加热",
-      }],
+      verifiedFeatures: [
+        { doc_key: "US_CUP", feature_id: "1.0", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: "温控杯" },
+        { doc_key: "US_CUP", feature_id: "1.1", status: "disclosed", paragraphs: ["[0015]"], evidence_quote_summary: "壳体" },
+        {
+          doc_key: "US_CUP", feature_id: "1.2", status: "not_disclosed",
+          rejection_note: "公开号20200015及段[00150]均未涉及PID加热",
+        },
+      ],
       activeFeatureIdSet: new Set(allFids),
       docDisplayPnMap: new Map([["US_CUP", "US20231111A1"]]),
     });
@@ -839,6 +851,14 @@ test("arbiter state guards, stale CK cleanup, y vs y_with_ck ranking, recheck bo
           { doc_key: p2DocA, feature_id: "1.0", status: "disclosed", paragraphs: ["[0002]"], evidence_quote_summary: "温控杯" },
           { doc_key: p2DocA, feature_id: "1.1", status: "disclosed", paragraphs: ["[0008]"], evidence_quote_summary: "圆形壳体" },
           { doc_key: p2DocA, feature_id: "1.2", status: "not_disclosed", rejection_note: "[0015]未公开NTC与PWM闭环细节" },
+          ...p2.candidate_doc_keys.slice(1).flatMap((dk) =>
+            allFids.map((fid) => ({
+              doc_key: dk,
+              feature_id: fid,
+              status: "not_disclosed",
+              rejection_note: "[0015]不采信该补强路径",
+            })),
+          ),
         ],
         residual_ck: [{
           feature_id: "1.2", verdict: "ck_refutable",
@@ -986,10 +1006,11 @@ test("primary-only qualified_x succeeds with all_target_claims_refuted=false and
   });
 });
 
-test("anti-circularity avoids false positives on 4-char CJK gist and 2-word EN phrase while rejecting 6+ Han copy", () => {
+test("anti-circularity honors minSnippet for CJK phrases and avoids false positives on short gists/EN phrases", () => {
   assert.equal(isCircularProblemSnippet("如何实现更好的密封保温效果", "如何实现更好的密封保温效果", new Set(), "密封保温", 8), false);
   assert.equal(isCircularProblemSnippet("how to improve thermal insulation efficiency for drinks", "howtoimprovethermalinsulationefficiencyfordrinks", new Set(["improve", "thermal", "insulation", "efficiency", "drinks"]), "thermal insulation", 8), false);
-  assert.equal(isCircularProblemSnippet("如何在杯口增加磁吸式防烫杯盖", "如何在杯口增加磁吸式防烫杯盖", new Set(), "磁吸式防烫杯盖", 8), true);
+  assert.equal(isCircularProblemSnippet("如何在杯口增加磁吸式防烫杯盖", "如何在杯口增加磁吸式防烫杯盖", new Set(), "磁吸式防烫杯盖", 8), false);
+  assert.equal(isCircularProblemSnippet("如何在杯口增加磁吸式防烫保温杯盖", "如何在杯口增加磁吸式防烫保温杯盖", new Set(), "磁吸式防烫保温杯盖", 8), true);
 
   withTempDb((db) => {
     const caseId = seedMultiClaimCase(db, {
@@ -1003,11 +1024,11 @@ test("anti-circularity avoids false positives on 4-char CJK gist and 2-word EN p
         { claim_no: 2, parent_claim_no: 1, feature_id: "2.1", verbatim_text: "杯壁设有磁吸式防烫杯盖用于密封保温", gist: "密封保温", is_inventive_point: true },
       ],
     });
-    // Populate a valid semantic_spec with a 6-char CJK technical means phrase.
+    // Populate a valid semantic_spec with a 6-char short phrase (< 12) and a 12-char CJK technical means phrase (>= 12).
     db.prepare("UPDATE claim_features SET semantic_spec_json = ? WHERE case_id = ? AND feature_id = '2.1'")
       .run(JSON.stringify({
         meaning_and_role: "通过杯盖结构实现饮品密封和防烫保护",
-        essential_elements: ["磁吸防烫杯盖"],
+        essential_elements: ["磁吸防烫杯盖", "杯壁磁吸式防烫密封杯盖结构"],
         non_essential_variations: "磁体数量与具体形状可常规调整",
       }), caseId);
     const allFids = ["1.0", "1.1", "1.2", "2.0", "2.1"];
@@ -1025,14 +1046,14 @@ test("anti-circularity avoids false positives on 4-char CJK gist and 2-word EN p
     const pack = prep.packs.find((p) => p.pack_type === "y_combo");
     assert.ok(pack);
 
-    // Copying 6-char CJK essential_elements MUST still be rejected.
+    // Copying >= antiCircularitySnippetLength (12) CJK essential_elements MUST be rejected.
     assert.throws(() => handleArbiter(db, {
       action: "submit_arbitration", case_id: caseId, claim_no: 1, pack_id: pack.pack_id, phase: 1,
       final_verdict: "qualified_y", confidence_score: 85,
       confirmed_d1_doc_key: "D1", confirmed_supp_doc_keys: ["D2"],
       d1_qualification_note: "US100A1与本申请同属智能温控饮具领域，公开主体架构。",
       distinguishing_features: ["2.1"],
-      objective_technical_problem: "如何采用磁吸防烫杯盖以防止热量散失。",
+      objective_technical_problem: "如何采用杯壁磁吸式防烫密封杯盖结构以防止热量散失。",
       combination_motivation: "EP200A1公开了在饮具上实现密封与防烫作用，结合启示明确。",
       compatibility_and_teaching_away: "两者杯口结构兼容，无反向教导。",
       unexpected_effect_assessment: "未产生预料不到的技术效果。",
@@ -1045,7 +1066,7 @@ test("anti-circularity avoids false positives on 4-char CJK gist and 2-word EN p
       ],
     }), (err) => err.code === "INVALID_ARBITRATION" && err.violations.some((v) => v.rule === "CIRCULAR_TECHNICAL_PROBLEM"));
 
-    // Valid effect-based problem mentioning 4-char CJK gist "密封保温" MUST pass!
+    // Valid effect-based problem mentioning a short 6-char CJK phrase (< 12) or 4-char gist MUST pass!
     const ok = handleArbiter(db, {
       action: "submit_arbitration", case_id: caseId, claim_no: 1, pack_id: pack.pack_id, phase: 1,
       final_verdict: "qualified_y", confidence_score: 85,
@@ -1159,6 +1180,7 @@ test("Gen-2 demotes disqualified X for y_combo/alt unpacking, rebound stops at p
       fieldProximity: "same", problemAlignment: "same", d1Fitness: "strong",
     });
     db.prepare("UPDATE patent_documents SET updated_at = ? WHERE case_id = ? AND doc_key = 'GOOD_D2'").run(afterDisq, caseId);
+    db.prepare("UPDATE feature_evaluations SET updated_at = ? WHERE case_id = ? AND doc_key = 'GOOD_D2'").run(afterDisq, caseId);
 
     const sigAfter = loadArbiterReboundSignals(db, caseId, 1, "CNTXT");
     assert.deepEqual(sigAfter.arbiter_exposed_gaps, []);

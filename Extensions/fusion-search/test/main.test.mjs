@@ -1,8 +1,29 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
-import test from "node:test";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { afterEach, beforeEach } from "node:test";
 
 const require = createRequire(import.meta.url);
+
+let savedGroundingDir;
+let tempGroundingDir;
+
+beforeEach(() => {
+  savedGroundingDir = process.env.PI_PATENT_GROUNDING_DIR;
+  tempGroundingDir = mkdtempSync(join(tmpdir(), "fusion-main-test-grounding-"));
+  process.env.PI_PATENT_GROUNDING_DIR = tempGroundingDir;
+});
+
+afterEach(() => {
+  if (savedGroundingDir === undefined) delete process.env.PI_PATENT_GROUNDING_DIR;
+  else process.env.PI_PATENT_GROUNDING_DIR = savedGroundingDir;
+  if (tempGroundingDir) {
+    rmSync(tempGroundingDir, { recursive: true, force: true });
+    tempGroundingDir = undefined;
+  }
+});
 
 function makeFakeJwt(expSecondsFromNow) {
   const exp = Math.floor(Date.now() / 1000) + expSecondsFromNow;
