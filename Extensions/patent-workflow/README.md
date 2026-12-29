@@ -318,6 +318,32 @@ transactions and deterministic validation/reduction logic.
   `detail: "full"` (`merged_matrix`) preserves raw empty-string optional fields
   verbatim, whereas compact `selected_documents` and `get_document_evidence`
   omit empty or whitespace-only optional strings.
+- **Audit hardening (`v0.6.1`)**:
+  - `resolveBestFullTextPnId` prioritizes `evaluated_database` and skips
+    databases recorded in `unavailable_databases_json` when selecting the
+    `pn_id` passed to `patent-arbiter`.
+  - `get_shard_brief`, `get_reader_batch`, `record_evaluation`, and
+    `finish_reader_batch` compute unified effective gaps (accounting for
+    disqualified X docs, `requires_search`, and `arbiter_exposed_gaps`), while
+    `get_reader_batch` aligns with `irrelevant` rescue parity.
+  - Rebound early-stop prevention (`evaluateLibraryStop`) requires
+    post-disqualification new X/Y prior art before permitting a rebound library
+    to stop early.
+  - Phase-1 arbitration verification checks omitted `(doc_key, feature_id)`
+    pairs and expands `[NNNN]-[NNNN]` paragraph ranges during blind recheck
+    matching; `isCircularProblemSnippet` honors `antiCircularitySnippetLength`
+    on CJK text; and `get_arbitration_brief` includes `parent_claim_nos` on
+    `target_features` plus `pre_search_certain_ck` (`[{ feature_id, rationale }]`).
+  - `src/application-parser.mjs` allows CJK sequence ellipses (`……`),
+    recognizes official `【...】`/`一、`/`[0001]` headers and explicit claim
+    headers, and supports nested claim sub-lists.
+  - `get_case_summary` demotes disqualified X documents and reconciles active
+    gaps consistently across `x_documents`, `independent_x_documents`,
+    `d1_combinations`, and gap arrays; `get_workflow_status` reports
+    `stages.charter.pre_search_ck_pending`; and `get_search_context` exposes
+    sanitized `abstract`, `technical_problem`, `inventive_concept`, `key_means`,
+    `technical_effect`, and `effect_improvements`.
+  - Regression coverage lives in `test/audit-hardening-v061.test.mjs`.
 
 ## Tests
 

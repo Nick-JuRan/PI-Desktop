@@ -27,7 +27,7 @@ description: 主代理用：对一份专利申请执行完整的现有技术检�
 3. `Task(patent-keyworder)` → 验收：`elements_completed = elements_total`（最小单元与数量已由工具硬校验）。
 
 ### 第 3 步　特征基准 + 语义锚点 + 一级公知绑定（每份申请一次）
-`stages.charter.done` 为 `false` 时，或 `pw_analysis(get_analysis)` 返回的 `pre_search_ck` 非空且 `ck_assessments.pre_search` 尚未为当前主独权 `claim_no` 完成绑定时：`Task(patent-claim-charter)`（传入 `case_id` 和主独权 `claim_no`），随后结束本轮等待后台自动回传回执。验收：`status` 为 `completed` 或 `skipped`（原文逐字匹配、洁净要点、重点特征开放式 `semantic_spec` 语义卡片与 `pre_search_ck` 绑定 `certain_ck` 已完成）。
+`stages.charter.done === false` 或 `stages.charter.pre_search_ck_pending === true`（由 `get_workflow_status` 直接返回；或 `pw_analysis(get_analysis)` 返回的 `pre_search_ck` 非空且 `ck_assessments.pre_search` 尚未为当前主独权 `claim_no` 完成绑定）时：`Task(patent-claim-charter)`（传入 `case_id` 和主独权 `claim_no`），随后结束本轮等待后台自动回传回执。验收：`status` 为 `completed` 或 `skipped`（原文逐字匹配、洁净要点、重点特征开放式 `semantic_spec` 语义卡片与 `pre_search_ck` 绑定 `certain_ck` 已完成）。每个目标权项组针对 `pre_search_ck_pending` 最多派发一次 `patent-claim-charter`：若其审阅 `pre_search_ck` 后正常完成（`completed` 或 `skipped`）且合法判定 0 项达到 100% 绝对公知常识标准而未绑定任何项，切勿循环重派 `patent-claim-charter`，直接进入第 4a 步（语义基准入库后 `pre_search_ck_pending` 会自动清为 `false`）。
 
 ### 第 4a 步　语义基准（每个目标权项组一次，并行之前）
 `stages.baseline.done` 为 `false` 时：
@@ -56,9 +56,10 @@ description: 主代理用：对一份专利申请执行完整的现有技术检�
     - `pw_arbiter_coord({ action: "get_arbitration_summary", case_id, claim_no })`
     - 若存在任何 `pending` / 失败的包（`completed_packs < total_packs`），须先单独重派一次对应的 `patent-arbiter`（`{ case_id, claim_no, pack_id }`）直至全部包完成或重派仍失败；
     - `pw_summary({ action: "get_case_summary", case_id, claim_no })`（此时 `effective_verdict` 与 `winning_verdict` 仅在整代仲裁收官 `qualified`/`all_disqualified` 后同步经全文拍板认证的结论与残余公知常识 `residual_ck`；当 `arbitration.status === "qualified"` 且 `winning_verdict.all_target_claims_refuted === true` 时，`get_workflow_status` 的 `stages.ck_reassessment.needed` 自动清为 `false`）。
-- **引用接地校验**：`local.fusion-search >= 0.7.4` 会在全文读取时懒写入 `grounding.sqlite` 段落索引，`pw_reader_coord(record_evaluation)` 与 `pw_arbiter(submit_arbitration)` 自动校验 `[NNNN]` 段号、节标题、串文献误引与可选 `quote`。
+- **引用接地校验与全文缓存**：`local.fusion-search >= 0.7.5` 默认解除 30 万字符截断上限，并在全文读取时将段落索引与完整结构化全文写入 `grounding.sqlite`（支持并发忙重试与未过期本地直读缓存），`pw_reader_coord(record_evaluation)` 与 `pw_arbiter(submit_arbitration)` 自动校验 `[NNNN]` 段号、节标题、串文献误引与可选 `quote`。
 - **拍板否决回炉闭环**：若 `all_disqualified === true` 且 `rebound_recommendation.should_rebound === true`（最多 1 个回炉周期）：
-  - 针对相关库重新并发派发 `patent-searcher`（传入 **`max_rounds = existing_rounds + 3`** 与 `delivery: "batch"`，说明须攻坚 `rebound_recommendation.arbiter_exposed_gaps` 与 `rebound_search_directions`），完成后再重跑一次第 5a → 5b 步（`generation: 2`）。
+  - 针对相关库重新并发派发 `patent-searcher`（传入 **`max_rounds = existing_rounds + 3`** 与 `delivery: "batch"`，说明须攻坚 `rebound_recommendation.arbiter_exposed_gaps` 与 `rebound_search_directions`），完成后再重跑一次第 5a 步调用 `prepare_arbitration_packs`（生成 `generation: 2`）。
+  - **禁止重复派发已完成盲审包**：若回炉检索结束后再次调用 `prepare_arbitration_packs` 返回 **`status: "reused"`**（或返回的全部包均已处于 `status: "completed"`，说明回炉未产出新的 X/Y 候选），**严禁对已完成包重复派发 `patent-arbiter`**；直接依次调用 `get_arbitration_summary` 与 `get_case_summary`，如实输出 `all_disqualified` 结论。
 - **兜底路径（0 篇 X/Y 候选或无可用包）**：仅当 `prepare_arbitration_packs` 返回 `status: "no_candidates"` 时，按需回派 `patent-searcher` 或在 `common_knowledge.needs_ck_reassessment === true` 时保留 `patent-analyst` 模式二评估缺口。
 
 ### 报告输出（统一单套主方案契约，经拍板认证）
@@ -79,7 +80,7 @@ description: 主代理用：对一份专利申请执行完整的现有技术检�
 ## 前提（首次运行确认）
 
 - Settings → Agent → Subagents：Maximum subagent depth = 3；启用 9 个专利子代理（三层检索架构：`patent-searcher` → `patent-screener`（≤200 篇 1 个，201–399 篇最多 2 个） → 每批最多 3 篇并发 `patent-reader`，以及主代理直属的独立盲审拍板者 `patent-arbiter`）。
-- `local.patent-workflow >= 0.6.0` 已加载（无需任何网络或文件权限）。
-- `local.fusion-search >= 0.7.4` 已加载并配置凭据（内置语法防火墙、64 会话快照、`dbAll` 缓存、只读超时重试、缺标题容错与 `grounding.sqlite` 全文段落接地缓存）。
-- `local.classification-queryer` 已授权。
+- `local.patent-workflow >= 0.6.1` 已加载（无需任何网络或文件权限）。
+- `local.fusion-search >= 0.7.5` 已加载并配置凭据（内置语法防火墙、64 会话快照、`dbAll` 缓存、只读超时重试、缺标题容错、解除 30 万字符截断与 `grounding.sqlite` 段落接地/全文直读缓存）。
+- `local.classification-queryer >= 0.1.1` 已授权（支持有界并发查询与确定性树合并）。
 - `MAX_SUBAGENT_CONCURRENCY >= 50`（本仓库为 50）。

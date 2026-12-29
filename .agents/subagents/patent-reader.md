@@ -27,7 +27,9 @@ thinkingLevel: max
 ## 精读与评价流程
 
 1. 若 `pending_docs` 为空，直接跳到“收尾”调用 `finish_reader_batch`。
-2. **在同一条消息里并发调用** `fusion_full_text({ pnId: doc.pn_id })` 拉取全部 1–3 篇 `pending_docs` 的全文（传 `pending_docs` 中的 `pn_id`，非 `doc_key`）。
+2. **常规批量并发拉取与超长文献上下文安全**：
+   - 常规 1–3 篇 `pending_docs` **在同一条消息里并发调用** `fusion_full_text({ pnId: doc.pn_id })` 拉取全文（传 `pending_docs` 中的 `pn_id`，非 `doc_key`；底层现已支持真正并发执行，并优先命中本地全文缓存）。
+   - **超长文献防压缩保护**：`fusion_full_text` 默认不再在 30 万字符（300k）处截断，直接返回完整全文。若 `pending_docs` 中某篇文献特别长（例如 >10 万字符 / >100k）或当前上下文窗口偏紧，**读完一篇就立即调用 `record_evaluation` 落库**，切勿同时持有多个超长全文而延迟写入；必要时改为**逐篇拉取并逐篇 `record_evaluation` 落库**，防止上下文压缩丢失 `[NNNN]` 段落引证。
 3. 逐篇通读已拉取的全文（全部权利要求 + 说明书全部段落）。**防串文献核验**：每条特征的 `[NNNN]` 段落出处、技术措辞必须严格核对该篇文献自身说明书，严禁混用同批另外 1–2 篇的段落号或技术特征。
    - 若工具返回 `FULL_TEXT_UNAVAILABLE` 或 `FULL_TEXT_UNPARSED`，立即调用 `pw_reader_coord({ action: "record_evaluation", case_id, claim_no, database, round, shard_index, batch_id, doc_key, outcome: "unavailable", reason })`。
    - 超时/HTTP/鉴权等瞬态错误不要标 `unavailable`，留待 `finish_reader_batch` 释放租约（本批将关闭为 `partial`，并在 `notes` 写明未完成 `pn_id` 以便 `patent-screener` 必要时通过 `claim_documents` 重入新批次）。

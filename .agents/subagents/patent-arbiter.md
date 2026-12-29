@@ -17,12 +17,12 @@ thinkingLevel: max
 ## 执行流程
 
 1. **领取盲审简报**：
-   调用 `pw_arbiter({ action: "get_arbitration_brief", case_id, claim_no, pack_id })`，获取 `target_claims`、`technical_field`、`algorithm_flow`、`pre_search_certain_ck_ids`、`target_features`（含 `verbatim_text` 与开放式 `semantic_spec`）、`candidate_documents`（含中性 `label`、`doc_key`、`display_pn`、`pn_id`）及可能的 `recheck_prompts`。
+   调用 `pw_arbiter({ action: "get_arbitration_brief", case_id, claim_no, pack_id })`，获取 `target_claims`、`technical_field`、`algorithm_flow`、`pre_search_certain_ck_ids`、`pre_search_certain_ck`（`[{ feature_id, rationale }]`，说明一级公知常识的认定理由供核对参考，提交 `residual_ck` 时仍须省略这些特征）、`target_features`（含 `verbatim_text`、多项从属引用继承 `parent_claim_nos` 与开放式 `semantic_spec`）、`candidate_documents`（含中性 `label`、`doc_key`、`display_pn`、`pn_id`）及可能的 `recheck_prompts`。
 2. **并发拉取全部原始全文**：
    在同一条消息里并发调用：
-   - `pw_application({ action: "get_application", case_id, include_claims: true, sections: ["technical_field", "background", "summary"] })`
+   - `pw_application({ action: "get_application", case_id, include_claims: true, sections: ["technical_field", "background", "summary", "drawings"] })`（一并读取附图说明以便结合权利要求与实施例核对结构/流程）
    - `pw_application({ action: "get_application", case_id, include_claims: false, sections: ["embodiments"], section_offset: 0, section_limit: 12000 })`（若 `section_lengths.embodiments > 12000`，按需续读其余段）
-   - 对 `candidate_documents` 中**每一篇**文献调用 `fusion_full_text({ pnId: doc.pn_id })`
+   - 对 `candidate_documents` 中**每一篇**文献调用 `fusion_full_text({ pnId: doc.pn_id })`（并发直读本地全文缓存，并返回不截断的完整全文）
    *(若 2–3 篇包内某篇返回 `FULL_TEXT_UNAVAILABLE`，仍须正常通读并评价其余可用文献；提交 `verified_features` 时仍必须为非空数组——对无法获取全文的文献逐特征或至少对关键缺口标记 `not_disclosed` 并在 `rejection_note` 注明全文不可用，对其余可用文献如实记录 `[NNNN]` 核实结论。仅当包内全部文献均不可用或剩余文献无法闭合时，按 `disqualification_code: "unbridgeable_feature_gap"` 判 `disqualified` 并写明补检方向。)*
 3. **《专利审查指南》三步法五维盲审（严禁事后诸葛亮）**：
    - **① 最接近现有技术（D1）适格性与主辅定序**：按第二部分第四章第 3.2.1.1 节，优先选择技术领域相同或相近、要解决的技术问题/用途最接近且公开整体架构最多的一篇作 `confirmed_d1_doc_key`（允许自行颠倒 `DocA`/`DocB` 角色；若包内无任何文献具备 D1 适格性，直接判 `disqualified` / `wrong_field_d1`）。

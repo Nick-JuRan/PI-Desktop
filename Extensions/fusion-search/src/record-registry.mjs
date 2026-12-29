@@ -16,10 +16,31 @@
  * request and lets the provider decide.
  */
 
+import { readFileSync } from "node:fs";
 import { cleanMarkup, firstDetailText } from "./semantic-result-page.mjs";
 
 export const RECORD_REGISTRY_MAX_RECORDS = 40_000;
 export const RECORD_REGISTRY_MAX_SESSIONS = 500;
+
+const LINTER_POLICY = JSON.parse(readFileSync(new URL("../config/linter-policy.json", import.meta.url), "utf8"));
+const DATABASE_ALIASES = Object.freeze(
+  Object.fromEntries(
+    Object.entries(LINTER_POLICY.databaseAliases ?? {}).map(([alias, target]) => [
+      String(alias).toUpperCase(),
+      String(target).toUpperCase(),
+    ]),
+  ),
+);
+const FULL_TEXT_DATABASES = new Set(
+  Object.entries(LINTER_POLICY.databases ?? {})
+    .filter(([, policy]) => Array.isArray(policy?.allowedTextFields) && policy.allowedTextFields.includes("TX"))
+    .map(([code]) => String(code).toUpperCase()),
+);
+const ABSTRACT_ONLY_DATABASES = new Set(
+  Object.entries(LINTER_POLICY.databases ?? {})
+    .filter(([, policy]) => !Array.isArray(policy?.allowedTextFields) || !policy.allowedTextFields.includes("TX"))
+    .map(([code]) => String(code).toUpperCase()),
+);
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -29,12 +50,55 @@ function text(value) {
   return typeof value === "string" || typeof value === "number" ? String(value).trim() : "";
 }
 
-/** Members of a provider `pnId` (`CN1A;CN1B`), normalized for lookup. */
+/** Canonicalize a Fusion Search database code using `config/linter-policy.json` aliases. */
+export function canonicalizeDatabase(database) {
+  const upper = text(database).toUpperCase();
+  if (!upper) return "";
+  return DATABASE_ALIASES[upper] ?? upper;
+}
+
+/** True when `database` is a full-text database (`CNTXT`, `ENTXTC`, `ENTXT`). */
+export function isFullTextDatabase(database) {
+  return FULL_TEXT_DATABASES.has(canonicalizeDatabase(database));
+}
+
+/** True when `database` is an abstract-only database (`DWPI`, `VEN`). */
+export function isAbstractOnlyDatabase(database) {
+  return ABSTRACT_ONLY_DATABASES.has(canonicalizeDatabase(database));
+}
+
+/**
+ * Priority rank of a database for a given normalized publication member.
+ *
+ * Full-text databases (`CNTXT`, `ENTXT`, `ENTXTC`) always outrank abstract-only
+ * (`DWPI`, `VEN`) and unknown/empty databases. `CNTXT` has top priority across
+ * all members; for non-CN members, `ENTXT` is preferred over `ENTXTC`.
+ */
+function databasePriority(database, member) {
+  const canonical = canonicalizeDatabase(database);
+  if (canonical === "CNTXT") return 30;
+  if (FULL_TEXT_DATABASES.has(canonical)) {
+    if (!member.startsWith("CN")) {
+      if (canonical === "ENTXT") return 25;
+      if (canonical === "ENTXTC") return 20;
+    }
+    return 20;
+  }
+  if (ABSTRACT_ONLY_DATABASES.has(canonical)) return 10;
+  return canonical ? 5 : 0;
+}
+
+/** Members of a provider `pnId` (`CN1A;CN1B`), normalized and deduplicated for lookup. */
 export function publicationMembers(pnId) {
-  return text(pnId)
-    .split(";")
-    .map((member) => member.replace(/\s+/gu, "").toUpperCase())
-    .filter((member) => member.length > 0);
+  const seen = new Set();
+  const out = [];
+  for (const part of text(pnId).split(";")) {
+    const normalized = part.replace(/[\s,\-/]+/gu, "").toUpperCase();
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+  }
+  return out;
 }
 
 function evictOldest(map, max) {
@@ -57,8 +121,7 @@ export function createRecordRegistry({
     /** Remember which database a Boolean search session was run against. */
     rememberSession(sessionId, database) {
       const id = text(sessionId);
-      const rawDb = text(database).toUpperCase();
-      const db = rawDb === "CTTXT" ? "CNTXT" : rawDb;
+      const db = canonicalizeDatabase(database);
       if (!id || !db) return;
       sessions.delete(id);
       sessions.set(id, db);
@@ -75,20 +138,21 @@ export function createRecordRegistry({
         const pnId = text(row.pnId);
         const members = publicationMembers(pnId);
         if (members.length === 0) continue;
-        const rawDb = text(row.dbName).toUpperCase() || sessions.get(session) || "";
+        const db = canonicalizeDatabase(row.dbName) || sessions.get(session) || "";
         const rawTitle = typeof row.ti === "string" ? cleanMarkup(row.ti).trim() : firstDetailText(row.ti);
         const record = {
           pnId,
           anId: text(row.anId),
-          database: rawDb === "CTTXT" ? "CNTXT" : rawDb,
+          database: db,
           sessionId: text(row.ssId) || session,
           title: isBlankTitle(rawTitle) ? "" : rawTitle,
         };
         for (const member of members) {
           const existing = records.get(member);
           records.delete(member);
-          if (existing && existing.database === "CNTXT" && record.database !== "CNTXT") {
-            // Preserve the CNTXT entry (most reliable full-text session) while backfilling missing metadata.
+          if (existing && databasePriority(existing.database, member) > databasePriority(record.database, member)) {
+            // Preserve higher-tier database session (e.g. full-text over abstract-only, CNTXT over other full-text)
+            // while backfilling missing metadata.
             records.set(member, {
               ...existing,
               anId: existing.anId || record.anId,

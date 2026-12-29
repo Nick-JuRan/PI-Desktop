@@ -1,5 +1,6 @@
+import { loadActiveReboundContext } from "./arbiter-state.mjs";
 import { verifyGroundedCitations } from "./citation-grounding.mjs";
-import { computeEffectiveCover, formatClaimFeature, formatScopeFeature, loadApplicationContext, loadClaimScope, splitGapsByClaimScope } from "./claim-scope.mjs";
+import { formatClaimFeature, formatScopeFeature, loadApplicationContext, loadClaimScope } from "./claim-scope.mjs";
 import { canonicalizeDatabaseCode, canRescueIrrelevantDoc, canRescueUnavailableDoc, compareDatabasePrecedence, normalizeSimValRatio, WORKFLOW_CONFIG } from "./config.mjs";
 import { plainRow, plainRows, withImmediateTransaction } from "./db.mjs";
 import { validateAndComputeEvaluation, validateDocProfile } from "./disclosure-policy.mjs";
@@ -7,11 +8,10 @@ import { backfillDocMetadata, mergeDocClusters, resolveDocKey, upsertHit } from 
 import { fail } from "./errors.mjs";
 import { extractCandidateAliases, normalizeDatabase } from "./normalize.mjs";
 import {
-  assertDocInBatch, assignClaimedToBatches, finalizeUnfinishedShardBatches, handleFinishReaderBatch,
-  handleGetReaderBatch, loadShardBatchesSummary, MAX_DOCS_PER_READER, normalizeHints,
-  refreshBatchSiblingLeases, resolveBatchCoordinates,
+  assertDocInBatch, assignClaimedToBatches, computeEffectiveReaderGaps, finalizeUnfinishedShardBatches,
+  handleFinishReaderBatch, handleGetReaderBatch, loadShardBatchesSummary, MAX_DOCS_PER_READER,
+  normalizeHints, refreshBatchSiblingLeases, resolveBatchCoordinates,
 } from "./reader-batches.mjs";
-import { loadEvaluatedDocs } from "./search-handlers.mjs";
 
 export const DEFAULT_LEASE_TTL_MS = WORKFLOW_CONFIG.readerAndLeases.leaseTtlMs;
 const PLACEHOLDER_IRRELEVANT_RE = /^(?:Not relevant to target claim\.?|无关|不相关|无价值|N\/A|none)$/i;
@@ -96,18 +96,6 @@ function releaseOrphanReadingDoc(db, { caseId, claimNo, database, round, shardIn
   }
 }
 
-function loadActiveReboundContext(db, caseId, claimNo) {
-  const gen = Number(plainRow(db.prepare("SELECT MAX(generation) AS gen FROM arbitration_packs WHERE case_id = ? AND claim_no = ?").get(caseId, claimNo))?.gen ?? 0);
-  if (gen <= 0) return { active: false, cutoffTs: 0 };
-  const packs = plainRows(db.prepare("SELECT pack_id, status, created_at, updated_at FROM arbitration_packs WHERE case_id = ? AND claim_no = ? AND generation = ?").all(caseId, claimNo, gen));
-  if (packs.length === 0 || !packs.every((p) => p.status === "completed")) return { active: false, cutoffTs: 0 };
-  const verdicts = plainRows(db.prepare("SELECT pack_id, final_verdict FROM arbitration_verdicts WHERE case_id = ? AND claim_no = ? AND generation = ?").all(caseId, claimNo, gen));
-  if (verdicts.length < packs.length) return { active: false, cutoffTs: 0 };
-  const verdictByPack = new Map(verdicts.map((v) => [v.pack_id, v.final_verdict]));
-  if (!packs.every((p) => verdictByPack.get(p.pack_id) === "disqualified")) return { active: false, cutoffTs: 0 };
-  return { active: true, cutoffTs: Math.max(...packs.map((p) => Number(p.updated_at ?? p.created_at ?? 0))) };
-}
-
 function verifyDocCitations(db, { caseId, claimNo, database, round, shardIndex, batchId, doc, docKey, entries, groundingStore }) {
   const getMembers = (d) => [
     d.raw_pn_id, d.primary_pn,
@@ -164,13 +152,7 @@ export function handleReaderCoord(db, args, { leaseTtlMs = DEFAULT_LEASE_TTL_MS,
 
     const scope = loadClaimScope(db, caseId, claimNo);
     const applicationContext = loadApplicationContext(db, caseId, claimNo);
-    const docs = loadEvaluatedDocs(db, caseId, claimNo);
-    const cover = computeEffectiveCover(
-      scope.active_target_features,
-      docs.filter((d) => d.verdict_type === "X"),
-      docs.filter((d) => d.verdict_type === "Y"),
-    );
-    const split = splitGapsByClaimScope(cover.uncovered_inventive_points, scope.primary_feature_ids);
+    const gaps = computeEffectiveReaderGaps(db, caseId, claimNo, scope);
     const stats = shardStats(db, caseId, claimNo, database, round, shardIndex);
 
     return {
@@ -186,8 +168,8 @@ export function handleReaderCoord(db, args, { leaseTtlMs = DEFAULT_LEASE_TTL_MS,
       shard_stats: stats, application_context: applicationContext,
       target_features: scope.evaluation_features.map(formatScopeFeature),
       claim_features: scope.all_features.map((f) => formatClaimFeature(f)),
-      current_gaps: cover.uncovered_inventive_points,
-      independent_gaps: split.independent_gaps, dependent_gaps: split.dependent_gaps,
+      current_gaps: gaps.current_gaps,
+      independent_gaps: gaps.independent_gaps, dependent_gaps: gaps.dependent_gaps,
     };
   }
 
@@ -734,13 +716,7 @@ export function handleReaderCoord(db, args, { leaseTtlMs = DEFAULT_LEASE_TTL_MS,
     );
     const stats = shardStats(db, caseId, claimNo, database, round, shardIndex);
     const scope = txResult.scope ?? loadClaimScope(db, caseId, claimNo);
-    const docs = loadEvaluatedDocs(db, caseId, claimNo);
-    const cover = computeEffectiveCover(
-      scope.active_target_features,
-      docs.filter((d) => d.verdict_type === "X"),
-      docs.filter((d) => d.verdict_type === "Y"),
-    );
-    const split = splitGapsByClaimScope(cover.uncovered_inventive_points, scope.primary_feature_ids);
+    const gaps = computeEffectiveReaderGaps(db, caseId, claimNo, scope);
     const { scope: _unusedScope, ...publicResult } = txResult;
 
     return {
@@ -750,9 +726,9 @@ export function handleReaderCoord(db, args, { leaseTtlMs = DEFAULT_LEASE_TTL_MS,
       ...publicResult,
       shard_stats: stats,
       min_reads_remaining: Math.max(0, Number(roundRow?.min_reads_per_shard ?? 0) - stats.full_text_read),
-      current_gaps: cover.uncovered_inventive_points,
-      independent_gaps: split.independent_gaps,
-      dependent_gaps: split.dependent_gaps,
+      current_gaps: gaps.current_gaps,
+      independent_gaps: gaps.independent_gaps,
+      dependent_gaps: gaps.dependent_gaps,
     };
   }
 

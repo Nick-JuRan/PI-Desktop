@@ -1122,7 +1122,9 @@ test("4. recall & telemetry: tiered irrelevant rescue, rebound reopen, sim_val r
       rebound_search_direction: "转向光谱分析相关分类号补充检索",
       distinguishing_features: ["1.2"],
       verified_features: [
+        { doc_key: "CN6004A", feature_id: "1.0", status: "not_disclosed", rejection_note: "已核实[0001]并非光学检测方法" },
         { doc_key: "CN6004A", feature_id: "1.1", status: "not_disclosed", rejection_note: "已核实[0001][0002][0003]全文未记载激光成像步骤" },
+        { doc_key: "CN6004A", feature_id: "1.2", status: "not_disclosed", rejection_note: "已核实[0003]未记载光谱分析" },
       ],
     };
     const disq1 = handleArbiter(db, disqPayload);

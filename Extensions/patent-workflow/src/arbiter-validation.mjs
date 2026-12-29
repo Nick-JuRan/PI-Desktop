@@ -28,7 +28,6 @@ export const DISQUALIFICATION_CODES = new Set([
 const CONTROL_CHAR_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F]/g;
 const MAX_QUOTE_LENGTH = 400;
 const HAN_RE = /\p{Script=Han}/u;
-const HAN_GLOBAL_RE = /\p{Script=Han}/gu;
 const PUNCT_AND_WS_RE = /[\p{P}\p{S}\s]+/gu;
 
 function stripPunctAndWs(text) {
@@ -43,8 +42,9 @@ function extractEnglishContentTokens(text) {
 /**
  * Return true when `objective_technical_problem` appears to copy a
  * distinguishing feature's technical means instead of stating an effect-based
- * task. Requires >= 6 Han chars for short CJK snippets and >= 3 content tokens
- * for English candidates to avoid false positives on brief effect phrases.
+ * task. Honors `minSnippet` (from `antiCircularitySnippetLength`) for CJK
+ * candidates and requires >= 3 content tokens for English candidates to avoid
+ * false positives on brief effect phrases.
  */
 export function isCircularProblemSnippet(problemText, problemFlat, problemTokens, candidateText, minSnippet) {
   const raw = String(candidateText ?? "").trim();
@@ -52,8 +52,7 @@ export function isCircularProblemSnippet(problemText, problemFlat, problemTokens
   const featFlat = stripPunctAndWs(raw);
   if (!featFlat) return false;
   if (HAN_RE.test(raw)) {
-    const hanChars = (raw.match(HAN_GLOBAL_RE) ?? []).length;
-    return (featFlat.length >= minSnippet || hanChars >= 6) && problemFlat.includes(featFlat);
+    return featFlat.length >= minSnippet && problemFlat.includes(featFlat);
   }
   const featTokens = extractEnglishContentTokens(raw);
   if (featTokens.length < 3) return false;

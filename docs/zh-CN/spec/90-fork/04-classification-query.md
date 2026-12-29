@@ -9,6 +9,7 @@ fork 功能。`Extensions/classification-queryer` 是注册 `classification_quer
 - 该工具在一次调用中回答 IPC 与 CPC 分类问题。其 schema 只呈现 `ipc.codes`、`ipc.keywords`、`cpc.codes` 和 `cpc.keywords`。
 - 结果是以 `IPC` 和/或 `CPC` 为根的纯文本：代码查询保留官方的祖先/后代树，关键词命中合并成稀疏层级并把叶节点描述附在代码上，失败以简明的查询行呈现。结果中没有 request、year、language、端点、操作或逐查询响应包络字段。
 - 因为它是可信扩展，其工具通过 `02-subagent-tool-selection.md` 中的选择机制到达子智能体。
+- 自 v0.1.1 起，批量 IPC/CPC 查询通过由 `PATENT_CLASSIFIER_CONCURRENCY`（正整数，默认 `6`）配置的有界并发工作池执行，同时保持按请求顺序确定性合并分类树，并在排队与执行中任务上响应 `AbortSignal` 取消信号。
 
 ## 2. E2E 场景
 

@@ -6,6 +6,7 @@ import test from "node:test";
 const repoRoot = join(import.meta.dirname, "..", "..", "..");
 const pwManifest = JSON.parse(readFileSync(join(repoRoot, "Extensions", "patent-workflow", "manifest.json"), "utf8"));
 const fsManifest = JSON.parse(readFileSync(join(repoRoot, "Extensions", "fusion-search", "manifest.json"), "utf8"));
+const cqManifest = JSON.parse(readFileSync(join(repoRoot, "Extensions", "classification-queryer", "manifest.json"), "utf8"));
 
 const validPluginTools = new Set([
   ...pwManifest.contributes.agentTools.map((t) => `plugin_local_patent_workflow_${t.name}`),
@@ -111,6 +112,12 @@ test("all 9 patent subagents declare valid plugin tool names, stay under 64 KiB,
   assert.match(searcher, /unused_elements/);
   assert.match(searcher, /unused_search_patterns/);
   assert.match(searcher, /query_adjustment_prescriptions/);
+  assert.match(searcher, /abstract/);
+  assert.match(searcher, /technical_problem/);
+  assert.match(searcher, /inventive_concept/);
+  assert.match(searcher, /key_means/);
+  assert.match(searcher, /technical_effect/);
+  assert.match(searcher, /effect_improvements/);
 
   // Verify patent-screener (Layer 2) has result_page + pw_reader_coord, NO full_text, high-recall rule, parallel reader dispatch, and 0-child concurrency-cap recovery
   const screener = readFileSync(join(repoRoot, ".agents", "subagents", "patent-screener.md"), "utf8");
@@ -142,6 +149,9 @@ test("all 9 patent subagents declare valid plugin tool names, stay under 64 KiB,
   assert.match(screener, /rescued_from_irrelevant/);
   assert.match(screener, /abstract_only_tier/);
   assert.match(screener, /arbiter_rebound/);
+  assert.match(screener, /assigned_pages\.length\s*<=\s*5/);
+  assert.match(screener, /assigned_pages\.length\s*>=\s*6/);
+  assert.match(screener, /4[–-]5 页/);
 
   // Verify patent-reader (Layer 3) has full_text + pw_reader_coord, NO result_page, hard-capped <=3 full texts, substantive disclosure protocol, and evaluates whole target_claims group
   const reader = readFileSync(join(repoRoot, ".agents", "subagents", "patent-reader.md"), "utf8");
@@ -180,6 +190,9 @@ test("all 9 patent subagents declare valid plugin tool names, stay under 64 KiB,
   assert.match(reader, /CROSS_DOC_CITATION_MISMATCH/);
   assert.match(reader, /QUOTE_NOT_FOUND_IN_PARAGRAPH/);
   assert.match(reader, /INSUFFICIENT_IRRELEVANT_REASON/);
+  assert.match(reader, /300k|30 万字符/);
+  assert.match(reader, /100k|10 万字符/);
+  assert.match(reader, /逐篇拉取/);
 
   // Verify manifest schema aligns with JS validation for v0.6.0 fields
   const appTool = pwManifest.contributes.agentTools.find((t) => t.name === "pw_application");
@@ -221,6 +234,10 @@ test("all 9 patent subagents declare valid plugin tool names, stay under 64 KiB,
   assert.match(arbiter, /objective_technical_problem/);
   assert.match(arbiter, /quote/);
   assert.match(arbiter, /reserveExplicitEvidenceSlot/);
+  assert.match(arbiter, /"drawings"/);
+  assert.match(arbiter, /pre_search_certain_ck/);
+  assert.match(arbiter, /parent_claim_nos/);
+  assert.match(arbiter, /本地全文缓存/);
 
   // Verify patent-splitter documents deterministic import_application_file and date/continuity/truncation guards
   const splitter = readFileSync(join(repoRoot, ".agents", "subagents", "patent-splitter.md"), "utf8");
@@ -281,8 +298,11 @@ test("all 3 patent skills use SQLite workflow tools and drop shared Markdown orc
   assert.match(wf, /锚点一致性闭环/);
   assert.match(wf, /统一单套主方案契约/);
   assert.match(wf, /严禁.*分库组合/);
+  assert.match(wf, /pre_search_ck_pending/);
+  assert.match(wf, /status:\s*"reused"/);
   assert.ok(wf.includes(`local.patent-workflow >= ${pwManifest.version}`), `workflow skill must require local.patent-workflow >= ${pwManifest.version}`);
   assert.ok(wf.includes(`local.fusion-search >= ${fsManifest.version}`), `workflow skill must require local.fusion-search >= ${fsManifest.version}`);
+  assert.ok(wf.includes(`local.classification-queryer >= ${cqManifest.version}`), `workflow skill must require local.classification-queryer >= ${cqManifest.version}`);
 
   const forkMd = readFileSync(join(repoRoot, "FORK.md"), "utf8");
   assert.equal(/`\.agents\/`,/.test(forkMd), false, "FORK.md must not list bare .agents/ as fork-only");
@@ -297,13 +317,33 @@ test("all 3 patent skills use SQLite workflow tools and drop shared Markdown orc
   for (const [label, doc] of [["fusion-search README", fsReadme], ["EN 03-fusion-search", fsEnSpec], ["ZH 03-fusion-search", fsZhSpec]]) {
     assert.ok(doc.includes(`v${fsManifest.version}`), `${label} must reference v${fsManifest.version}`);
     assert.ok(doc.includes("grounding-cache") || doc.includes("grounding.sqlite"), `${label} must reference grounding cache`);
+    assert.ok(doc.includes("FUSION_FULL_TEXT_MAX_CHARS"), `${label} must reference FUSION_FULL_TEXT_MAX_CHARS`);
     assert.equal(/60 s/.test(doc), false, `${label} must not contain stale 60 s SEARCH_BUSY wait`);
     assert.match(doc, /90 s/);
   }
+  for (const [label, doc] of [["EN 03-fusion-search", fsEnSpec], ["ZH 03-fusion-search", fsZhSpec]]) {
+    assert.ok(doc.includes("document_json"), `${label} must reference document_json`);
+    assert.ok(doc.includes("publicationMembers"), `${label} must reference publicationMembers`);
+  }
+
+  const cqReadme = readFileSync(join(repoRoot, "Extensions", "classification-queryer", "README.md"), "utf8");
+  const cqEnSpec = readFileSync(join(repoRoot, "docs", "spec", "90-fork", "04-classification-query.md"), "utf8");
+  const cqZhSpec = readFileSync(join(repoRoot, "docs", "zh-CN", "spec", "90-fork", "04-classification-query.md"), "utf8");
+  for (const [label, doc] of [["classification-queryer README", cqReadme], ["EN 04-classification-query", cqEnSpec], ["ZH 04-classification-query", cqZhSpec]]) {
+    assert.ok(doc.includes("PATENT_CLASSIFIER_CONCURRENCY"), `${label} must reference PATENT_CLASSIFIER_CONCURRENCY`);
+  }
+  for (const [label, doc] of [["EN 04-classification-query", cqEnSpec], ["ZH 04-classification-query", cqZhSpec]]) {
+    assert.ok(doc.includes(`v${cqManifest.version}`), `${label} must reference v${cqManifest.version}`);
+    assert.ok(doc.includes("AbortSignal"), `${label} must reference AbortSignal`);
+  }
+
+  const pwReadme = readFileSync(join(repoRoot, "Extensions", "patent-workflow", "README.md"), "utf8");
+  assert.ok(pwReadme.includes(`v${pwManifest.version}`), `patent-workflow README must reference v${pwManifest.version}`);
+  assert.ok(pwReadme.includes("audit-hardening-v061.test.mjs"), "patent-workflow README must reference audit-hardening-v061.test.mjs");
 
   const enSpec = readFileSync(join(repoRoot, "docs", "spec", "90-fork", "10-patent-workflow.md"), "utf8");
   const zhSpec = readFileSync(join(repoRoot, "docs", "zh-CN", "spec", "90-fork", "10-patent-workflow.md"), "utf8");
-  for (const token of [`v${pwManifest.version}`, "target_claims", "feature_ck_assessments", "effective_verdict", "MAX_SHARDS = 2", "R1-S1-B1", "PREMATURE_LIBRARY_STOP", "semantic_spec_json", "disclosure_mode", "equivalence_note", "gap_note", "d1_combinations", "scope_semantics", "omitted_d1_doc_keys", "same_coverage_alternatives_total", "same_coverage_alternative_details", "pw_arbiter", "pw_arbiter_coord", "doc_profile", "workflow-policy.json", "pruneDominatedGroups", "import_application_file", "INCOMPLETE_CLAIM_COVERAGE", "parent_claim_nos", "dispatch_readers_truncated", "novelty_ratio", "knowledge_utilization", "MISSING_DOC_PROFILE", "E2E-PLUGIN-patent-workflow-d1-global-synthesis", "E2E-PLUGIN-patent-workflow-blind-arbitration-and-query-craft", "E2E-PLUGIN-patent-workflow-accuracy-grounding-and-recall"]) {
+  for (const token of [`v${pwManifest.version}`, "audit-hardening-v061.test.mjs", "resolveBestFullTextPnId", "pre_search_ck_pending", "target_claims", "feature_ck_assessments", "effective_verdict", "MAX_SHARDS = 2", "R1-S1-B1", "PREMATURE_LIBRARY_STOP", "semantic_spec_json", "disclosure_mode", "equivalence_note", "gap_note", "d1_combinations", "scope_semantics", "omitted_d1_doc_keys", "same_coverage_alternatives_total", "same_coverage_alternative_details", "pw_arbiter", "pw_arbiter_coord", "doc_profile", "workflow-policy.json", "pruneDominatedGroups", "import_application_file", "INCOMPLETE_CLAIM_COVERAGE", "parent_claim_nos", "dispatch_readers_truncated", "novelty_ratio", "knowledge_utilization", "MISSING_DOC_PROFILE", "E2E-PLUGIN-patent-workflow-d1-global-synthesis", "E2E-PLUGIN-patent-workflow-blind-arbitration-and-query-craft", "E2E-PLUGIN-patent-workflow-accuracy-grounding-and-recall"]) {
     assert.ok(enSpec.includes(token), `EN spec must reference ${token}`);
     assert.ok(zhSpec.includes(token), `ZH spec must reference ${token}`);
   }

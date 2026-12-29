@@ -107,6 +107,9 @@ export function evaluateLibraryStop({
   bestYComboCardinality = null,
   hasQualifiedD1 = true,
   reboundTargetRound = 0,
+  reboundActive = false,
+  postReboundNewXCount = 0,
+  postReboundNewValuableCount = 0,
   allShardsExhausted,
   shardsComplete,
   currentRound,
@@ -119,6 +122,9 @@ export function evaluateLibraryStop({
     : safeMaxRounds + ADAPTIVE_EXTENSION_ROUNDS;
   const xCount = Number(xDocsCount ?? 0);
   const yCount = Number(yDocsCount ?? 0);
+  const newXCount = Number(postReboundNewXCount ?? 0);
+  const newValuableCount = Number(postReboundNewValuableCount ?? 0);
+  const isReboundActive = Boolean(reboundActive);
   const hasUsableDocs = xCount + yCount > 0;
   const effectiveMaxRounds = hasUsableDocs ? safeMaxRounds : resolvedHardMax;
   const effectiveGapsCount = activeGapsCount !== null && activeGapsCount !== undefined
@@ -150,16 +156,27 @@ export function evaluateLibraryStop({
   const lacksQualifiedD1 = xCount === 0
     && SHARD_CFG.earlyStopRequireQualifiedD1
     && hasQualifiedD1 === false;
-  const reboundPending = reboundTargetRound > 0 && currentRound < reboundTargetRound && xCount === 0;
-
-  if (
-    depth >= MIN_FULL_TEXT_PER_LIBRARY
-    && !reboundPending
-    && (
-      xCount > 0
-      || (hasUsableDocs && effectiveGapsCount === 0 && !yCardinalityTooWide && !lacksQualifiedD1)
+  const reboundPending = isReboundActive
+    ? (reboundTargetRound > 0 && currentRound < reboundTargetRound)
+    : (reboundTargetRound > 0 && currentRound < reboundTargetRound && xCount === 0);
+  const reboundLacksNewPriorArt = isReboundActive && newXCount === 0 && newValuableCount === 0;
+  const libraryDoneQualified = isReboundActive
+    ? (
+      currentRound >= reboundTargetRound
+      && (
+        newXCount > 0
+        || (newValuableCount > 0 && effectiveGapsCount === 0 && !yCardinalityTooWide && !lacksQualifiedD1)
+      )
     )
-  ) {
+    : (
+      !reboundPending
+      && (
+        xCount > 0
+        || (hasUsableDocs && effectiveGapsCount === 0 && !yCardinalityTooWide && !lacksQualifiedD1)
+      )
+    );
+
+  if (depth >= MIN_FULL_TEXT_PER_LIBRARY && libraryDoneQualified) {
     return {
       should_stop: true,
       library_status: "done",
@@ -167,8 +184,8 @@ export function evaluateLibraryStop({
       effective_max_rounds: effectiveMaxRounds,
       adaptive_extension_active: false,
       must_pivot: false,
-      explanation: xCount > 0
-        ? `Reviewed ${depth} document(s) (raw full-text=${cumulativeFullTextRead}) and found ${xCount} X document(s).`
+      explanation: (xCount > 0 || (isReboundActive && newXCount > 0))
+        ? `Reviewed ${depth} document(s) (raw full-text=${cumulativeFullTextRead}) and found ${isReboundActive ? newXCount : xCount} X document(s).`
         : `Reviewed ${depth} document(s) (raw full-text=${cumulativeFullTextRead}) and achieved cohesive inventive-point coverage via ${yCount} Y document(s) (best combo size=${bestYComboCardinality ?? "n/a"}, qualified D1=${hasQualifiedD1}).`,
     };
   }
@@ -195,6 +212,9 @@ export function evaluateLibraryStop({
   if (reboundPending) {
     reasons.push(`arbiter rebound requires at least 1 rebound round (through round ${reboundTargetRound})`);
   }
+  if (reboundLacksNewPriorArt) {
+    reasons.push("arbiter rebound has not yet found new post-disqualification X/Y prior art");
+  }
   if (yCardinalityTooWide) {
     reasons.push(`best Y combination requires ${bestYComboCardinality} docs (> early-stop cap ${allowedMaxY}); keep searching for a single X or tighter D1+D2`);
   }
@@ -216,7 +236,7 @@ export function evaluateLibraryStop({
     stop_reason: null,
     effective_max_rounds: effectiveMaxRounds,
     adaptive_extension_active: extensionActive,
-    must_pivot: Boolean(allShardsExhausted || !hasUsableDocs || yCardinalityTooWide || lacksQualifiedD1),
+    must_pivot: Boolean(allShardsExhausted || !hasUsableDocs || yCardinalityTooWide || lacksQualifiedD1 || reboundPending || reboundLacksNewPriorArt),
     explanation: `${reasons.join("; ")}. Absorb reader search_directions and term_hints to pivot for round ${currentRound + 1}.`,
   };
 }

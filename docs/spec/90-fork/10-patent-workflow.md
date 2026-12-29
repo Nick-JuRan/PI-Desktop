@@ -181,6 +181,29 @@ trees across the `patent-analyse`, `patent-presearch`, and
   `get_workflow_status` clears `stages.ck_reassessment.needed` to `false` once
   `arbitration.status === "qualified"` and
   `winning_verdict.all_target_claims_refuted === true`.
+- In v0.6.1, audit hardening fixes close end-to-end edge cases across parsing,
+  reader/search coordination, summaries, and blind arbitration (covered by
+  `Extensions/patent-workflow/test/audit-hardening-v061.test.mjs`):
+  `resolveBestFullTextPnId` prioritizes `evaluated_database` and skips
+  databases in `unavailable_databases_json`; `get_shard_brief`,
+  `get_reader_batch`, `record_evaluation`, and `finish_reader_batch` compute
+  unified effective gaps (accounting for disqualified X docs,
+  `requires_search`, and `arbiter_exposed_gaps`) while `get_reader_batch`
+  matches `irrelevant` rescue parity; rebound libraries cannot early-stop
+  without post-disqualification new X/Y prior art; Phase-1 arbitration checks
+  omitted `(doc_key, feature_id)` pairs and expands `[NNNN]-[NNNN]` paragraph
+  ranges during blind recheck matching, `isCircularProblemSnippet` honors
+  `antiCircularitySnippetLength` for CJK text, and `get_arbitration_brief`
+  exposes `parent_claim_nos` on `target_features` plus `pre_search_certain_ck`
+  (`[{ feature_id, rationale }]`); `src/application-parser.mjs` preserves CJK
+  sequence ellipses (`……`), recognizes official `【...】`/`一、`/`[0001]`
+  section headers and explicit claim headers, and supports nested claim
+  sub-lists; `get_case_summary` consistently demotes disqualified X documents
+  and reconciles active gaps across all summary surfaces;
+  `get_workflow_status` reports `stages.charter.pre_search_ck_pending`; and
+  `get_search_context` exposes sanitized `abstract`, `technical_problem`,
+  `inventive_concept`, `key_means`, `technical_effect`, and
+  `effect_improvements`.
 - Prevents duplicate full-text reading across libraries and patent families via
   canonical alias matching (`pn`, `pn_stem`, normalized `anId` including CN
   check-digit normalization), Union-Find cluster merging on multi-member rows,
@@ -401,5 +424,6 @@ trees across the `patent-analyse`, `patent-presearch`, and
 - **Acceptance**: End-to-end citation grounding, deterministic application/graph
   validation, recall rescue, telemetry, and arbitration diversity
 - **Status**: Covered by `accuracy-grounding-and-recall.test.mjs`,
-  `host-runtime.test.mjs`, `prompts-contract.test.mjs`, and
+  `audit-hardening-v061.test.mjs`, `host-runtime.test.mjs`,
+  `prompts-contract.test.mjs`, and
   `Extensions/fusion-search/test/grounding-cache.test.mjs`

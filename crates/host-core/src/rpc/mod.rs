@@ -368,7 +368,7 @@ pub async fn serve(state: Arc<Mutex<AppState>>) -> Result<()> {
     // Keep request tasks bounded as well as tool executions. Tool calls have
     // their own class/session budgets below; this cap protects the host from
     // non-tool RPC bursts and prevents an unbounded tokio task fan-out.
-    const MAX_IN_FLIGHT_RPC: usize = 32;
+    const MAX_IN_FLIGHT_RPC: usize = crate::fork::plugin_concurrency::FORK_MAX_IN_FLIGHT_RPC;
     // Tool executions may not take the last slots: a delegate storm that
     // filled the whole pool starved abort/stop/settle control RPCs into
     // -32029 backoff exactly when the user was trying to regain control.
@@ -4396,6 +4396,10 @@ pub(crate) async fn handle_request(
                 let admitted = tokio::select! {
                     _ = wait_for_tool_cancellation(&mut skipped) => return Ok(tool_control::skipped(&p, call_started)),
                     result = async {
+                        if let Some(lane) = crate::fork::plugin_concurrency::lane_for_tool(&p.tool_name) {
+                            return crate::fork::plugin_concurrency::global().acquire(lane).await
+                                .map(crate::fork::plugin_concurrency::AdmittedToolPermit::Fork);
+                        }
                         if let Some(resources) = &file_resources {
                             tool_budget.acquire_files(&p.session_id, &p.tool_name, own_worktree,
                                 resources.clone(), p.file_batch_ticket.clone()).await
@@ -4406,6 +4410,7 @@ pub(crate) async fn handle_request(
                         } else {
                             tool_budget.acquire(&p.session_id, &p.tool_name).await
                         }
+                        .map(|permit| crate::fork::plugin_concurrency::AdmittedToolPermit::Standard(Arc::new(permit)))
                     } => result,
                     _ = wait_for_tool_cancellation(&mut admission_cancellation) => {
                         return serde_json::to_value(tool_aborted_result(&p, call_started))
@@ -4413,7 +4418,7 @@ pub(crate) async fn handle_request(
                     }
                 };
                 let tool_permit = match admitted {
-                    Ok(permit) => Arc::new(permit),
+                    Ok(permit) => permit,
                     Err(error) => {
                         tracing::warn!(
                             tool = %p.tool_name,
@@ -4441,8 +4446,8 @@ pub(crate) async fn handle_request(
                 };
 
                 let ws_path = workspace_path.map(PathBuf::from);
-                tracing::debug!(tool = %p.tool_name, admission_wait_ms = tool_permit.wait_ms,
-                    initial_wait_reason = tool_permit.initial_wait_reason, "tool admitted");
+                tracing::debug!(tool = %p.tool_name, admission_wait_ms = tool_permit.wait_ms(),
+                    initial_wait_reason = tool_permit.initial_wait_reason(), "tool admitted");
                 if let Some(resources) = &file_resources {
                     let roots = {
                         let st = state.lock().await;
@@ -4688,7 +4693,7 @@ pub(crate) async fn handle_request(
                                 .filter(|_| !workspace_only),
                             write_scope,
                         },
-                        Some(tool_permit.clone()),
+                        tool_permit.standard_permit(),
                         file_resources.clone(),
                     );
                     if matches!(p.tool_name.as_str(), "Read" | "Glob" | "Grep") {
@@ -4778,8 +4783,8 @@ pub(crate) async fn handle_request(
                     "errorCode": result.error_code,
                     "prompted": prompted,
                     "permissionWaitMs": permission_wait_ms,
-                    "admissionWaitMs": tool_permit.wait_ms,
-                    "admissionInitialWaitReason": tool_permit.initial_wait_reason,
+                    "admissionWaitMs": tool_permit.wait_ms(),
+                    "admissionInitialWaitReason": tool_permit.initial_wait_reason(),
                     "overheadMs": overhead_ms,
                     "totalMs": total_ms
                 });

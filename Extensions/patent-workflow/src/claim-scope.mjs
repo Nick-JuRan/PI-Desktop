@@ -355,9 +355,10 @@ export function formatClaimFeature(f, { includeParentClaim = false } = {}) {
 }
 
 /** Project a feature row from `scope.evaluation_features` for tool responses. */
-export function formatScopeFeature(f) {
+export function formatScopeFeature(f, options = {}) {
+  const opts = options && typeof options === "object" ? options : {};
   return {
-    ...formatClaimFeature(f),
+    ...formatClaimFeature(f, opts),
     is_primary_claim: Boolean(f.is_primary_claim),
     ck_stage: f.ck_stage ?? null,
     is_active_search_target: f.is_active_search_target !== false,
@@ -397,7 +398,10 @@ export function computeEffectiveCover(activeTargetFeatures, xDocs, yDocs, { maxT
  * Compute per-claim effective verdicts combining literature disclosures,
  * Stage-1 certain CK exclusions, and Stage-2 post-search CK reassessments.
  */
-export function computeClaimGroupVerdicts({ scope, docs, evalsByDoc }) {
+export function computeClaimGroupVerdicts({ scope, docs, evalsByDoc, disqualifiedXDocKeys = new Set() }) {
+  const disqXSet = disqualifiedXDocKeys instanceof Set
+    ? disqualifiedXDocKeys
+    : new Set([...(disqualifiedXDocKeys ?? [])].map(String));
   // Map feature_id -> display_pns of X/Y prior-art docs disclosing it (never A-only background docs).
   const disclosedByFeature = new Map();
   for (const doc of docs) {
@@ -445,6 +449,7 @@ export function computeClaimGroupVerdicts({ scope, docs, evalsByDoc }) {
   const independentXDocKeys = [];
   for (const doc of docs) {
     if (doc.status !== "evaluated") continue;
+    if (disqXSet.has(String(doc.doc_key))) continue;
     const docEvals = (evalsByDoc.get(doc.doc_key) ?? []).filter((ev) => ev.database === doc.evaluated_database);
     const disclosedSet = new Set(
       docEvals.filter((ev) => ev.status === "disclosed" || ev.status === "disclosed_ck").map((ev) => String(ev.feature_id)),
