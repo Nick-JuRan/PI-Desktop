@@ -182,16 +182,21 @@ test("Chinese wildcards, CN-DB acronym wildcards, and ordinary English rejection
 });
 
 test("compound tri-form expansion, technical hyphen tokens (low-cost rejected), NOTS/NOTP/NOTF, exclude_within, and field scopes", () => {
-  // Tech hyphen tokens pass while low-cost remains strictly rejected.
+  // Tech hyphen tokens and pure uppercase acronym hyphens pass while low-cost remains strictly rejected.
   assert.equal(checkAtomicTerm("phase-locked", { lang: "en" }).ok, true);
   assert.equal(checkAtomicTerm("pulse-width", { lang: "en" }).ok, true);
   assert.equal(checkAtomicTerm("analog-to-digital", { lang: "en" }).ok, true);
+  assert.equal(checkAtomicTerm("CAD-?RADS", { lang: "en" }).ok, true);
+  assert.equal(checkAtomicTerm("CT-?FFR", { lang: "en" }).ok, true);
+  assert.equal(checkAtomicTerm("CAD-RADS", { lang: "en" }).ok, true);
+  assert.equal(checkAtomicTerm("CT-FFR", { lang: "en" }).ok, true);
   const lowCost = checkAtomicTerm("low-cost", { lang: "en" });
   assert.equal(lowCost.ok, false);
   assert.equal(lowCost.rule, "COMPOUND_TERM_DETECTED");
+  assert.equal(checkAtomicTerm("low-cost+", { lang: "en" }).ok, false);
 
   withSeededQueryCase((db, caseId) => {
-    // Compound tri-form expansion + NOTP binary phrase + exclude_within + /CLMS /TX on full-text DB ENTXT.
+    // Compound tri-form expansion + NOTP binary phrase + exclude_within + /CLMS /AB on full-text DB ENTXT.
     const compiledEn = assertCompilesAndLints(db, {
       case_id: caseId, claim_no: 1, database: "ENTXT", level: "L2", strategy_group: "G2",
       class_blocks: [{ codes: [{ code: "H01M10/615", scope: "EXACT", system: "IC" }] }],
@@ -205,7 +210,7 @@ test("compound tri-form expansion, technical hyphen tokens (low-cost rejected), 
         {
           feature_id: "1.2",
           role: "residual",
-          field: "TX",
+          field: "AB",
           exclude_within: {
             operator: "NOTS",
             operands: [{ kind: "unit", label: "制冷", terms: ["refrigerat+", "chiller"] }],
@@ -228,9 +233,18 @@ test("compound tri-form expansion, technical hyphen tokens (low-cost rejected), 
     assert.ok(compiledEn.query.includes("NOTS"));
     assert.ok(compiledEn.query.includes("NOTP"));
     assert.ok(compiledEn.query.includes("/CLMS"));
-    assert.ok(compiledEn.query.includes("/TX"));
+    assert.ok(compiledEn.query.includes("/AB"));
 
-    // DWPI allows /TI and /AB but forbids /CLMS and /TX!
+    // /TX is rejected on CNTXT, ENTXT, ENTXTC, DWPI, and VEN.
+    for (const [dbCode, term] of [["CNTXT", "电池"], ["ENTXT", "battery"], ["ENTXTC", "电池"], ["DWPI", "battery"], ["VEN", "sensor"]]) {
+      assert.throws(() => handleSearchCoord(db, {
+        action: "compile_query", case_id: caseId, claim_no: 1, database: dbCode, level: "L2", strategy_group: "G1",
+        class_blocks: [{ codes: [{ code: "H01M10/615", scope: "EXACT", system: "IC" }] }],
+        text_blocks: [{ feature_id: "1.1", role: "residual", field: "TX", operands: [{ kind: "unit", label: "x", terms: [term] }] }],
+      }), (err) => err.code === "QUERY_QUALITY_FAILED", `expected /TX rejection in ${dbCode}`);
+    }
+
+    // DWPI allows /TI and /AB but forbids /CLMS!
     assertCompilesAndLints(db, {
       case_id: caseId, claim_no: 1, database: "DWPI", level: "L2", strategy_group: "G1",
       class_blocks: [{ codes: [{ code: "H01M10/615", scope: "EXACT", system: "IC" }] }],
@@ -244,11 +258,47 @@ test("compound tri-form expansion, technical hyphen tokens (low-cost rejected), 
       class_blocks: [{ codes: [{ code: "H01M10/615", scope: "EXACT", system: "IC" }] }],
       text_blocks: [{ feature_id: "1.1", role: "residual", field: "CLMS", operands: [{ kind: "unit", label: "x", terms: ["battery"] }] }],
     }), (err) => err.code === "QUERY_QUALITY_FAILED");
+
+    // Chinese compound fused variant compiles and lints on ENTXTC & CNTXT; unrelated, non-exemptable suffix, and >4 Han remain rejected.
+    for (const zhDb of ["ENTXTC", "CNTXT"]) {
+      const zhCompound = assertCompilesAndLints(db, {
+        case_id: caseId, claim_no: 1, database: zhDb, level: "L2", strategy_group: "G1",
+        class_blocks: [{ codes: [{ code: "H01M10/615", scope: "EXACT", system: "IC" }] }],
+        text_blocks: [{
+          feature_id: "1.1",
+          role: "residual",
+          operands: [{ kind: "compound", label: "虚拟图像", parts: ["虚拟", "图像"], fused: "虚拟图像" }],
+        }],
+      });
+      assert.ok(zhCompound.query.includes("虚拟图像"));
+    }
     assert.throws(() => handleSearchCoord(db, {
-      action: "compile_query", case_id: caseId, claim_no: 1, database: "VEN", level: "L2", strategy_group: "G1",
+      action: "compile_query", case_id: caseId, claim_no: 1, database: "CNTXT", level: "L2", strategy_group: "G1",
       class_blocks: [{ codes: [{ code: "H01M10/615", scope: "EXACT", system: "IC" }] }],
-      text_blocks: [{ feature_id: "1.1", role: "residual", field: "TX", operands: [{ kind: "unit", label: "x", terms: ["sensor"] }] }],
-    }), (err) => err.code === "QUERY_QUALITY_FAILED");
+      text_blocks: [{
+        feature_id: "1.1",
+        role: "residual",
+        operands: [{ kind: "compound", label: "bad-fused", parts: ["虚拟", "图像"], fused: "电池模组" }],
+      }],
+    }), (err) => err.code === "QUERY_QUALITY_FAILED" && err.violations.some((v) => v.rule === "COMPOUND_TERM_DETECTED"));
+    assert.throws(() => handleSearchCoord(db, {
+      action: "compile_query", case_id: caseId, claim_no: 1, database: "CNTXT", level: "L2", strategy_group: "G1",
+      class_blocks: [{ codes: [{ code: "H01M10/615", scope: "EXACT", system: "IC" }] }],
+      text_blocks: [{
+        feature_id: "1.1",
+        role: "residual",
+        operands: [{ kind: "compound", label: "bad-suffix", parts: ["虚拟", "成本"], fused: "虚拟成本" }],
+      }],
+    }), (err) => err.code === "QUERY_QUALITY_FAILED" && err.violations.some((v) => v.rule === "COMPOUND_TERM_DETECTED"));
+    assert.throws(() => handleSearchCoord(db, {
+      action: "compile_query", case_id: caseId, claim_no: 1, database: "CNTXT", level: "L2", strategy_group: "G1",
+      class_blocks: [{ codes: [{ code: "H01M10/615", scope: "EXACT", system: "IC" }] }],
+      text_blocks: [{
+        feature_id: "1.1",
+        role: "residual",
+        operands: [{ kind: "compound", label: "too-long", parts: ["虚拟", "图像"], fused: "虚拟图像处理" }],
+      }],
+    }), (err) => err.code === "QUERY_QUALITY_FAILED" && err.violations.some((v) => v.rule === "INVALID_FUSED_ALIAS"));
   });
 });
 
@@ -416,4 +466,23 @@ test("review regressions: tightened CN-DB wildcards, leading wildcards, ++, en/z
   assert.ok(stemHint.includes("vibration ->"));
   assert.ok(stemHint.includes("detection ->"));
   assert.ok(stemHint.includes("optimization -> optimi#+"));
+
+  // 9. CRAFT_ENGLISH_QUESTION_SPACE warns on multi-word '?' misuse without false-positiving on colou?r+
+  const qSpaceHints = analyzeQueryCraft({
+    database: "ENTXT",
+    strategyGroup: "G1",
+    isEnglishDb: true,
+    textBlocks: [{
+      feature_id: "1.1",
+      operands: [
+        { kind: "unit", label: "a", terms: ["photon?count+", "machine?learn+", "colou?r+"] },
+      ],
+    }],
+    notTerms: [],
+  });
+  const qHints = qSpaceHints.filter((s) => s.includes("CRAFT_ENGLISH_QUESTION_SPACE"));
+  assert.equal(qHints.length, 2, `expected 2 CRAFT_ENGLISH_QUESTION_SPACE hints, got ${JSON.stringify(qSpaceHints)}`);
+  assert.ok(qHints.some((s) => s.includes("photon?count+") && s.includes("parts: ['photon', 'count+']")));
+  assert.ok(qHints.some((s) => s.includes("machine?learn+") && s.includes("parts: ['machine', 'learn+']")));
+  assert.equal(qHints.some((s) => s.includes("colou?r+")), false);
 });

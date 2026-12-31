@@ -4,17 +4,17 @@
     "CNTXT": {
       "language": "zh",
       "defaultTextField": "BA",
-      "allowedTextFields": ["BA", "TI", "AB", "CLMS", "TX"]
+      "allowedTextFields": ["BA", "TI", "AB", "CLMS"]
     },
     "ENTXTC": {
       "language": "zh",
       "defaultTextField": "BA",
-      "allowedTextFields": ["BA", "TI", "AB", "CLMS", "TX"]
+      "allowedTextFields": ["BA", "TI", "AB", "CLMS"]
     },
     "ENTXT": {
       "language": "en",
       "defaultTextField": "BA",
-      "allowedTextFields": ["BA", "TI", "AB", "CLMS", "TX"]
+      "allowedTextFields": ["BA", "TI", "AB", "CLMS"]
     },
     "DWPI": {
       "language": "en",

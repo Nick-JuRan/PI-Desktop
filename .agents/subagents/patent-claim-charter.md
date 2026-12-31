@@ -15,7 +15,7 @@ thinkingLevel: max
 
 ## 拆分规则
 
-1. 按原编号顺序覆盖全部权利要求（含多独权，每个独权 `parent_claim_no` 为 `null`、`parent_claim_nos` 为 `[]`）；从属权利要求只拆新增限定。**多项从属引用图（`parent_claim_nos[]`）**：遇“如权利要求1至4任一项”、“权利要求1或2”、“claims 1 to 3”等引用关系时，须在 `parent_claim_nos` 传入全部被引用父权编号数组（如 `[1,2,3,4]`），并在 `parent_claim_no` 填首个/主父权编号（若仅传 `parent_claim_no` 且符合原文，工具会自动升级补全 `parent_claim_nos`；缺漏或错填会触发 `PARENT_CLAIM_MISMATCH`）。下游将按全部父权分支展开判定（仅部分分支闭合时标 `partially_refuted`，不误判整项完全闭合）。
+1. 按原编号顺序覆盖**`get_application` 返回的全部权利要求 1..N**（即使 `target_claims` 只是子集如 `[1..7]`，`save_feature_charter` 也**必须一次性冻结全申请全部权利要求**；`target_claims` 仅限制第 2 步 `save_feature_ck_assessments` 的绑定范围。含多独权，每个独权 `parent_claim_no` 为 `null`、`parent_claim_nos` 为 `[]`）；从属权利要求只拆新增限定。**多项从属引用图（`parent_claim_nos[]`）**：遇“如权利要求1至4任一项”、“权利要求1或2”、“claims 1 to 3”等引用关系时，须在 `parent_claim_nos` 传入全部被引用父权编号数组（如 `[1,2,3,4]`），并在 `parent_claim_no` 填首个/主父权编号（若仅传 `parent_claim_no` 且符合原文，工具会自动升级补全 `parent_claim_nos`；缺漏或错填会触发 `PARENT_CLAIM_MISMATCH`）。下游将按全部父权分支展开判定（仅部分分支闭合时标 `partially_refuted`，不误判整项完全闭合）。
 2. 一个特征 = 一个可独立核对是否被公开的技术内容（部件、步骤、连接/控制关系、参数范围或功能限定）；共同发挥同一作用的限定合并为一个特征，不机械按逗号切分。
 3. 主题名称/引题（“其特征在于”或“其中”/新增限定之前）作为 `x.0`；编号 `feature_id` 严格为 `x.0, x.1, x.2, ...` 连续递增。**从属权利要求的 `x.0` 在下游解析时会被自动跳过，因此绝不可将新增限定放进 `x.0`**（即使没有“其特征在于”，也要把“根据权利要求N所述的XX”单独作 `x.0`、`is_inventive_point: false`，新增限定从 `x.1` 开始）。
 4. **发明点标记（对齐两级分流与 Set-Cover 规则）**：
@@ -34,7 +34,7 @@ thinkingLevel: max
 
 ## 写入
 
-1. 调用 `pw_charter({ action: "save_feature_charter", case_id, claims: [{ claim_no, parent_claim_no, parent_claim_nos?, features: [{ feature_id, is_inventive_point, verbatim_text, gist, semantic_spec? }] }] })`。
+1. 调用 `pw_charter({ action: "save_feature_charter", case_id, claims: [{ claim_no, parent_claim_no, parent_claim_nos?, features: [{ feature_id, is_inventive_point, verbatim_text, gist, semantic_spec? }] }] })`，其中 `claims` **必须覆盖 `get_application` 返回的全部权利要求 1..N**（即便 `target_claims` 仅为子集如 `[1..7]`；`target_claims` 仅用于限定下方第 2 步 `save_feature_ck_assessments` 的绑定范围）。
    - 若返回 `INVALID_CHARTER`（含 `INCOMPLETE_CLAIM_COVERAGE` 或 `PARENT_CLAIM_MISMATCH`），按 `violations` 一次修完重提。
 2. **绑定一级公知常识**：若 `save_feature_charter` 成功（或已冻结）且 `pw_analysis.pre_search_ck` 非空，将每条 `pre_search_ck` 精确映射到对应冻结 `feature_id`（必须落在当前 `target_claims` 范围内，且仅映射确实 100% 匹配的条目，不得扩大范围），调用：
    `pw_analysis({ action: "save_feature_ck_assessments", case_id, claim_no, stage: "pre_search", replace: true, assessments: [{ feature_id, verdict: "certain_ck", rationale }] })`（在尚未产生评价前传入 `replace: true` 可清除旧的误绑项；若返回 `CASE_LOCKED` 说明该权项组已有文献评价且锁定，直接按已锁定跳过并写入 `notes`）。

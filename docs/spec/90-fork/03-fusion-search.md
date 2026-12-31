@@ -53,8 +53,10 @@ specification-level contract and the E2E scenario.
   rows with missing/wrapped `ti` normalize to `"(untitled)"` while missing
   `pnId` still fails with `REMOTE_RESPONSE_INVALID`. In v0.7.3,
   `src/query-linter.mjs` moves database-field and technical-acronym policies
-  into `config/linter-policy.json`, adds per-block `/TI`, `/AB`, `/CLMS`, and
-  `/TX` field validation (`DWPI`/`VEN` forbid `/CLMS`/`/TX`), and allows
+  into `config/linter-policy.json`, adds per-block `/TI`, `/AB`, and `/CLMS`
+  field validation (`DWPI`/`VEN` forbid `/CLMS`; `/TX` does not exist in Fusion
+  Search and is rejected on all databases with `DATABASE_FIELD_MISMATCH`), and
+  allows
   uppercase/numeric/hyphen technical acronym wildcards (such as `MOS+`, `5G+`,
   `H26#`, `Wi-?Fi`, `Type-?C`, `YOLOv+`, `LiFePO+`) in Chinese databases while
   still rejecting ordinary English words (`temperatur+`, `Sensor+`) with

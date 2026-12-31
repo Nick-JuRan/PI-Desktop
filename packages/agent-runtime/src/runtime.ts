@@ -678,6 +678,7 @@ export type DelegationRecord = {
   stopRequested: boolean;
   /** Set by `Stop All` / `disposeSession` / transcript truncate to silence auto-delivery. */
   suppressDelivery?: boolean;
+  toolDispatchRevoked?: boolean; // fork
   deliveryMode?: SubagentDeliveryMode; // fork
   /** System interruption preserves resume eligibility; explicit Stop wins. */
   parentErrorInterrupted?: boolean;
@@ -5752,6 +5753,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
         const delegateSessionId = resumedChain?.delegateSessionId ?? delegationId;
         const inbox = new DelegationInbox();
         const deliveryMode = rootTask ? normalizeSubagentDeliveryMode(args.delivery) : "immediate";
+        const delegateTurnId = this.delegateExecution.getStore()?.turnId ?? this.turnId;
         const record: DelegationRecord = {
           delegationId,
           ...(scope.ownerDelegationId
@@ -5763,7 +5765,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
           depth: scope.depth + 1,
           parentToolCallId: toolCallId,
           writable: declaredToolNames.some((name) => PATH_MUTATING_TOOLS.has(name)),
-          taskTurnId: this.turnId,
+          taskTurnId: delegateTurnId,
           agentName: definition.name,
           modelId: provider.modelId,
           thinkingLevel,
@@ -5847,7 +5849,7 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
           subagentRun = new SubagentRun({
             definition,
             sessionId: this.sessionId, contextStrategy: this.coordinator.id,
-            turnId: this.turnId,
+            turnId: delegateTurnId,
             parentToolCallId: toolCallId,
             delegationId: record.delegationId,
             scratchDir: this.scratchDir,
@@ -6195,7 +6197,10 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
     const targets = this.runningDelegations();
     for (const record of targets) {
       record.parentErrorInterrupted = parentErrorInterrupted;
-      if (suppressDelivery) record.suppressDelivery = true;
+      if (suppressDelivery) {
+        record.suppressDelivery = true;
+        record.toolDispatchRevoked = true;
+      }
     }
     if (targets.length && suppressDelivery) this.subagentScheduler.notifyStatusChanged(this.sessionId);
     for (const record of targets) record.abort();
@@ -6714,9 +6719,16 @@ Do not invent objections or turn speculative risks into blockers. Stop when the 
       : scope
         ? this.runningDirectDelegations(scope.ownerDelegationId)
         : this.runningDelegations();
+    const markTreeStopped = (rec: DelegationRecord) => {
+      for (const child of this.directDelegations(rec.delegateSessionId)) {
+        child.stopRequested = true;
+        markTreeStopped(child);
+      }
+    };
     for (const record of targets) {
       if (options.suppressDelivery) record.suppressDelivery = true;
       record.stopRequested = true;
+      markTreeStopped(record);
     }
     if (targets.length) this.subagentScheduler.notifyStatusChanged(this.sessionId);
     for (const record of targets) {

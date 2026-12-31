@@ -229,11 +229,16 @@ test("full-diff review regressions: F/D numeric units, PA/IN/PN names, firewall 
   assert.ok(rulesOf(lintBooleanQuery({ database: "CNTXT", query: "   " })).has("EMPTY_QUERY"));
 });
 
-test("v0.7.3 policy config: /TI /AB /CLMS /TX field scopes and CN-DB technical acronym wildcards", () => {
-  // Per-block text fields allowed on full-text databases (CNTXT, ENTXT, ENTXTC)
-  assert.deepEqual(lintBooleanQuery({ database: "CNTXT", query: "电机/TI AND (阻尼器 OR 缓冲器)/CLMS AND 热失控/TX AND 隔膜/AB" }), { ok: true });
-  assert.deepEqual(lintBooleanQuery({ database: "ENTXT", query: "battery/TI AND thermal/AB AND separator/CLMS AND electrolyte/TX" }), { ok: true });
-  assert.deepEqual(lintBooleanQuery({ database: "ENTXTC", query: "电池/TI AND (电芯 OR 模组)/CLMS AND 冷却/TX" }), { ok: true });
+test("policy config: /TI /AB /CLMS allowed on full-text DBs, /TX rejected on all 5 DBs, HTML entities rejected, and CN-DB technical acronym wildcards", () => {
+  // Per-block text fields allowed on full-text databases (CNTXT, ENTXT, ENTXTC); /TX does not exist in Fusion Search
+  assert.deepEqual(lintBooleanQuery({ database: "CNTXT", query: "电机/TI AND (阻尼器 OR 缓冲器)/CLMS AND 热失控/BA AND 隔膜/AB" }), { ok: true });
+  assert.deepEqual(lintBooleanQuery({ database: "ENTXT", query: "battery/TI AND thermal/AB AND separator/CLMS AND electrolyte/BA" }), { ok: true });
+  assert.deepEqual(lintBooleanQuery({ database: "ENTXTC", query: "电池/TI AND (电芯 OR 模组)/CLMS AND 冷却/BA" }), { ok: true });
+
+  // /TX is rejected with DATABASE_FIELD_MISMATCH on ALL 5 databases (CNTXT, ENTXT, ENTXTC, DWPI, VEN)
+  assert.ok(rulesOf(lintBooleanQuery({ database: "CNTXT", query: "热失控/TX" })).has("DATABASE_FIELD_MISMATCH"));
+  assert.ok(rulesOf(lintBooleanQuery({ database: "ENTXT", query: "electrolyte/TX" })).has("DATABASE_FIELD_MISMATCH"));
+  assert.ok(rulesOf(lintBooleanQuery({ database: "ENTXTC", query: "冷却/TX" })).has("DATABASE_FIELD_MISMATCH"));
 
   // Abstract-only databases (DWPI, VEN) allow /TI and /AB but forbid /CLMS and /TX
   assert.deepEqual(lintBooleanQuery({ database: "DWPI", query: "vibrat+/TI AND damper/AB" }), { ok: true });
@@ -242,6 +247,9 @@ test("v0.7.3 policy config: /TI /AB /CLMS /TX field scopes and CN-DB technical a
   assert.ok(rulesOf(lintBooleanQuery({ database: "DWPI", query: "damper/TX" })).has("DATABASE_FIELD_MISMATCH"));
   assert.ok(rulesOf(lintBooleanQuery({ database: "VEN", query: "sensor/CLMS" })).has("DATABASE_FIELD_MISMATCH"));
   assert.ok(rulesOf(lintBooleanQuery({ database: "VEN", query: "sensor/TX" })).has("DATABASE_FIELD_MISMATCH"));
+
+  // HTML entities in unquoted query text are rejected with FORBIDDEN_MARKUP
+  assert.ok(rulesOf(lintBooleanQuery({ database: "CNTXT", query: '电机/BA AND PD &lt; "2023.07.03"' })).has("FORBIDDEN_MARKUP"));
 
   // Chinese-DB uppercase/numeric/hyphen technical acronym wildcards pass
   assert.deepEqual(lintBooleanQuery({ database: "CNTXT", query: "(MOS+ OR 5G+ OR H26# OR Wi-?Fi OR Type-?C OR YOLOv+ OR LiFePO+)/BA" }), { ok: true });

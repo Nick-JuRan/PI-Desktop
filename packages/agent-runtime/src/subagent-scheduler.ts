@@ -50,6 +50,8 @@ export interface ScheduledDelegation {
   stopRequested: boolean;
   /** Set by `Stop All` / `disposeSession` / transcript truncate to silence auto-delivery. */
   suppressDelivery?: boolean;
+  parentDelegationId?: string; // fork
+  toolDispatchRevoked?: boolean; // fork
   deliveryMode?: SubagentDeliveryMode; // fork
   turns: number;
   toolCalls: number;
@@ -253,7 +255,7 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
       ...(record.completedAt !== undefined ? { completedAt: record.completedAt } : {}),
       ...(record.parentToolCallId ? { parentToolCallId: record.parentToolCallId } : {}),
       ...(record.taskTurnId ? { taskTurnId: record.taskTurnId } : {}),
-      ...(record.stopRequested || (record.status === "running" && record.suppressDelivery) ? { stopRequested: true } : {}),
+      ...(record.stopRequested || record.toolDispatchRevoked || (record.status === "running" && record.suppressDelivery && !record.parentDelegationId) ? { stopRequested: true } : {}),
       ...(error ? { error: error.message, errorCode: error.code } : {}),
     };
   }

@@ -1683,3 +1683,177 @@ test("7. priority-scan scope, dependent-claim preamble anchoring, supplemental e
     assert.equal(cntxtTakeover.results[0].lease_taken_over, true);
   });
 });
+
+test("CNIPA MinerU Markdown ingestion: INID cover page, spaced OCR dates, implicit claims, mid-word heal, and trailing drawings", () => {
+  withTempDb(({ dir, db }) => {
+    const mineruMd = [
+      "(21)申请号 202410884893.4",
+      "",
+      "(10)申请公布号 CN 119251637 A",
+      "",
+      "(22)申请日 2024 .07 .03",
+      "",
+      "(30)优先权数据18/346291 2023.07 .03 US",
+      "",
+      "(71)申请人 西门子医疗股份公司地址 德国福希海姆",
+      "",
+      "(72)发明人 M·A·古尔孙 P·沙马M·舍宾格",
+      "",
+      "(74)专利代理机构 中国专利代理(香港)有限公司 72001专利代理师 浩路 刘春元",
+      "",
+      "(51)Int.Cl. (2022.01) (2022.01) (2017 .01)",
+      "",
+      "## (54)发明名称",
+      "",
+      "光子计数数据的基于AI的医学成像分析",
+      "",
+      "## (57)摘要",
+      "",
+      "提供了用于从PCCT成像数据执行医学成像分析任务的系统和方法。",
+      "",
+      "(43)申请公布日 2025.01.03",
+      "",
+      "(2023.01) (2023.01) (2023.01) 3/048(2023.01)",
+      "",
+      "权利要求书3页 说明书10页 附图6页",
+      "",
+      "![image](https://cdn-mineru.openxlab.org.cn/result/cover.jpg)",
+      "",
+      "## 1.一种计算机实现的方法，包括：",
+      "",
+      "接收PCCT成像数据；以及",
+      "",
+      "组合子任务的结果以生成最终结果。",
+      "",
+      "2.根据权利要求1所述的方法，其中图像包括虚拟非",
+      "",
+      "对比图像。",
+      "",
+      "## 3.一种设备，包括：",
+      "",
+      "用于执行上述方法的装置。",
+      "",
+      "## 光子计数数据的基于AI的医学成像分析",
+      "",
+      "## 技术领域",
+      "",
+      "[0001] 本发明涉及医学成像分析。",
+      "",
+      "## 背景技术",
+      "",
+      "[0002] 现有技术不适合处理光谱成像数据。",
+      "",
+      "## 发明内容",
+      "",
+      "[0003] 提供一种基于机器学习的分析方法。",
+      "",
+      "## 附图说明",
+      "",
+      "[0004] 图1示出了方法流程图。",
+      "",
+      "## 具体实施方式",
+      "",
+      "[0005] 池化操作可表示为 $\\mathrm{f}(\\mathrm{x}[i,j], \\dots , \\mathrm{x}[i+1,j+1])$ 。",
+      "",
+      "[0006] 前述具体实施方式仅为示例性的。",
+      "",
+      "100",
+      "",
+      "![image](https://cdn-mineru.openxlab.org.cn/result/fig1.jpg)",
+      "",
+      "图1",
+    ].join("\n");
+
+    const mdPath = join(dir, "cnipa-mineru.md");
+    writeFileSync(mdPath, mineruMd, "utf8");
+
+    const imp = handleApplication(db, { action: "import_application_file", file_path: mdPath });
+    assert.equal(imp.ok, true);
+    assert.equal(imp.title, "光子计数数据的基于AI的医学成像分析");
+    assert.equal(imp.filing_date, "2024.07.03");
+    assert.deepEqual(imp.priority_dates, ["2023.07.03"]);
+    assert.equal(imp.publication_date, "2025.01.03");
+    assert.equal(imp.cutoff_date, "2023.07.03");
+    assert.equal(imp.claim_count, 3);
+    assert.equal(imp.status, "completed");
+    assert.deepEqual(imp.missing, []);
+
+    const app = handleApplication(db, { action: "get_application", case_id: imp.case_id });
+    assert.equal(app.application_number, "202410884893.4");
+    assert.equal(app.applicant, "西门子医疗股份公司");
+    assert.equal(app.agency, "中国专利代理(香港)有限公司 72001");
+    assert.equal(app.abstract, "提供了用于从PCCT成像数据执行医学成像分析任务的系统和方法。");
+    assert.ok(!app.abstract.includes("(43)"));
+    assert.ok(!app.abstract.includes("权利要求书"));
+    assert.ok(!app.abstract.includes("![image]"));
+
+    assert.equal(app.claims.length, 3);
+    assert.ok(app.claims[1].claim_text.includes("虚拟非对比图像"));
+    assert.ok(!app.claims[2].claim_text.includes(app.title));
+
+    assert.ok(app.description.embodiments.includes("\\dots"));
+    assert.ok(!app.description.embodiments.includes("cdn-mineru"));
+    assert.ok(app.description.embodiments.trimEnd().endsWith("[0006] 前述具体实施方式仅为示例性的。"));
+  });
+});
+
+test("get_search_context: exposes 1-based shards, incomplete_shards, and strips party addresses from applicant_tokens", () => {
+  withTempDb(({ db }) => {
+    const caseId = "CTX_SHARDS";
+    handleApplication(db, {
+      action: "save_application",
+      case_id: caseId,
+      title: "地址与分片测试",
+      application_number: "202410999888.1",
+      filing_date: "2024.04.01",
+      applicant: "甲公司（地址：北京市海淀区）；乙公司地址 上海市浦东新区",
+      claims: [{ claim_no: 1, text: "一种测试装置，包括传感器。" }],
+      description: { technical_field: "测试", background: "背景", summary: "内容", drawings: "", embodiments: "实施例正文。" },
+    });
+    handleAnalysis(db, {
+      action: "save_analysis",
+      case_id: caseId,
+      claim_no: 1,
+      target_claims: [1],
+      technical_field: "测试",
+      effect_field: "测试",
+      elements: [{ element_no: 1, name: "传感器" }],
+    });
+    handleSearchCoord(db, {
+      action: "record_search_round",
+      case_id: caseId,
+      claim_no: 1,
+      database: "CNTXT",
+      round: 1,
+      session_id: "S_CTX_1",
+      query: "传感器 AND PD < \"2024.04.01\"",
+      total_hits: 250,
+    });
+    // Mark shard 1 completed; leave remaining shard(s) pending
+    db.prepare(
+      "UPDATE reader_shards SET status = 'completed', slice_status = 'covered' WHERE case_id = ? AND claim_no = 1 AND database = 'CNTXT' AND round = 1 AND shard_index = 1",
+    ).run(caseId);
+
+    const ctx = handleSearchCoord(db, {
+      action: "get_search_context",
+      case_id: caseId,
+      claim_no: 1,
+      database: "CNTXT",
+    });
+    assert.deepEqual(ctx.applicant_tokens, ["甲公司", "乙公司"]);
+    assert.equal(ctx.previous_rounds.length, 1);
+    const roundShards = ctx.previous_rounds[0].shards;
+    assert.ok(Array.isArray(roundShards) && roundShards.length >= 2);
+    assert.equal(roundShards[0].shard_index, 1);
+    assert.equal(roundShards[0].status, "completed");
+    assert.equal(roundShards[0].slice_status, "covered");
+    assert.ok(Array.isArray(roundShards[0].pages) && roundShards[0].pages.length > 0);
+    assert.equal(roundShards[1].shard_index, 2);
+    assert.equal(roundShards[1].status, "pending");
+
+    assert.ok(Array.isArray(ctx.incomplete_shards));
+    assert.ok(ctx.incomplete_shards.length >= 1);
+    assert.ok(ctx.incomplete_shards.every((s) => s.status !== "completed"));
+    assert.equal(ctx.incomplete_shards[0].shard_index, 2);
+  });
+});

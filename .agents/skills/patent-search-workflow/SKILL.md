@@ -27,7 +27,7 @@ description: 主代理用：对一份专利申请执行完整的现有技术检�
 3. `Task(patent-keyworder)` → 验收：`elements_completed = elements_total`（最小单元与数量已由工具硬校验）。
 
 ### 第 3 步　特征基准 + 语义锚点 + 一级公知绑定（每份申请一次）
-`stages.charter.done === false` 或 `stages.charter.pre_search_ck_pending === true`（由 `get_workflow_status` 直接返回；或 `pw_analysis(get_analysis)` 返回的 `pre_search_ck` 非空且 `ck_assessments.pre_search` 尚未为当前主独权 `claim_no` 完成绑定）时：`Task(patent-claim-charter)`（传入 `case_id` 和主独权 `claim_no`），随后结束本轮等待后台自动回传回执。验收：`status` 为 `completed` 或 `skipped`（原文逐字匹配、洁净要点、重点特征开放式 `semantic_spec` 语义卡片与 `pre_search_ck` 绑定 `certain_ck` 已完成）。每个目标权项组针对 `pre_search_ck_pending` 最多派发一次 `patent-claim-charter`：若其审阅 `pre_search_ck` 后正常完成（`completed` 或 `skipped`）且合法判定 0 项达到 100% 绝对公知常识标准而未绑定任何项，切勿循环重派 `patent-claim-charter`，直接进入第 4a 步（语义基准入库后 `pre_search_ck_pending` 会自动清为 `false`）。
+`stages.charter.done === false` 或 `stages.charter.pre_search_ck_pending === true`（由 `get_workflow_status` 直接返回；或 `pw_analysis(get_analysis)` 返回的 `pre_search_ck` 非空且 `ck_assessments.pre_search` 尚未为当前主独权 `claim_no` 完成绑定）时：`Task(patent-claim-charter)`（传入 `case_id` 和主独权 `claim_no`；明确要求 `save_feature_charter` 一次性拆分**全申请全部权利要求 1..N**，而一级 `pre_search_ck` 绑定仅作用于当前 `target_claims`），随后结束本轮等待后台自动回传回执。验收：`status` 为 `completed` 或 `skipped`（原文逐字匹配、洁净要点、重点特征开放式 `semantic_spec` 语义卡片与 `pre_search_ck` 绑定 `certain_ck` 已完成）。每个目标权项组针对 `pre_search_ck_pending` 最多派发一次 `patent-claim-charter`：若其审阅 `pre_search_ck` 后正常完成（`completed` 或 `skipped`）且合法判定 0 项达到 100% 绝对公知常识标准而未绑定任何项，切勿循环重派 `patent-claim-charter`，直接进入第 4a 步（语义基准入库后 `pre_search_ck_pending` 会自动清为 `false`）。
 
 ### 第 4a 步　语义基准（每个目标权项组一次，并行之前）
 `stages.baseline.done` 为 `false` 时：

@@ -306,7 +306,7 @@ export function compileCompoundOperand(node, state, depth) {
     pushBranch(`(${validParts.map((p) => formatFusionTerm(p)).join(` ${op} `)})`);
   }
 
-  const checkVariantTerm = (term, variantContext, { allowCompoundHyphen = false } = {}) => {
+  const checkVariantTerm = (term, variantContext, { allowCompoundHyphen = false, allowCompoundFused = false } = {}) => {
     if (!validateTermSyntax(term, { violations, context: variantContext })) return false;
     if (!checkLanguage(term, { database, isChineseDb, isEnglishDb, violations, context: variantContext })) return false;
     const atomic = checkAtomicTerm(term, {
@@ -322,6 +322,19 @@ export function compileCompoundOperand(node, state, depth) {
         && term.includes("-")
         && term.split("-").filter(Boolean).length <= validParts.length;
       if (isPermittedHyphenVariant) return true;
+      if (allowCompoundFused && atomic.rule === "COMPOUND_TERM_DETECTED" && atomic.exemptable === true) {
+        const strippedParts = validParts.map((p) => p.replace(/[+?#]/g, "").toLowerCase());
+        const joinedParts = strippedParts.join("");
+        const strippedTerm = term.replace(/[+?#]/g, "").toLowerCase();
+        const matchesFusedParts = validParts.length >= 2
+          && strippedParts.every((p) => p.length > 0)
+          && (
+            strippedTerm === joinedParts
+            || (!isChineseDb && strippedTerm.startsWith(joinedParts))
+            || (isChineseDb && strippedParts.every((p) => strippedTerm.includes(p)))
+          );
+        if (matchesFusedParts) return true;
+      }
       addViolation(violations, atomic.rule, atomic.detail, atomic.hint, `${variantContext}:${term}`);
       return false;
     }
@@ -356,7 +369,7 @@ export function compileCompoundOperand(node, state, depth) {
   if (rawFused) {
     if (isChineseDb && HAN_RE.test(rawFused) && countHan(rawFused) > 4) {
       addViolation(violations, "INVALID_FUSED_ALIAS", `Compound fused alias '${rawFused}' exceeds 4 Chinese characters.`, "Keep fused aliases concise.", context);
-    } else if (checkVariantTerm(rawFused, `${context}:fused`)) {
+    } else if (checkVariantTerm(rawFused, `${context}:fused`, { allowCompoundFused: true })) {
       pushBranch(formatFusionTerm(rawFused));
       branchLiterals.push(rawFused);
       recordedTerms.push(rawFused);
@@ -475,6 +488,23 @@ export function analyzeQueryCraft({
     }
     if (orthoHints.length > 0) {
       suggestions.push(`CRAFT_UNIFY_SPELLING (${database}): Unify UK/US orthographic variants with '?'/'#' (${orthoHints.slice(0, 3).join("; ")}).`);
+    }
+
+    const knownOrthoValues = new Set(Object.values(TERM_LEXICON.ukUsOrthographicPairs).map((v) => v.toLowerCase()));
+    const seenQuestionSpace = new Set();
+    for (const t of terms) {
+      const m = /^([a-z]{3,})\?([a-z]{3,}[+#?]*)$/i.exec(t);
+      if (!m) continue;
+      if (knownOrthoValues.has(t.toLowerCase())) continue;
+      const rightStem = m[2].replace(/\+$/, "");
+      if (/^(?:s|es|ed|ing)$/i.test(rightStem)) continue;
+      const key = t.toLowerCase();
+      if (seenQuestionSpace.has(key)) continue;
+      seenQuestionSpace.add(key);
+      suggestions.push(
+        `CRAFT_ENGLISH_QUESTION_SPACE (${database}): '?' in '${t}' matches 0–1 character inside a single word and NEVER crosses spaces between words (causes severe recall loss). Replace multi-word English concepts with kind:'compound' (e.g. parts: ['${m[1]}', '${m[2]}']).`,
+      );
+      if (seenQuestionSpace.size >= 3) break;
     }
   }
 

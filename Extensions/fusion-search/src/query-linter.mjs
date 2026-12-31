@@ -33,6 +33,7 @@ const RAW_DATE_RE = /^(\d{4})\.(\d{2})\.(\d{2})$/;
 const PROX_OP_RE = /^(?:[WD]|=?[1-9]\d*[WD])$/i;
 const CONTROL_CHAR_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F]/;
 const HTML_TAG_RE = /<\/?(?:br|p|div|span|table|tr|td|th|a|b|i|u|em|strong|script|style|html|body|xml|pre|code|h[1-6]|ul|ol|li|hr|img)(?:\s[^<>]*)?\/?>|<\/[a-z][a-z0-9]*>/i;
+const HTML_ENTITY_RE = /&(?:lt|gt|amp|quot|apos|nbsp|#\d+|#x[0-9a-f]+);/i;
 const HAN_RE = /\p{Script=Han}/u;
 const CLASS_PREFIX_RE = /(?:^|[\s(])(IPC|CPC|IC)\s*:/gi;
 const SPACE_IN_CLASS_RE = /(?:^|[\s(])([A-HY]\s+\d{2}[A-Z]\d*(?:\/\d+(?:\/(?:HIGH|LOW|SAME))?(?:\/(?:IC|CPC))?|\/(?:(?:HIGH|LOW|SAME)\/)?(?:IC|CPC))(?=$|[\s)])|[A-HY]\d{2}[A-Z]\d*\s+\d+(?![A-Za-z])(?:\/\s*\d+)?(?:\/(?:HIGH|LOW|SAME))?(?:\/(?:IC|CPC))?|[A-HY]\d{2}[A-Z]\d+\s*\/\s+\d+|[A-HY]\d{2}[A-Z]\d+\s+\/\s*\d+|[A-HY]\d{2}[A-Z][A-Z0-9]*\/\d+\s+\/(?:(?:HIGH|LOW|SAME)\/)?(?:IC|CPC))/gi;
@@ -317,6 +318,17 @@ function checkAlternation(items, violations) {
 }
 
 function checkFieldAgainstDatabase(field, expectedTextField, database, snippet, violations) {
+  if (field === "TX") {
+    const allowed = DB_POLICIES[database]?.allowedTextFields ?? [expectedTextField];
+    addViolation(
+      violations,
+      "DATABASE_FIELD_MISMATCH",
+      `Field /TX does not exist in Fusion Search (rejected in ${database}).`,
+      `Use /${expectedTextField} for full-text/default search (allowed in ${database}: ${allowed.join(", ")}).`,
+      snippet,
+    );
+    return;
+  }
   if (field === "BA" && expectedTextField === "BI") {
     addViolation(violations, "DATABASE_FIELD_MISMATCH", `Database ${database} requires /BI, not /BA.`, "Replace /BA with /BI for DWPI and VEN.", snippet);
   } else if (field === "BI" && expectedTextField === "BA") {
@@ -511,6 +523,16 @@ export function lintBooleanQuery({ database, query, cutoffDate } = {}) {
   }
 
   const masked = unquotedMask(text);
+  const entityMatch = HTML_ENTITY_RE.exec(masked);
+  if (entityMatch) {
+    addViolation(
+      violations,
+      "FORBIDDEN_MARKUP",
+      `Query contains HTML entity '${entityMatch[0]}'.`,
+      'Submit raw Boolean operators (<, >, ") instead of HTML entities (&lt;, &gt;, &quot;).',
+      entityMatch[0],
+    );
+  }
   if (masked.includes("*")) {
     addViolation(violations, "FORBIDDEN_WILDCARD", "Wildcard '*' is not allowed in Fusion Boolean queries.", "Use '+' (0+ chars), '?' (0 or 1 char), or '#' (exactly 1 char) instead of '*'.", masked.match(/\S*\*\S*/)?.[0] ?? "*");
   }

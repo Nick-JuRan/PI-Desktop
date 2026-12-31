@@ -4,21 +4,21 @@
     "CNTXT": {
       "language": "zh",
       "defaultTextField": "BA",
-      "allowedTextFields": ["BA", "TI", "AB", "CLMS", "TX"],
+      "allowedTextFields": ["BA", "TI", "AB", "CLMS"],
       "contentTier": "full_text",
       "fullTextPriority": 0
     },
     "ENTXTC": {
       "language": "zh",
       "defaultTextField": "BA",
-      "allowedTextFields": ["BA", "TI", "AB", "CLMS", "TX"],
+      "allowedTextFields": ["BA", "TI", "AB", "CLMS"],
       "contentTier": "full_text",
       "fullTextPriority": 1
     },
     "ENTXT": {
       "language": "en",
       "defaultTextField": "BA",
-      "allowedTextFields": ["BA", "TI", "AB", "CLMS", "TX"],
+      "allowedTextFields": ["BA", "TI", "AB", "CLMS"],
       "contentTier": "full_text",
       "fullTextPriority": 2
     },
