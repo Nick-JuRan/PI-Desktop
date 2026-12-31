@@ -47,10 +47,10 @@ export function normalizeCutoffDate(raw, { allowRaw = false } = {}) {
   const text = String(raw).trim();
   if (!text) return "";
 
-  const match = /^(\d{4})\.(\d{1,2})\.(\d{1,2})$/.exec(text)
-    || /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(text)
-    || /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(text)
-    || /^(\d{4})年(\d{1,2})月(\d{1,2})日?$/.exec(text)
+  const match = /^(\d{4})[ \t]*\.[ \t]*(\d{1,2})[ \t]*\.[ \t]*(\d{1,2})$/.exec(text)
+    || /^(\d{4})[ \t]*-[ \t]*(\d{1,2})[ \t]*-[ \t]*(\d{1,2})$/.exec(text)
+    || /^(\d{4})[ \t]*\/[ \t]*(\d{1,2})[ \t]*\/[ \t]*(\d{1,2})$/.exec(text)
+    || /^(\d{4})[ \t]*年[ \t]*(\d{1,2})[ \t]*月[ \t]*(\d{1,2})[ \t]*日?$/.exec(text)
     || /^(\d{4})(\d{2})(\d{2})$/.exec(text);
   if (match) {
     const year = Number(match[1]);

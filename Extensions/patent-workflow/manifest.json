@@ -372,7 +372,7 @@
                 "properties": {
                   "feature_id": { "type": "string", "minLength": 1 },
                   "role": { "type": "string", "enum": ["residual", "anchor", "problem", "effect"] },
-                  "field": { "type": "string", "enum": ["DEFAULT", "BA", "BI", "TI", "AB", "CLMS", "TX"] },
+                  "field": { "type": "string", "enum": ["DEFAULT", "BA", "BI", "TI", "AB", "CLMS"] },
                   "operator": { "type": "string" },
                   "fused_aliases": { "type": "array", "items": { "type": "string" } },
                   "exclude_within": {

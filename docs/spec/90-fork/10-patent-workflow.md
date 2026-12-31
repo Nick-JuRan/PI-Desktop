@@ -56,8 +56,8 @@ trees across the `patent-analyse`, `patent-presearch`, and
   broadened technical English hyphen tokens, subsumption/co-occurrence guards),
   structured Boolean query compilation & craft engine (`compile_query`,
   `src/query-craft.mjs`, strategy/provenance/restatement/OR-hygiene gates,
-  `TI`/`AB`/`CLMS`/`TX` field scopes with `DWPI`/`VEN` forbidding
-  `CLMS`/`TX`, `NOTS`/`NOTP`/`NOTF` binary phrases and
+  `TI`/`AB`/`CLMS` field scopes (`DWPI`/`VEN` forbid `CLMS`; `/TX` is
+  removed and rejected across all databases with `DATABASE_FIELD_MISMATCH`), `NOTS`/`NOTP`/`NOTF` binary phrases and
   `text_blocks[].exclude_within`, `kind: "compound"` tri-form expansion,
   Chinese-DB uppercase/numeric technical acronym wildcards, ASCII wildcard
   subsumption auto-pruning with `AUTO_PRUNED_WILDCARD_SUBSUMPTION` while
@@ -367,8 +367,8 @@ trees across the `patent-analyse`, `patent-presearch`, and
   `unavailable_databases_json` backfill. 2) Save dual-track keywords
   (`en_patterns`, `zh_patterns`, `compounds`), compile queries with Chinese
   wildcards, CN-DB uppercase/numeric technical acronym wildcards,
-  `kind: "compound"`, `NOTS`/`NOTP`/`NOTF`, `exclude_within`, `/TI`/`/AB`/`/CLMS`/`/TX`
-  field scopes, and ASCII wildcard subsumption auto-pruning, and cross-check
+  `kind: "compound"`, `NOTS`/`NOTP`/`NOTF`, `exclude_within`, `/TI`/`/AB`/`/CLMS`
+  field scopes (`/TX` rejected across all databases), and ASCII wildcard subsumption auto-pruning, and cross-check
   every compiled query with `lintBooleanQuery`. 3) Mark a candidate
   `unavailable` in `DWPI` and rescue it in `CNTXT` (`rescued_from_unavailable:
   true`). 4) Score identical-bitmask candidates with differing `doc_profile`

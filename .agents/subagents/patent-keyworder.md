@@ -18,9 +18,9 @@ thinkingLevel: max
   - `units: [{ label, zh: [...], en: [...], zh_patterns?: [...], en_patterns?: [...], compounds?: [{ label?, parts: [...], fused?, hyphenated? }], confirm_cooccurring_reason?, atomic_exemptions?: [{ term, reason }] }]`。
   - **原子词 `zh` / `en`**：保持绝对纯净，禁止 `+`/`?`/`#`/`*` 与空格（供下游验证与共现反查）；每个要素所有 `units` 汇总去重后至少 5 个中文词和 5 个英文词（确实无法达到且不虚构概念时，填可核验词并填写 `unresolved_reason`）。
   - **高阶形态轨（可选但强烈推荐，直接赋能 `patent-searcher`）**：
-    - `en_patterns`：派生词干 `+`（如 `vibrat+`、`classif+`、`therm+`、`optimi#+`）与英美拼写统一 `?`/`#`（如 `colou?r+`、`analy#+`、`gr#y`）；
-    - `zh_patterns`：中文可选字/单字通配（如 `图像?处理`、`发光#极管`、`第#阈值`）与大写技术缩写/型号族通配（如 `MOS+`、`5G+`、`YOLOv+`、`Wi-?Fi`、`Type-?C`）；
-    - `compounds`：连字符/空格/连写三态复合词骨架（如 `{ label: "前馈", parts: ["feed", "forward+"], fused: "feedforward+" }`）。
+    - `en_patterns`：派生词干 `+`（如 `vibrat+`、`classif+`、`therm+`、`optimi#+`）与词内英美拼写/连字符缩写统一 `?`/`#`（如 `colou?r+`、`analy#+`、`gr#y`、`CAD-?RADS`、`CT-?FFR`、`Wi-?Fi`）。**严禁将英文 `?` 用作词间空格通配**：Fusion Search 中 `?` 仅匹配单词内部 0–1 个字符，**绝不会跨词匹配空格**（如 `photon?count+`、`machine?learn+`、`deep?learn+` 会导致严重漏检）；凡属多词英文概念，必须放入 `compounds` 而非 `en_patterns`；
+    - `zh_patterns`：仅放含通配符的中文可选字/单字通配（如 `图像?处理`、`发光#极管`、`第#阈值`）与大写技术缩写/型号族通配（如 `MOS+`、`5G+`、`YOLOv+`、`Wi-?Fi`、`Type-?C`）；不含通配符的普通中文复合词请放入 `compounds` 或拆为原子 `units`，勿塞入 `zh_patterns`；
+    - `compounds`：连字符/空格/连写三态复合词骨架（如 `{ label: "前馈", parts: ["feed", "forward+"], fused: "feedforward+" }`；多词英文概念如 `photon counting`、`machine learning`、`deep learning` 一律用 `compounds` 表达）。
 - 每个词必须是可独立检索的最小单元：中文通常 1–3 个汉字或标准缩写；英文为单个词或标准缩写。
   - 工具通过分词、泛化后缀、子串包含和原文共现反查硬拦截：复合词（如 `权限最小化`、`维护成本`、`荷电状态`、`temperature rise`）、同组上下位/子串包含（如 `激光`+`光`、`雷达`+`激光雷达`）、原文相邻共现非同义词（如 `激光`+`雷达`）及纯语法停用单字（`化`/`性`/`的`/`地`/`得`/`和`/`与`/`或`/`及`/`等`/`其`/`此`/`该`/`某`/`每`/`各`/`可`/`者`/`用`/`本`；方位/标量单字如 `高`/`低`/`值` 允许在单元内保存，供下游邻近短语绑定）。
   - 仅真正不可拆的专有名词（不含 `最小化`/`最大化`/`成本`/`权限`/`习惯`/`风格`/`行为` 等纯泛化结果后缀）可填 `atomic_exemptions`；确属并列同义但在原文恰好相邻的词组可填 `confirm_cooccurring_reason`。

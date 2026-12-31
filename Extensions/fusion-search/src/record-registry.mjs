@@ -31,14 +31,18 @@ const DATABASE_ALIASES = Object.freeze(
     ]),
   ),
 );
+const isFullTextPolicy = (policy) => (
+  policy?.defaultTextField === "BA"
+  || (Array.isArray(policy?.allowedTextFields) && policy.allowedTextFields.includes("CLMS"))
+);
 const FULL_TEXT_DATABASES = new Set(
   Object.entries(LINTER_POLICY.databases ?? {})
-    .filter(([, policy]) => Array.isArray(policy?.allowedTextFields) && policy.allowedTextFields.includes("TX"))
+    .filter(([, policy]) => isFullTextPolicy(policy))
     .map(([code]) => String(code).toUpperCase()),
 );
 const ABSTRACT_ONLY_DATABASES = new Set(
   Object.entries(LINTER_POLICY.databases ?? {})
-    .filter(([, policy]) => !Array.isArray(policy?.allowedTextFields) || !policy.allowedTextFields.includes("TX"))
+    .filter(([, policy]) => !isFullTextPolicy(policy))
     .map(([code]) => String(code).toUpperCase()),
 );
 

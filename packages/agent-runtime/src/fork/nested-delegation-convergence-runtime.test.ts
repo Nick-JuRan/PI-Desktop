@@ -9,6 +9,7 @@ import type {
   AgentEventEnvelope,
   CommandShellOption,
   SubagentDefinition,
+  SubagentLiveSummary,
 } from "@pi-desktop/shared";
 import { MAX_NESTED_CONVERGENCE_RESUMES } from "./nested-delegation-convergence.js";
 import { DesktopAgentRuntime, type RuntimeProviderConfig } from "../runtime.js";
@@ -134,10 +135,13 @@ function createTestRuntime(
 
 type RuntimeInternals = {
   agent: Agent;
+  turnId: string;
   delegations: Map<
     string,
     {
+      delegationId: string;
       status: string;
+      taskTurnId?: string;
       reportDelivered: boolean;
       suppressDelivery?: boolean;
       parentDelegationId?: string;
@@ -772,6 +776,270 @@ describe("nested delegation convergence integration", () => {
       expect(deliveries[0].delegationId).toBe(parentId);
     } finally {
       releaseParent.resolve();
+      await runtime.dispose();
+    }
+  });
+
+  it("inherits parent taskTurnId on depth-2 children, omits stopRequested while running, and emits stopRequested on stopSubagents", async () => {
+    const statusSnapshots: SubagentLiveSummary[][] = [];
+    const observedToolCalls: Array<{
+      toolName?: string;
+      turnId?: string;
+      backgroundDelegationId?: string;
+    }> = [];
+    const pluginToolDef = {
+      name: "plugin_local_mock_search",
+      description: "Mock plugin tool.",
+      source: "plugin" as const,
+      pluginId: "local.mock",
+    };
+    const pluginWorker: SubagentDefinition = {
+      name: "plugin-worker",
+      description: "Runs a plugin tool.",
+      tools: [pluginToolDef.name],
+      prompt: "Call the plugin tool and hold.",
+      source: "user",
+    };
+    const hostCall = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "tools.execute" && params && typeof params === "object") {
+        observedToolCalls.push(params as {
+          toolName?: string;
+          turnId?: string;
+          backgroundDelegationId?: string;
+        });
+        return { ok: true, content: "PLUGIN_OK" };
+      }
+      return { ok: true, content: "" };
+    });
+    const scheduler = new SubagentScheduler({
+      onStatusChanged: (_sessionId, summaries) => {
+        statusSnapshots.push(summaries.map((item) => ({ ...item })));
+      },
+    }) as NonNullable<ConstructorParameters<typeof DesktopAgentRuntime>[0]["subagentScheduler"]>;
+    const runtime = new DesktopAgentRuntime({
+      host: { call: hostCall, onNotification: vi.fn(() => () => {}) } as never,
+      sessionId: "session-nested",
+      mode: "agent",
+      turnId: "turn-1",
+      provider: testProvider,
+      commandShell: testShell,
+      thinkingLevel: "off",
+      subagents: [explorerDefinition, pluginWorker],
+      maxSubagentDepth: 2,
+      pluginTools: [pluginToolDef],
+      subagentScheduler: scheduler,
+      onEvent: () => {},
+    });
+    const internals = runtime as unknown as RuntimeInternals;
+    const childHolding = createDeferred<void>();
+    const parentHolding = createDeferred<void>();
+    const releaseParent = createDeferred<void>();
+    const releaseChild = createDeferred<void>();
+
+    const abortableWait = (gate: Promise<void>, signal?: AbortSignal) =>
+      new Promise<void>((resolve) => {
+        if (signal?.aborted) {
+          resolve();
+          return;
+        }
+        const onAbort = () => resolve();
+        signal?.addEventListener("abort", onAbort, { once: true });
+        void gate.then(() => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        });
+      });
+
+    let parentTurn = 0;
+    const parentStream = (_model: unknown, _context: { messages: unknown[] }, options: unknown) => {
+      const signal = (options as { signal?: AbortSignal } | undefined)?.signal;
+      parentTurn += 1;
+      if (parentTurn === 1) {
+        // Rotate runtime.turnId after parent captured "turn-1" in scopeDelegateTools.
+        internals.turnId = "turn-2";
+        return pushMessageStream(
+          Promise.resolve(
+            makeAssistantMessage(
+              [{ type: "toolCall", id: "spawn-child-1", name: "Task", arguments: { agent: "plugin-worker", task: "Run plugin." } }],
+              "toolUse",
+            ),
+          ),
+        );
+      }
+      parentHolding.resolve();
+      return pushMessageStream(
+        abortableWait(releaseParent.promise, signal).then(() =>
+          makeAssistantMessage([{ type: "text", text: "PARENT_DONE" }], signal?.aborted ? "aborted" : "stop"),
+        ),
+      );
+    };
+
+    let childTurn = 0;
+    const childStream = (_model: unknown, _context: { messages: unknown[] }, options: unknown) => {
+      const signal = (options as { signal?: AbortSignal } | undefined)?.signal;
+      childTurn += 1;
+      if (childTurn === 1) {
+        return pushMessageStream(
+          Promise.resolve(
+            makeAssistantMessage(
+              [{ type: "toolCall", id: "plugin-call-1", name: pluginToolDef.name, arguments: {} }],
+              "toolUse",
+            ),
+          ),
+        );
+      }
+      childHolding.resolve();
+      return pushMessageStream(
+        abortableWait(releaseChild.promise, signal).then(() =>
+          makeAssistantMessage([{ type: "text", text: "CHILD_DONE" }], signal?.aborted ? "aborted" : "stop"),
+        ),
+      );
+    };
+
+    const originalRun = SubagentRun.prototype.run;
+    let runIdx = 0;
+    vi.spyOn(SubagentRun.prototype, "run").mockImplementation(function (this: SubagentRun) {
+      runIdx += 1;
+      const holder = this as unknown as AgentStreamHolder;
+      holder.agent.streamFunction = runIdx === 1 ? parentStream : childStream;
+      return originalRun.call(this);
+    });
+
+    try {
+      const rootTask = internals.agent.state.tools.find((t: AgentTool) => t.name === "Task");
+      const started = await rootTask!.execute("root-1", { agent: "explorer", task: "Parent." }, undefined, undefined);
+      const parentId = (started.details as { delegationId: string }).delegationId;
+
+      await parentHolding.promise;
+      await childHolding.promise;
+
+      const child = [...internals.delegations.values()].find((e) => e.parentDelegationId !== undefined)!;
+      expect(child.status).toBe("running");
+      expect(child.suppressDelivery).toBe(true);
+      expect(child.taskTurnId).toBe("turn-1");
+
+      const pluginCall = observedToolCalls.find((call) => call.toolName === pluginToolDef.name);
+      expect(pluginCall).toMatchObject({
+        toolName: pluginToolDef.name,
+        turnId: "turn-1",
+        backgroundDelegationId: child.delegationId,
+      });
+
+      const runningChildSummary = [...statusSnapshots]
+        .reverse()
+        .flatMap((items) => items)
+        .find((item) => item.delegationId === child.delegationId && item.status === "running");
+      expect(runningChildSummary).toMatchObject({
+        delegationId: child.delegationId,
+        status: "running",
+        taskTurnId: "turn-1",
+      });
+      expect(runningChildSummary?.stopRequested).toBeUndefined();
+      expect(runningChildSummary && "stopRequested" in runningChildSummary).toBe(false);
+
+      const snapshotCountBeforeStop = statusSnapshots.length;
+      await runtime.stopSubagents([parentId]);
+      const stopSnapshot = statusSnapshots[snapshotCountBeforeStop];
+      expect(stopSnapshot).toEqual(expect.arrayContaining([
+        expect.objectContaining({ delegationId: parentId, stopRequested: true }),
+        expect.objectContaining({ delegationId: child.delegationId, stopRequested: true }),
+      ]));
+    } finally {
+      releaseParent.resolve();
+      releaseChild.resolve();
+      await runtime.dispose();
+    }
+  });
+
+  it("publishes stopRequested on running nested children during runtime.dispose()", async () => {
+    const statusSnapshots: SubagentLiveSummary[][] = [];
+    const scheduler = new SubagentScheduler({
+      onStatusChanged: (_sessionId, summaries) => {
+        statusSnapshots.push(summaries.map((item) => ({ ...item })));
+      },
+    }) as NonNullable<ConstructorParameters<typeof DesktopAgentRuntime>[0]["subagentScheduler"]>;
+    const runtime = createTestRuntime(() => {}, scheduler);
+    const internals = runtime as unknown as RuntimeInternals;
+    const childHolding = createDeferred<void>();
+    const parentHolding = createDeferred<void>();
+    const releaseParent = createDeferred<void>();
+    const releaseChild = createDeferred<void>();
+
+    const abortableWait = (gate: Promise<void>, signal?: AbortSignal) =>
+      new Promise<void>((resolve) => {
+        if (signal?.aborted) {
+          resolve();
+          return;
+        }
+        const onAbort = () => resolve();
+        signal?.addEventListener("abort", onAbort, { once: true });
+        void gate.then(() => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        });
+      });
+
+    let parentTurn = 0;
+    const parentStream = (_model: unknown, _context: { messages: unknown[] }, options: unknown) => {
+      const signal = (options as { signal?: AbortSignal } | undefined)?.signal;
+      parentTurn += 1;
+      if (parentTurn === 1) {
+        return pushMessageStream(
+          Promise.resolve(
+            makeAssistantMessage(
+              [{ type: "toolCall", id: "spawn-child-dispose", name: "Task", arguments: { agent: "explorer", task: "Hold child." } }],
+              "toolUse",
+            ),
+          ),
+        );
+      }
+      parentHolding.resolve();
+      return pushMessageStream(
+        abortableWait(releaseParent.promise, signal).then(() =>
+          makeAssistantMessage([{ type: "text", text: "PARENT_DONE" }], signal?.aborted ? "aborted" : "stop"),
+        ),
+      );
+    };
+
+    const childStream = (_model: unknown, _context: { messages: unknown[] }, options: unknown) => {
+      const signal = (options as { signal?: AbortSignal } | undefined)?.signal;
+      childHolding.resolve();
+      return pushMessageStream(
+        abortableWait(releaseChild.promise, signal).then(() =>
+          makeAssistantMessage([{ type: "text", text: "CHILD_DONE" }], signal?.aborted ? "aborted" : "stop"),
+        ),
+      );
+    };
+
+    const originalRun = SubagentRun.prototype.run;
+    let runIdx = 0;
+    vi.spyOn(SubagentRun.prototype, "run").mockImplementation(function (this: SubagentRun) {
+      runIdx += 1;
+      const holder = this as unknown as AgentStreamHolder;
+      holder.agent.streamFunction = runIdx === 1 ? parentStream : childStream;
+      return originalRun.call(this);
+    });
+
+    try {
+      const rootTask = internals.agent.state.tools.find((t: AgentTool) => t.name === "Task");
+      const started = await rootTask!.execute("root-dispose", { agent: "explorer", task: "Parent." }, undefined, undefined);
+      const parentId = (started.details as { delegationId: string }).delegationId;
+
+      await parentHolding.promise;
+      await childHolding.promise;
+
+      const child = [...internals.delegations.values()].find((e) => e.parentDelegationId !== undefined)!;
+      const snapshotCountBeforeDispose = statusSnapshots.length;
+      await runtime.dispose();
+
+      const disposeSnapshot = statusSnapshots[snapshotCountBeforeDispose];
+      expect(disposeSnapshot).toEqual(expect.arrayContaining([
+        expect.objectContaining({ delegationId: parentId, status: "running", stopRequested: true }),
+        expect.objectContaining({ delegationId: child.delegationId, status: "running", stopRequested: true }),
+      ]));
+    } finally {
+      releaseParent.resolve();
+      releaseChild.resolve();
       await runtime.dispose();
     }
   });

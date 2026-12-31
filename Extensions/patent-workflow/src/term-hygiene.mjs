@@ -29,7 +29,7 @@ const MEANING_STOP_EN = TERM_LEXICON.meaningStopWordsEn;
 /**
  * Return true when an ASCII token with `+`/`?`/`#` wildcards represents a
  * technical acronym, protocol, standard, or model family permissible inside
- * Chinese databases (/BA, /TI, /AB, /CLMS, /TX) — e.g. `MOS+`, `5G+`, `H26#`,
+ * Chinese databases (/BA, /TI, /AB, /CLMS) — e.g. `MOS+`, `5G+`, `H26#`,
  * `Wi-?Fi`, `Type-?C`, `YOLOv+`, `LiFePO+`, `5G-A+` — while blocking ordinary
  * lowercase/TitleCase words and malformed hyphens (`Pre-heat+`, `AB-+`, `A--B+`).
  */
@@ -62,8 +62,10 @@ export function isChineseDbTechHyphenToken(rawTerm) {
 
 /** Check whether a hyphenated ASCII token is an allowed technical unit (rejecting non-exemptable noise suffixes). */
 export function isValidEnglishHyphenToken(rawTerm) {
-  const lower = stripOuterQuotes(rawTerm).toLowerCase();
+  const clean = stripOuterQuotes(rawTerm);
+  const lower = clean.toLowerCase();
   if (!lower.includes("-") || ENGLISH_NON_EXEMPTABLE_SUFFIX_RE.test(lower)) return false;
+  if (PURE_ACRONYM_HYPHEN_RE.test(clean)) return true;
   if (ENGLISH_VALID_HYPHEN_EXACT.has(lower)) return true;
   const parts = lower.split("-").filter(Boolean);
   if (parts.length === 3 && parts[1] === "to" && /^[a-z0-9]+$/.test(parts[0]) && /^[a-z0-9]+$/.test(parts[2])) {
@@ -284,14 +286,15 @@ export function checkAtomicTerm(rawTerm, { lang = "auto", knownAtomicTerms = nul
       };
     }
     const lower = clean.toLowerCase();
+    const strippedOriginal = clean.replace(/[+?#]/g, "");
     const strippedLower = lower.replace(/[+?#]/g, "");
     const hasStrictSuffix = ENGLISH_NON_EXEMPTABLE_SUFFIX_RE.test(lower)
       || ENGLISH_NON_EXEMPTABLE_SUFFIX_RE.test(strippedLower);
     if (
       !hasStrictSuffix
       && (
-        isValidEnglishHyphenToken(lower)
-        || (strippedLower !== lower && isValidEnglishHyphenToken(strippedLower))
+        isValidEnglishHyphenToken(clean)
+        || (strippedOriginal !== clean && isValidEnglishHyphenToken(strippedOriginal))
         || (lang === "zh" && isAllowedChineseDbAsciiWildcard(clean))
       )
     ) {

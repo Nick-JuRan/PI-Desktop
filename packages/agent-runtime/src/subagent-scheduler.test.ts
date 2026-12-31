@@ -899,4 +899,71 @@ describe("SubagentScheduler", () => {
     expect(scheduler.hasActiveOrPending("sess-late")).toBe(false);
     expect(record.reportDelivered).toBe(true);
   });
+
+  it("omits stopRequested for running nested delegations while still suppressing root delivery", () => {
+    const onDeliveriesReady = vi.fn();
+    const scheduler = new SubagentScheduler({ onDeliveriesReady });
+    const nested = makeDelegation({
+      delegationId: "d-nested",
+      parentDelegationId: "parent-1",
+      suppressDelivery: true,
+      stopRequested: false,
+    });
+    scheduler.sessionDelegations("sess-nested").set("d-nested", nested.record);
+
+    const [runningSummary] = scheduler.listSummaries("sess-nested");
+    expect(runningSummary).toMatchObject({ delegationId: "d-nested", status: "running" });
+    expect(runningSummary.stopRequested).toBeUndefined();
+    expect("stopRequested" in runningSummary).toBe(false);
+
+    nested.record.status = "completed";
+    nested.record.completedAt = 2_000;
+    nested.record.result = { status: "completed", report: "nested report" };
+    scheduler.recordSettled("sess-nested", nested.record);
+
+    expect(onDeliveriesReady).not.toHaveBeenCalled();
+    expect(scheduler.listPendingDeliveries("sess-nested")).toEqual([]);
+    expect(scheduler.claimDeliveries("sess-nested")).toEqual([]);
+  });
+
+  it("emits stopRequested for running nested delegations when toolDispatchRevoked or stopRequested is set", () => {
+    const scheduler = new SubagentScheduler();
+    const revoked = makeDelegation({
+      delegationId: "d-nested-revoked",
+      parentDelegationId: "parent-1",
+      suppressDelivery: true,
+      toolDispatchRevoked: true,
+      stopRequested: false,
+      startedAt: 2_000,
+    });
+    const stopped = makeDelegation({
+      delegationId: "d-nested-stopped",
+      parentDelegationId: "parent-1",
+      suppressDelivery: true,
+      stopRequested: true,
+      startedAt: 1_000,
+    });
+    scheduler.sessionDelegations("sess-nested").set("d-nested-revoked", revoked.record);
+    scheduler.sessionDelegations("sess-nested").set("d-nested-stopped", stopped.record);
+
+    expect(scheduler.listSummaries("sess-nested")).toEqual([
+      expect.objectContaining({ delegationId: "d-nested-revoked", status: "running", stopRequested: true }),
+      expect.objectContaining({ delegationId: "d-nested-stopped", status: "running", stopRequested: true }),
+    ]);
+  });
+
+  it("still emits stopRequested for running depth-1 delegations with suppressDelivery", () => {
+    const scheduler = new SubagentScheduler();
+    const rootSuppressed = makeDelegation({
+      delegationId: "d-root-suppressed",
+      parentDelegationId: undefined,
+      suppressDelivery: true,
+      stopRequested: false,
+    });
+    scheduler.sessionDelegations("sess-root").set("d-root-suppressed", rootSuppressed.record);
+
+    expect(scheduler.listSummaries("sess-root")).toEqual([
+      expect.objectContaining({ delegationId: "d-root-suppressed", status: "running", stopRequested: true }),
+    ]);
+  });
 });

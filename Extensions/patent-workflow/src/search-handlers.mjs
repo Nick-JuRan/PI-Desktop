@@ -151,11 +151,18 @@ function loadBatchFeedbackRows(db, caseId, claimNo, database, round = null, { in
   }));
 }
 
+function cleanPartyToken(raw) {
+  return String(raw ?? "")
+    .replace(/[（(]\s*(?:(?:地址|住所|住址)|Address\b)[^）)]*[）)]/giu, "")
+    .replace(/\s*(?:地址|住所|住址|Address)(?:[:：\s].*)?$/iu, "")
+    .trim();
+}
+
 function splitPartyTokens(raw) {
   return [...new Set(
     String(raw ?? "")
       .split(/[;；,，、|/\r\n]+/u)
-      .map((s) => s.trim())
+      .map(cleanPartyToken)
       .filter((s) => s.length >= 2),
   )];
 }
@@ -293,6 +300,22 @@ export function handleSearchCoord(db, args) {
       .map((item) => item.feature_id);
     const combinedGaps = [...new Set([...cover.uncovered_inventive_points, ...requiresSearchGaps, ...arbiterSignals.arbiter_exposed_gaps])];
     const split = splitGapsByClaimScope(combinedGaps, scope.primary_feature_ids);
+    const allShards = database
+      ? plainRows(
+        db.prepare(`
+          SELECT round, shard_index, assigned_pages_json, status, slice_status
+          FROM reader_shards
+          WHERE case_id = ? AND claim_no = ? AND database = ?
+          ORDER BY round ASC, shard_index ASC
+        `).all(caseId, claimNo, database),
+      ).map((s) => ({
+        round: s.round,
+        shard_index: s.shard_index,
+        pages: parseJsonArray(s.assigned_pages_json),
+        status: s.status,
+        slice_status: s.slice_status || "",
+      }))
+      : [];
     const previousRounds = database
       ? plainRows(
         db.prepare(`
@@ -301,8 +324,12 @@ export function handleSearchCoord(db, args) {
           WHERE case_id = ? AND claim_no = ? AND database = ?
           ORDER BY round ASC
         `).all(caseId, claimNo, database),
-      )
+      ).map((r) => ({
+        ...r,
+        shards: allShards.filter((s) => s.round === r.round),
+      }))
       : [];
+    const incompleteShards = database ? allShards.filter((s) => s.status !== "completed") : null;
     const previousReaderFeedback = database
       ? (() => {
         const fbRows = loadShardFeedbackRows(db, caseId, claimNo, database);
@@ -360,6 +387,7 @@ export function handleSearchCoord(db, args) {
       current_x_docs: xDocs, current_y_docs: yDocs, optimal_y_combinations: cover.best_combinations,
       gaps: combinedGaps, independent_gaps: split.independent_gaps, dependent_gaps: split.dependent_gaps,
       arbiter_rebound: arbiterSignals, previous_rounds: previousRounds,
+      ...(incompleteShards ? { incomplete_shards: incompleteShards } : {}),
       ...(knowledgeUtilization ? { knowledge_utilization: knowledgeUtilization } : {}),
       ...(previousReaderFeedback ? { previous_reader_feedback: previousReaderFeedback } : {}),
     };
